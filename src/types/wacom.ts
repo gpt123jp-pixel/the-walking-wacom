@@ -1,0 +1,193 @@
+export type Language = 'VN' | 'EN' | 'ZH' | 'JA';
+
+export type TierId = 'chill' | 'wellness' | 'standard' | 'warrior';
+
+export type SquadId = 'cyan' | 'magenta' | 'green';
+
+export type SeasonId = 'season0' | 'season1' | 'season2';
+
+export type TabId = 'today' | 'progress' | 'feed' | 'moments';
+
+export interface TierConfig {
+  id: TierId;
+  minPct: number;
+  maxPct: number;
+  defaultPct: number;
+  passBonus: number;
+  accentColor: string;
+}
+
+export interface WeatherData {
+  temperature: number;
+  weatherCode: number;
+  precipitation: number;
+  windSpeed: number;
+  timezone: string;
+  locationName: string;
+  isRain: boolean;
+  isExtremeHeat: boolean;
+  isAdverse: boolean; // rain or >35C -> -30%
+  modifierPct: number; // -30 or +5
+  multiplier: number; // 0.70 or 1.05
+  updatedAt: string;
+  isSimulated?: boolean;
+  simCondition?: 'live' | 'nice' | 'rain' | 'heat';
+}
+
+export interface ScoreBreakdown {
+  passed: boolean;
+  ratio: number;
+  percent: number;
+  basePassPts: number; // +10
+  tierBonusPts: number; // +1/+2/+3/+4
+  breakthroughPts: number; // +2 per +20% above 100%, max +6
+  goldenHourPts: number; // +2 if submitted < 20:00 and PASS
+  teamBonusPts: number; // +3 if >=80% team PASS today
+  weeklyStreakPts: number; // +20 if 7/7 PASS in current week
+  badgeBonusPts: number; // +15 per newly unlocked badge
+  penaltyPts: number; // -5 if 2 consecutive missed days (unless shielded)
+  totalTodayPts: number;
+}
+
+export interface DailySubmission {
+  dateKey: string; // YYYY-MM-DD in local timezone
+  isoWeek: number;
+  steps: number;
+  targetSteps: number;
+  submittedAt: string; // ISO string
+  submittedHour: number; // 0-23 local hour
+  isGoldenHour: boolean;
+  proofImage?: string;
+  proofSizeKB?: number;
+  passed: boolean;
+  pointsEarned: number;
+  breakdown: ScoreBreakdown;
+}
+
+export interface WeeklyHistoryEntry {
+  isoWeek: number; // 1-52
+  year: number;
+  steps: number;
+  target: number;
+  pts: number;
+  passDays: number; // 0-7
+}
+
+export interface MonthlyHistoryEntry {
+  month: number; // 1-12
+  year: number;
+  steps: number;
+  target: number;
+  pts: number;
+}
+
+export type AccessRole = 'member' | 'co_admin' | 'admin';
+
+export interface Member {
+  id: string;
+  name: string;
+  role: string;
+  accessRole?: AccessRole;
+  avatarUrl?: string; // compressed dataURL (<80KB) or empty for SVG monogram
+  avatarColor: string;
+  initials: string;
+  squad: SquadId;
+  week1Capacity: number; // min 3000
+  currentTier: TierId;
+  tierGrowthPct: number; // chosen % within tier range
+  weeklyTierMap: Record<number, TierId>; // W1-W52 tier selections
+  todaySteps: number;
+  todaySubmittedAt?: string;
+  todaySubmittedHour?: number;
+  todayProofImage?: string;
+  todayProofSizeKB?: number;
+  streakDays: number;
+  maxStreak?: number;
+  monthlyPts?: number;
+  weekPassDays: number; // 0..7 in current ISO week
+  consecutiveMissedDays: number; // >=2 -> -5 PTS penalty
+  shieldActiveToday: boolean; // Season 2 Khiên Cứu Bồ
+  shieldsRemaining: number;
+  baseCareerPts: number; // accumulated career PTS prior to today
+  bestSingleDayPct: number; // for Comeback award
+  momentsLikesReceived: number; // for Inspirational award
+  unlockedBadgeIds: string[];
+  weeklyHistory: WeeklyHistoryEntry[];
+  monthlyHistory: MonthlyHistoryEntry[];
+  isAdmin?: boolean;
+}
+
+export interface WacomBadgeDef {
+  id: string;
+  iconType:
+    | 'cone_spark'
+    | 'sunrise_pen'
+    | 'rain_walker'
+    | 'heat_shield'
+    | 'streak_7'
+    | 'breakthrough_160'
+    | 'squad_cyan'
+    | 'squad_magenta'
+    | 'squad_green'
+    | 'buddy_shield'
+    | 'photo_story'
+    | 'year_legend';
+  accent: string;
+  ptsReward: number; // 15 PTS
+}
+
+export interface MomentPost {
+  id: string;
+  memberId: string;
+  imageUrl: string;
+  imageSizeKB?: number;
+  caption: string;
+  location: string;
+  stepsTag: number;
+  createdAt: string;
+  likedByIds: string[];
+}
+
+export interface ActivityEvent {
+  id: string;
+  type: 'step_submit' | 'badge_unlock' | 'moment_post' | 'shield_save' | 'member_join';
+  memberId: string;
+  targetMemberId?: string;
+  timestamp: string;
+  steps?: number;
+  percent?: number;
+  pts?: number;
+  badgeId?: string;
+  imageUrl?: string;
+  message?: string;
+}
+
+export interface BuddyPair {
+  id: string;
+  name: string;
+  memberAId: string;
+  memberBId: string;
+  shieldUsedCount: number;
+  accent: string;
+}
+
+export interface SharePayload {
+  title: string;
+  summary: string;
+  highlight?: string;
+  url?: string;
+  imageDataUrl?: string;
+}
+
+export interface AppState {
+  language: Language;
+  activeTab: TabId;
+  activeSeason: SeasonId;
+  activeMemberId: string;
+  members: Member[];
+  moments: MomentPost[];
+  activities: ActivityEvent[];
+  buddyPairs: BuddyPair[];
+  rsvpMeetupIds: string[];
+  lastResetDateKey: string;
+}

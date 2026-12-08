@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Caveat", cursive;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-wacom-bg: #0F1115;
+  --color-wacom-card: #171A21;
+  --color-wacom-card-hover: #1D212B;
+  --color-wacom-border: #262A34;
+  --color-wacom-cyan: #00ADE3;
+  --color-wacom-magenta: #E10E75;
+  --color-wacom-green: #8FC341;
+  --color-wacom-yellow: #F9D00E;
+  --color-wacom-cream: #F9E8C4;
+  --color-wacom-paper: #F6E3BA;
+}
+
+@layer base {
+  html {
+    background-color: #0F1115;
+    color: #F2F4F8;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: #0F1115;
+    color: #F2F4F8;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  /* Optical compensation for light text on dark backgrounds */
+  p, span, li, button, input, textarea, select {
+    letter-spacing: 0.005em;
+  }
+}
+
+.font-handwritten {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Custom subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0F1115;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262A34;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #383E4D;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

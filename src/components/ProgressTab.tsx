@@ -1,0 +1,372 @@
+import React, { useMemo, useState } from 'react';
+import { Award, CheckCircle2, Lock, Share2 } from 'lucide-react';
+import { WACOM_BADGES } from '../data/seedData';
+import { Translations } from '../i18n/translations';
+import { Member, SharePayload, WeatherData } from '../types/wacom';
+import { getMemberTotalPts, getMemberWeeklyBaseTarget } from '../utils/scoring';
+import { WacomBadgeGlyph } from './WacomLogo';
+
+interface ProgressTabProps {
+  t: Translations;
+  member: Member;
+  weather: WeatherData;
+  isoWeek: number;
+  isoYear: number;
+  teamPassRate: number;
+  onShare: (payload: SharePayload) => void;
+}
+
+type ChartMode = 'week' | 'month' | 'year';
+
+export const ProgressTab: React.FC<ProgressTabProps> = ({
+  t,
+  member,
+  weather,
+  isoWeek,
+  isoYear,
+  teamPassRate,
+  onShare,
+}) => {
+  const [mode, setMode] = useState<ChartMode>('week');
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+
+  const chartBars = useMemo(() => {
+    const baseDaily = getMemberWeeklyBaseTarget(member);
+
+    if (mode === 'week') {
+      // Show 8 weeks ending at current ISO week (W1–W52)
+      return member.weeklyHistory.map((item, idx) => {
+        const isCurrent = item.isoWeek === isoWeek;
+        const steps = isCurrent ? Math.max(item.steps, member.todaySteps * 4) : item.steps;
+        return {
+          key: `W${item.isoWeek}`,
+          label: `W${item.isoWeek}`,
+          sublabel: `${item.passDays}/7 PASS`,
+          steps,
+          target: item.target,
+          pts: item.pts,
+          isCurrent,
+          idx,
+        };
+      });
+    }
+
+    if (mode === 'month') {
+      // Show 12 months (T1–T12)
+      return member.monthlyHistory.map((item, idx) => ({
+        key: `M${item.month}`,
+        label: `T${item.month}`,
+        sublabel: `${item.year}`,
+        steps: item.steps,
+        target: item.target,
+        pts: item.pts,
+        isCurrent: item.month === new Date().getMonth() + 1,
+        idx,
+      }));
+    }
+
+    // Year view: 4 quarters + full year comparison (2024, 2025, 2026)
+    const totalYearSteps = member.monthlyHistory.reduce((acc, m) => acc + m.steps, 0);
+    const totalYearPts = member.monthlyHistory.reduce((acc, m) => acc + m.pts, 0);
+    return [
+      {
+        key: 'Y-2',
+        label: String(isoYear - 2),
+        sublabel: 'W1–W52',
+        steps: Math.round(totalYearSteps * 0.72),
+        target: baseDaily * 365,
+        pts: Math.round(totalYearPts * 0.7),
+        isCurrent: false,
+        idx: 0,
+      },
+      {
+        key: 'Y-1',
+        label: String(isoYear - 1),
+        sublabel: 'W1–W52',
+        steps: Math.round(totalYearSteps * 0.89),
+        target: baseDaily * 365,
+        pts: Math.round(totalYearPts * 0.88),
+        isCurrent: false,
+        idx: 1,
+      },
+      {
+        key: 'Y-0',
+        label: String(isoYear),
+        sublabel: `W1–W${isoWeek}`,
+        steps: totalYearSteps + member.todaySteps,
+        target: baseDaily * 365,
+        pts: getMemberTotalPts(member, weather, teamPassRate),
+        isCurrent: true,
+        idx: 2,
+      },
+    ];
+  }, [mode, member, isoWeek, isoYear, weather, teamPassRate]);
+
+  const maxBarVal = Math.max(1, ...chartBars.map((b) => Math.max(b.steps, b.target)));
+  const activeBar =
+    selectedIndex !== null && chartBars[selectedIndex]
+      ? chartBars[selectedIndex]
+      : chartBars[chartBars.length - 1];
+
+  const totalStepsInView = chartBars.reduce((acc, b) => acc + b.steps, 0);
+  const avgDailySteps = Math.round(
+    mode === 'week'
+      ? totalStepsInView / Math.max(1, chartBars.length * 7)
+      : mode === 'month'
+      ? totalStepsInView / Math.max(1, chartBars.length * 30)
+      : (chartBars[chartBars.length - 1]?.steps || 0) / Math.max(1, isoWeek * 7)
+  );
+  const careerPts = getMemberTotalPts(member, weather, teamPassRate);
+
+  const handleShareChart = () => {
+    const modeTitle =
+      mode === 'week'
+        ? t.progress.viewWeek
+        : mode === 'month'
+        ? t.progress.viewMonth
+        : t.progress.viewYear;
+    onShare({
+      title: `${t.progress.personalReport} · ${member.name}`,
+      highlight: `${modeTitle}: ${totalStepsInView.toLocaleString()} ${t.weather.stepsUnit} · ${careerPts} PTS`,
+      summary: `${t.progress.currentStreak}: ${member.streakDays} ${t.progress.daysUnit} · ${t.progress.badgesTitle}: ${member.unlockedBadgeIds.length}/12 · "${t.slogan}"`,
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiBox
+          label={t.progress.totalSteps}
+          value={totalStepsInView.toLocaleString()}
+          sub={mode === 'week' ? `W${chartBars[0]?.label.slice(1)}–W${isoWeek}` : String(isoYear)}
+          accent="#00ADE3"
+        />
+        <KpiBox
+          label={t.progress.avgDaily}
+          value={avgDailySteps.toLocaleString()}
+          sub={t.weather.stepsUnit}
+          accent="#8FC341"
+        />
+        <KpiBox
+          label={t.progress.totalPts}
+          value={`${careerPts}`}
+          sub="PTS"
+          accent="#F9D00E"
+        />
+        <KpiBox
+          label={t.progress.currentStreak}
+          value={`${member.streakDays}`}
+          sub={t.progress.daysUnit}
+          accent="#E10E75"
+        />
+      </div>
+
+      {/* Personal Bar Chart (Week W1-W52 / Month / Year) */}
+      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#262A34]">
+          <div>
+            <h2 className="text-base font-semibold text-[#F2F4F8]">{t.progress.personalReport}</h2>
+            <p className="text-xs text-[#9AA3B5] mt-0.5 font-mono tabular-nums">
+              {t.progress.isoWeekLabel}: W{isoWeek} · {isoYear}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Functional Segmented Filter */}
+            <div className="inline-flex items-center p-1 rounded-xl bg-[#0F1115] border border-[#262A34]">
+              {(
+                [
+                  ['week', t.progress.viewWeek],
+                  ['month', t.progress.viewMonth],
+                  ['year', t.progress.viewYear],
+                ] as [ChartMode, string][]
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setMode(m);
+                    setSelectedIndex(null);
+                  }}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    mode === m
+                      ? 'bg-[#00ADE3] text-[#0F1115] font-semibold'
+                      : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleShareChart}
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#00ADE3]" />
+              <span>{t.progress.shareChart}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Selected Bar Readout */}
+        {activeBar && (
+          <div className="py-4 flex flex-wrap items-baseline justify-between gap-3 text-sm">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono font-bold text-[#F9E8C4] text-base">{activeBar.label}</span>
+              <span className="text-xs text-[#9AA3B5] font-mono tabular-nums">{activeBar.sublabel}</span>
+            </div>
+            <div className="flex items-center gap-3 font-mono tabular-nums text-xs sm:text-sm">
+              <span className="text-[#F2F4F8] font-semibold">
+                {activeBar.steps.toLocaleString()} {t.weather.stepsUnit}
+              </span>
+              <span aria-hidden="true" className="text-[#262A34]">/</span>
+              <span className="text-[#9AA3B5]">{activeBar.target.toLocaleString()}</span>
+              <span aria-hidden="true" className="text-[#262A34]">·</span>
+              <span className="text-[#F9D00E] font-semibold">+{activeBar.pts} PTS</span>
+            </div>
+          </div>
+        )}
+
+        {/* Responsive Interactive Bar Chart */}
+        <div className="mt-2 pt-4">
+          <div className="h-56 sm:h-64 flex items-end gap-2 sm:gap-3 px-1">
+            {chartBars.map((bar, idx) => {
+              const heightPct = Math.max(8, Math.round((bar.steps / maxBarVal) * 100));
+              const targetLinePct = Math.min(100, Math.round((bar.target / maxBarVal) * 100));
+              const hitTarget = bar.steps >= bar.target;
+              const isSelected = activeBar?.key === bar.key;
+
+              return (
+                <button
+                  key={bar.key}
+                  type="button"
+                  onClick={() => setSelectedIndex(idx)}
+                  className="flex-1 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none"
+                >
+                  <div className="w-full h-full relative flex items-end justify-center">
+                    {/* Subtle target tick per bar */}
+                    <div
+                      style={{ bottom: `${targetLinePct}%` }}
+                      className="absolute inset-x-0 border-t border-dashed border-[#F9E8C4]/25 pointer-events-none"
+                    />
+                    <div
+                      style={{
+                        height: `${heightPct}%`,
+                        backgroundColor: bar.isCurrent
+                          ? '#00ADE3'
+                          : hitTarget
+                          ? '#8FC341'
+                          : '#3B4254',
+                      }}
+                      className={`w-full max-w-[44px] rounded-t-lg transition-all duration-200 ${
+                        isSelected
+                          ? 'ring-2 ring-[#F9E8C4] opacity-100'
+                          : 'opacity-80 group-hover:opacity-100'
+                      }`}
+                    />
+                  </div>
+                  <span
+                    className={`mt-2.5 text-[11px] font-mono tabular-nums ${
+                      isSelected ? 'text-[#F9E8C4] font-bold' : 'text-[#9AA3B5]'
+                    }`}
+                  >
+                    {bar.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 12 Wacom Badges Collection */}
+      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[#262A34]">
+          <div>
+            <div className="flex items-center gap-2">
+              <Award className="w-5 h-5 text-[#F9D00E]" />
+              <h2 className="text-base font-semibold text-[#F2F4F8]">{t.progress.badgesTitle}</h2>
+            </div>
+            <p className="text-xs text-[#9AA3B5] mt-1">{t.progress.badgesSubtitle}</p>
+          </div>
+          <div className="text-sm font-mono tabular-nums text-[#F9E8C4] font-semibold">
+            {t.progress.unlockedCount}: {member.unlockedBadgeIds.length} / {WACOM_BADGES.length}
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {WACOM_BADGES.map((badge) => {
+            const unlocked = member.unlockedBadgeIds.includes(badge.id);
+            const copy = t.badges[badge.id] || { name: badge.id, desc: '' };
+
+            return (
+              <div
+                key={badge.id}
+                className={`p-4 rounded-xl border transition-colors flex items-start gap-3.5 ${
+                  unlocked
+                    ? 'bg-[#0F1115] border-[#262A34] hover:border-[#3A4152]'
+                    : 'bg-[#0F1115]/50 border-[#262A34]/60 opacity-65'
+                }`}
+              >
+                <WacomBadgeGlyph badge={badge} unlocked={unlocked} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#F2F4F8] truncate">{copy.name}</h3>
+                    {unlocked ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShare({
+                            title: `${member.name} · ${copy.name}`,
+                            highlight: `+${badge.ptsReward} PTS · ${t.progress.badgesTitle}`,
+                            summary: `${copy.desc} · The Walking Wacom — "${t.slogan}"`,
+                          })
+                        }
+                        className="p-1.5 rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
+                        title={t.feed.shareZalo}
+                        aria-label={t.feed.shareZalo}
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-xs text-[#9AA3B5] mt-1 leading-relaxed">{copy.desc}</p>
+                  <div className="mt-2 flex items-center gap-2 text-xs font-mono tabular-nums">
+                    <span className={unlocked ? 'text-[#8FC341] flex items-center gap-1' : 'text-[#6B7280]'}>
+                      {unlocked && <CheckCircle2 className="w-3 h-3" />}
+                      {unlocked ? t.progress.unlocked : t.progress.locked}
+                    </span>
+                    <span aria-hidden="true" className="text-[#262A34]">·</span>
+                    <span style={{ color: unlocked ? badge.accent : '#6B7280' }}>
+                      +{badge.ptsReward} PTS
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+};
+
+const KpiBox: React.FC<{
+  label: string;
+  value: string;
+  sub: string;
+  accent: string;
+}> = ({ label, value, sub, accent }) => (
+  <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-4 sm:p-5">
+    <div className="text-xs text-[#9AA3B5]">{label}</div>
+    <div style={{ color: accent }} className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums">
+      {value}
+    </div>
+    <div className="mt-1 text-xs text-[#9AA3B5] font-mono tabular-nums">{sub}</div>
+  </div>
+);

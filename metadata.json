@@ -1,0 +1,6 @@
+{
+  "name": "The Walking Wacom",
+  "description": "You Never Walk Alone — Ứng dụng thi đua bước chân nội bộ Wacom tích hợp thời tiết GPS, chấm điểm Gamification, lộ trình 3 Season và xuất Thẻ Thành Tích.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

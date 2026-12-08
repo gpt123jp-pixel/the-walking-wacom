@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
   Camera,
+  Cloud,
   Footprints,
   Newspaper,
   Plus,
+  RefreshCw,
   Shield,
+  UserPlus,
   Zap,
 } from 'lucide-react';
 import {
@@ -24,7 +28,6 @@ import { createInitialAppState } from './data/seedData';
 import { TRANSLATIONS } from './i18n/translations';
 import {
   auth,
-  isFirebaseConfigured,
   signInAnonymousUser,
   signInWithGoogleOptional,
   testFirestoreConnection,
@@ -47,7 +50,7 @@ import {
 import {
   AccessRole,
   ActivityEvent,
-  AppState,
+  BuddyPair,
   Language,
   Member,
   MomentPost,
@@ -71,26 +74,58 @@ import {
   TIER_CONFIGS,
 } from './utils/scoring';
 
-const STORAGE_KEY = 'the_walking_wacom_state_v1';
+const PREFS_KEY = 'the_walking_wacom_ui_prefs_v2';
 const LANGUAGES: Language[] = ['VN', 'EN', 'ZH', 'JA'];
 const AVATAR_PALETTE = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
+const PAIR_ACCENTS = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
 
-function loadPersistedState(): AppState {
+interface UiPrefs {
+  language: Language;
+  activeTab: TabId;
+  activeSeason: SeasonId;
+  activeMemberId: string;
+  rsvpMeetupIds: string[];
+}
+
+function loadUiPrefs(): UiPrefs {
+  const defaults: UiPrefs = {
+    language: 'VN',
+    activeTab: 'today',
+    activeSeason: 'season0',
+    activeMemberId: '',
+    rsvpMeetupIds: [],
+  };
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialAppState();
-    const parsed = JSON.parse(raw) as AppState;
-    if (!parsed || !Array.isArray(parsed.members) || parsed.members.length === 0) {
-      return createInitialAppState();
-    }
-    return parsed;
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return defaults;
+    return { ...defaults, ...(JSON.parse(raw) as Partial<UiPrefs>) };
   } catch {
-    return createInitialAppState();
+    return defaults;
   }
 }
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadPersistedState());
+  // Lightweight UI preferences only — zero member/log/moment/feed data in localStorage
+  const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
+
+  // 100% Cloud Firestore live state (no local demo data fallback)
+  const [members, setMembers] = useState<Member[]>([]);
+  const [moments, setMoments] = useState<MomentPost[]>([]);
+  const [activities, setActivities] = useState<ActivityEvent[]>([]);
+
+  // Firebase Auth & Real-time Sync telemetry
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [initialCloudLoaded, setInitialCloudLoaded] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [seedingInitial, setSeedingInitial] = useState(false);
+
+  const cloudUsersRef = useRef<Array<{ id: string; data: FirestoreUserDoc }>>([]);
+  const cloudLogsRef = useRef<Array<{ id: string; data: FirestoreDailyLogDoc }>>([]);
+
+  // GPS Weather & live local clock
   const [weather, setWeather] = useState<WeatherData>(() =>
     buildWeatherData({
       temperature: 29.4,
@@ -106,15 +141,6 @@ export default function App() {
   const [isRefreshingWeather, setIsRefreshingWeather] = useState(false);
   const [clockTick, setClockTick] = useState(0);
 
-  // Firebase Auth & Real-time Cloud Sync state
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [syncMode, setSyncMode] = useState<'cloud' | 'local'>(
-    isFirebaseConfigured ? 'cloud' : 'local'
-  );
-  const cloudUsersRef = useRef<Array<{ id: string; data: FirestoreUserDoc }>>([]);
-  const cloudLogsRef = useRef<Array<{ id: string; data: FirestoreDailyLogDoc }>>([]);
-
   // Modals
   const [registerOpen, setRegisterOpen] = useState(false);
   const [tierModalOpen, setTierModalOpen] = useState(false);
@@ -126,30 +152,26 @@ export default function App() {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 3200);
+    }, 3400);
   }, []);
 
-  // Always mirror state to localStorage as instant cache & seamless offline fallback
+  // Save lightweight UI preferences only (language, tab, season, sticky memberId on device)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {
-      // ignore quota errors
+      // ignore
     }
-  }, [state]);
+  }, [prefs]);
 
-  // Boot Firebase Anonymous Auth + startup Firestore connectivity test
+  // Boot Firebase Auth directly (Anonymous Auth + persistence) & verify Cloud Firestore reachability
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth) {
-      setSyncMode('local');
-      setAuthReady(true);
-      return;
-    }
-
     let cancelled = false;
-    testFirestoreConnection().then((ok) => {
-      if (!cancelled && !ok) {
-        setSyncMode('local');
+
+    testFirestoreConnection().then((res) => {
+      if (!cancelled && !res.ok) {
+        setSyncStatus('error');
+        setSyncError(res.error || 'Không thể kết nối Cloud Firestore.');
       }
     });
 
@@ -166,9 +188,10 @@ export default function App() {
             setAuthReady(true);
           }
         } catch (err) {
-          console.warn('[Firebase Auth] Anonymous sign-in unavailable; falling back to localStorage:', err);
+          // Even if Anonymous Auth is not yet enabled in Firebase Console, mark authReady
+          // so Firestore listener attempts direct connection and surfaces any exact rule/auth message.
+          console.warn('[Firebase Auth] Anonymous sign-in error:', err);
           if (!cancelled) {
-            setSyncMode('local');
             setAuthReady(true);
           }
         }
@@ -179,7 +202,7 @@ export default function App() {
       cancelled = true;
       unsubAuth();
     };
-  }, []);
+  }, [retryNonce]);
 
   // Fetch live GPS weather via Open-Meteo on startup
   const refreshLiveWeather = useCallback(async () => {
@@ -212,187 +235,153 @@ export default function App() {
 
   const isoWeekInfo = useMemo(() => getISOWeekInfo(new Date()), [localTime.dateKey]);
 
-  // Merge live Cloud Firestore `users` + today's `dailyLogs` into React state
-  const mergeCloudMembersIntoState = useCallback(() => {
+  // Recompute members directly from live Cloud Firestore `users` + today's `dailyLogs`
+  const syncMembersFromCloudSnapshots = useCallback(() => {
     const users = cloudUsersRef.current;
-    if (users.length === 0) return; // Keep local 12-member preview visible until Cloud has members
-
     const logByUser = new Map<string, FirestoreDailyLogDoc>();
     cloudLogsRef.current.forEach(({ data }) => {
       if (data.userId) logByUser.set(data.userId, data);
     });
 
-    setState((prev) => {
-      const existingById = new Map(prev.members.map((m) => [m.id, m]));
-      const mappedCloudMembers = users.map(({ id, data }) =>
-        mapFirestoreUserToMember(id, data, logByUser.get(id), existingById.get(id))
+    setMembers((prevMembers) => {
+      const prevById = new Map(prevMembers.map((m) => [m.id, m]));
+      const mapped = users.map(({ id, data }) =>
+        mapFirestoreUserToMember(id, data, logByUser.get(id), prevById.get(id))
       );
 
-      // Keep active member sticky on device: prefer existing activeMemberId if present in cloud,
-      // otherwise match firebaseUser.uid if registered, else first cloud member.
-      const hasCurrentActive = mappedCloudMembers.some((m) => m.id === prev.activeMemberId);
-      const uidMatch = firebaseUser?.uid
-        ? mappedCloudMembers.find((m) => m.id === firebaseUser.uid)
-        : undefined;
-      const nextActiveId = hasCurrentActive
-        ? prev.activeMemberId
-        : uidMatch
-        ? uidMatch.id
-        : mappedCloudMembers[0]?.id || prev.activeMemberId;
+      setPrefs((prevPrefs) => {
+        const hasActive = mapped.some((m) => m.id === prevPrefs.activeMemberId);
+        if (hasActive) return prevPrefs;
+        const uidMatch = firebaseUser?.uid
+          ? mapped.find((m) => m.id === firebaseUser.uid)
+          : undefined;
+        const nextActiveId = uidMatch?.id || mapped[0]?.id || '';
+        if (nextActiveId === prevPrefs.activeMemberId) return prevPrefs;
+        return { ...prevPrefs, activeMemberId: nextActiveId };
+      });
 
-      return {
-        ...prev,
-        members: mappedCloudMembers,
-        activeMemberId: nextActiveId,
-      };
+      return mapped;
     });
   }, [firebaseUser?.uid]);
 
-  // Real-time onSnapshot listeners for users, dailyLogs, moments, activityFeed
-  const uid = firebaseUser?.uid;
+  // Real-time Cloud Firestore onSnapshot subscriptions (100% live, zero local demo fallback)
   useEffect(() => {
-    if (!authReady || !uid || syncMode !== 'cloud') return;
+    if (!authReady) return;
+    setSyncStatus('connecting');
+    setSyncError(null);
 
     const unsubscribe = subscribeRealtimeCollections({
       logDate: localTime.dateKey,
       onUsers: (rows) => {
         cloudUsersRef.current = rows;
-        mergeCloudMembersIntoState();
+        syncMembersFromCloudSnapshots();
+        setSyncStatus('live');
+        setSyncError(null);
+        setInitialCloudLoaded(true);
       },
       onDailyLogs: (rows) => {
         cloudLogsRef.current = rows;
-        mergeCloudMembersIntoState();
+        syncMembersFromCloudSnapshots();
+        setSyncStatus('live');
       },
       onMoments: (cloudMoments) => {
-        if (cloudMoments.length > 0) {
-          setState((prev) => ({ ...prev, moments: cloudMoments }));
-        }
+        setMoments(cloudMoments);
       },
       onActivities: (cloudActivities) => {
-        if (cloudActivities.length > 0) {
-          setState((prev) => ({ ...prev, activities: cloudActivities }));
-        }
+        setActivities(cloudActivities);
       },
-      onError: () => {
-        // Gracefully degrade to localStorage so Preview never breaks if rules/network fail
-        setSyncMode('local');
+      onError: (err, path) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncStatus('error');
+        setSyncError(`Firestore (${path}): ${msg}`);
+        setInitialCloudLoaded(true);
       },
     });
 
     return unsubscribe;
-  }, [authReady, uid, syncMode, localTime.dateKey, mergeCloudMembersIntoState]);
+  }, [authReady, localTime.dateKey, retryNonce, syncMembersFromCloudSnapshots]);
 
-  // Auto-reset at 00:00 in GPS local timezone when the date rolls over
-  const performMidnightReset = useCallback(
-    (newDateKey: string) => {
-      setState((prev) => {
-        const passedCount = prev.members.filter((m) => isMemberPassedToday(m, weather)).length;
-        const passRate = prev.members.length > 0 ? passedCount / prev.members.length : 0;
-
-        const nextMembers = prev.members.map((m) => {
-          const breakdown = calculateMemberTodayBreakdown(m, weather, passRate);
-          const nextCareer = Math.max(0, m.baseCareerPts + breakdown.totalTodayPts);
-          const missedToday = m.todaySteps === 0;
-          return {
-            ...m,
-            baseCareerPts: nextCareer,
-            todaySteps: 0,
-            todaySubmittedAt: undefined,
-            todaySubmittedHour: undefined,
-            todayProofImage: undefined,
-            todayProofSizeKB: undefined,
-            shieldActiveToday: false,
-            consecutiveMissedDays: missedToday ? m.consecutiveMissedDays + 1 : 0,
-            streakDays: breakdown.passed ? m.streakDays : 0,
-          };
-        });
-
-        return {
-          ...prev,
-          members: nextMembers,
-          lastResetDateKey: newDateKey,
-        };
-      });
-    },
-    [weather]
-  );
-
-  useEffect(() => {
-    if (state.lastResetDateKey && state.lastResetDateKey !== localTime.dateKey) {
-      if (localTime.dateKey > state.lastResetDateKey) {
-        performMidnightReset(localTime.dateKey);
-      }
-    }
-  }, [localTime.dateKey, state.lastResetDateKey, performMidnightReset]);
-
-  const t = TRANSLATIONS[state.language];
-  const activeMember: Member =
-    state.members.find((m) => m.id === state.activeMemberId) || state.members[0];
+  const t = TRANSLATIONS[prefs.language];
+  const activeMember: Member | null =
+    members.find((m) => m.id === prefs.activeMemberId) || members[0] || null;
 
   const teamPassedCount = useMemo(
-    () => state.members.filter((m) => isMemberPassedToday(m, weather)).length,
-    [state.members, weather]
+    () => members.filter((m) => isMemberPassedToday(m, weather)).length,
+    [members, weather]
   );
-  const teamTotalCount = state.members.length;
+  const teamTotalCount = members.length;
   const teamPassRate = teamTotalCount > 0 ? teamPassedCount / teamTotalCount : 0;
+
+  // Dynamic Season 2 Buddy Pairs generated directly from live Cloud Firestore members
+  const buddyPairs: BuddyPair[] = useMemo(() => {
+    const pairs: BuddyPair[] = [];
+    for (let i = 0; i + 1 < members.length; i += 2) {
+      pairs.push({
+        id: `pair_${members[i].id}_${members[i + 1].id}`,
+        name: `Buddy Pair #${Math.floor(i / 2) + 1}`,
+        memberAId: members[i].id,
+        memberBId: members[i + 1].id,
+        shieldUsedCount: 0,
+        accent: PAIR_ACCENTS[Math.floor(i / 2) % PAIR_ACCENTS.length],
+      });
+    }
+    return pairs;
+  }, [members]);
 
   // Handlers
   const handleCycleLanguage = () => {
-    const idx = LANGUAGES.indexOf(state.language);
+    const idx = LANGUAGES.indexOf(prefs.language);
     const next = LANGUAGES[(idx + 1) % LANGUAGES.length];
-    setState((prev) => ({ ...prev, language: next }));
+    setPrefs((prev) => ({ ...prev, language: next }));
   };
 
   const handleGoogleSignIn = async () => {
     const user = await signInWithGoogleOptional();
-    if (user) {
-      setFirebaseUser(user);
-      setSyncMode('cloud');
-      showToast(`Signed in: ${user.displayName || user.email || 'Google'}`);
-      return { displayName: user.displayName, photoURL: user.photoURL };
-    }
-    return null;
+    setFirebaseUser(user);
+    showToast(`Signed in: ${user.displayName || user.email || 'Google'}`);
+    return { displayName: user.displayName, photoURL: user.photoURL };
   };
 
-  const handleSubmitSteps = (steps: number, proofImage?: string, proofSizeKB?: number) => {
+  const handleSubmitSteps = async (
+    steps: number,
+    proofImage?: string,
+    proofSizeKB?: number
+  ) => {
+    if (!activeMember) return;
     const submittedHour = localTime.hour;
     const nowIso = new Date().toISOString();
 
-    const targetMember = state.members.find((m) => m.id === state.activeMemberId);
-    if (!targetMember) return;
-
-    const target = getTodayTargetSteps(targetMember, weather);
-    const wasPassed = targetMember.todaySteps >= target;
+    const target = getTodayTargetSteps(activeMember, weather);
+    const wasPassed = activeMember.todaySteps >= target;
     const nowPassed = steps >= target;
     const percent = target > 0 ? Math.round((steps / target) * 100) : 0;
 
     const nextPassedCount =
-      state.members.filter((m) => isMemberPassedToday(m, weather)).length +
+      members.filter((m) => isMemberPassedToday(m, weather)).length +
       (nowPassed && !wasPassed ? 1 : !nowPassed && wasPassed ? -1 : 0);
-    const nextTeamPassRate =
-      state.members.length > 0 ? nextPassedCount / state.members.length : 0;
+    const nextTeamPassRate = members.length > 0 ? nextPassedCount / members.length : 0;
 
     const nextStreak =
-      nowPassed && !wasPassed ? targetMember.streakDays + 1 : targetMember.streakDays;
+      nowPassed && !wasPassed ? activeMember.streakDays + 1 : activeMember.streakDays;
 
     const updatedDraft: Member = {
-      ...targetMember,
+      ...activeMember,
       todaySteps: steps,
       todaySubmittedAt: nowIso,
       todaySubmittedHour: submittedHour,
-      todayProofImage: proofImage ?? targetMember.todayProofImage,
-      todayProofSizeKB: proofSizeKB ?? targetMember.todayProofSizeKB,
-      consecutiveMissedDays: steps > 0 ? 0 : targetMember.consecutiveMissedDays,
+      todayProofImage: proofImage ?? activeMember.todayProofImage,
+      todayProofSizeKB: proofSizeKB ?? activeMember.todayProofSizeKB,
+      consecutiveMissedDays: steps > 0 ? 0 : activeMember.consecutiveMissedDays,
       streakDays: nextStreak,
-      maxStreak: Math.max(targetMember.maxStreak ?? 0, nextStreak),
+      maxStreak: Math.max(activeMember.maxStreak ?? 0, nextStreak),
       weekPassDays:
         nowPassed && !wasPassed
-          ? Math.min(7, targetMember.weekPassDays + 1)
-          : targetMember.weekPassDays,
-      bestSingleDayPct: Math.max(targetMember.bestSingleDayPct, percent),
+          ? Math.min(7, activeMember.weekPassDays + 1)
+          : activeMember.weekPassDays,
+      bestSingleDayPct: Math.max(activeMember.bestSingleDayPct, percent),
     };
 
-    const hasPostedMoment = state.moments.some((mom) => mom.memberId === updatedDraft.id);
+    const hasPostedMoment = moments.some((mom) => mom.memberId === updatedDraft.id);
     const nextBadgeIds = evaluateEarnedBadgeIds(
       updatedDraft,
       weather,
@@ -400,7 +389,7 @@ export default function App() {
       hasPostedMoment
     );
     const newlyUnlocked = nextBadgeIds.filter(
-      (id) => !targetMember.unlockedBadgeIds.includes(id)
+      (id) => !activeMember.unlockedBadgeIds.includes(id)
     );
 
     const finalMember: Member = {
@@ -419,46 +408,8 @@ export default function App() {
     );
     const totalPtsAfter = Math.max(0, finalMember.baseCareerPts + breakdown.totalTodayPts);
 
-    const newActivities: ActivityEvent[] = [
-      {
-        id: `act_${Date.now()}`,
-        type: 'step_submit',
-        memberId: finalMember.id,
-        timestamp: nowIso,
-        steps,
-        percent,
-        pts: breakdown.totalTodayPts,
-        imageUrl: proofImage,
-      },
-      ...newlyUnlocked.map((bid, i) => ({
-        id: `act_b_${Date.now()}_${i}`,
-        type: 'badge_unlock' as const,
-        memberId: finalMember.id,
-        timestamp: nowIso,
-        badgeId: bid,
-        pts: 15,
-      })),
-    ];
-
-    setState((prev) => ({
-      ...prev,
-      members: prev.members.map((m) => (m.id === finalMember.id ? finalMember : m)),
-      activities: [...newActivities, ...prev.activities].slice(0, 40),
-    }));
-
-    if (newlyUnlocked.length > 0) {
-      showToast(
-        `+${newlyUnlocked.length * 15} PTS · ${t.badges[newlyUnlocked[0]]?.name || newlyUnlocked[0]}`
-      );
-    } else if (nextTeamPassRate >= 0.8 && teamPassRate < 0.8) {
-      showToast(t.feed.teamBonusUnlocked);
-    } else if (nowPassed) {
-      showToast(`PASS ${percent}% · +${breakdown.totalTodayPts} PTS`);
-    }
-
-    // Real-time Cloud Firestore write (dailyLogs + users + activityFeed)
-    if (syncMode === 'cloud') {
-      submitStepsToFirestore({
+    try {
+      await submitStepsToFirestore({
         member: finalMember,
         logDate: localTime.dateKey,
         isoWeek: isoWeekInfo.isoWeek,
@@ -471,13 +422,27 @@ export default function App() {
         proofImageUrl: finalMember.todayProofImage,
         proofSizeKB: finalMember.todayProofSizeKB,
         newlyUnlockedBadges: newlyUnlocked,
-      }).catch(() => {
-        // Already persisted locally
       });
+
+      if (newlyUnlocked.length > 0) {
+        showToast(
+          `+${newlyUnlocked.length * 15} PTS · ${t.badges[newlyUnlocked[0]]?.name || newlyUnlocked[0]}`
+        );
+      } else if (nextTeamPassRate >= 0.8 && teamPassRate < 0.8) {
+        showToast(t.feed.teamBonusUnlocked);
+      } else if (nowPassed) {
+        showToast(`PASS ${percent}% · +${breakdown.totalTodayPts} PTS`);
+      } else {
+        showToast(`Đã đồng bộ ${steps.toLocaleString()} ${t.weather.stepsUnit} lên Cloud`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? `Lỗi ghi Firestore: ${err.message}` : 'Lỗi đồng bộ Cloud Firestore'
+      );
     }
   };
 
-  const handleCreateMember = (data: {
+  const handleCreateMember = async (data: {
     name: string;
     avatarUrl?: string;
     week1Capacity: number;
@@ -485,15 +450,15 @@ export default function App() {
     squad: SquadId;
   }) => {
     const authUid = firebaseUser?.uid;
-    const uidAlreadyUsed = authUid ? state.members.some((m) => m.id === authUid) : false;
-    const id = authUid && !uidAlreadyUsed ? authUid : `m_${Date.now()}`;
+    const uidAlreadyUsed = authUid ? members.some((m) => m.id === authUid) : false;
+    const id = authUid && !uidAlreadyUsed ? authUid : `u_${Date.now()}`;
 
     const words = data.name.trim().split(/\s+/);
     const initials =
       words.length >= 2
         ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
         : data.name.slice(0, 2).toUpperCase();
-    const color = AVATAR_PALETTE[state.members.length % AVATAR_PALETTE.length];
+    const color = AVATAR_PALETTE[members.length % AVATAR_PALETTE.length];
     const cfg = TIER_CONFIGS[data.tier];
     const isAlex = isAlexAdminName(data.name);
     const accessRole: AccessRole = isAlex ? 'admin' : 'member';
@@ -524,48 +489,18 @@ export default function App() {
       bestSingleDayPct: 0,
       momentsLikesReceived: 0,
       unlockedBadgeIds: [],
-      weeklyHistory: [
-        {
-          isoWeek: isoWeekInfo.isoWeek,
-          year: isoWeekInfo.isoYear,
-          steps: 0,
-          target: Math.max(3000, data.week1Capacity) * 7,
-          pts: 0,
-          passDays: 0,
-        },
-      ],
-      monthlyHistory: Array.from({ length: 12 }, (_, idx) => ({
-        month: idx + 1,
-        year: isoWeekInfo.isoYear,
-        steps: idx === new Date().getMonth() ? 0 : Math.round(data.week1Capacity * 12),
-        target: data.week1Capacity * 30,
-        pts: 0,
-      })),
+      weeklyHistory: [],
+      monthlyHistory: [],
     };
 
-    const joinEvent: ActivityEvent = {
-      id: `act_join_${Date.now()}`,
-      type: 'member_join',
-      memberId: id,
-      timestamp: new Date().toISOString(),
-    };
-
-    setState((prev) => ({
-      ...prev,
-      activeMemberId: id,
-      members: [newMember, ...prev.members],
-      activities: [joinEvent, ...prev.activities].slice(0, 40),
-    }));
-    showToast(`${data.name}${isAlex ? ' (Admin)' : ''} · ${t.tiers[data.tier].name}`);
-
-    if (syncMode === 'cloud') {
-      saveUserProfileToFirestore(id, newMember, 0)
-        .then(() => publishMemberJoinEvent(newMember))
-        .catch(() => {});
-    }
+    await saveUserProfileToFirestore(id, newMember, 0);
+    await publishMemberJoinEvent(newMember);
+    setPrefs((prev) => ({ ...prev, activeMemberId: id }));
+    showToast(`${data.name}${isAlex ? ' (Admin)' : ''} · Đã lưu lên Cloud Firestore`);
   };
 
-  const handleSaveTier = (tier: TierId, growthPct: number, newAvatarUrl?: string) => {
+  const handleSaveTier = async (tier: TierId, growthPct: number, newAvatarUrl?: string) => {
+    if (!activeMember) return;
     const updatedMember: Member = {
       ...activeMember,
       currentTier: tier,
@@ -576,22 +511,18 @@ export default function App() {
         [isoWeekInfo.isoWeek]: tier,
       },
     };
-
-    setState((prev) => ({
-      ...prev,
-      members: prev.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
-    }));
-    showToast(`${isoWeekInfo.label}: ${t.tiers[tier].name} (+${growthPct.toFixed(1)}%)`);
-
-    if (syncMode === 'cloud') {
-      const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate);
-      saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts).catch(() => {});
+    const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate);
+    try {
+      await saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts);
+      showToast(`${isoWeekInfo.label}: ${t.tiers[tier].name} (+${growthPct.toFixed(1)}%)`);
+    } catch {
+      showToast('Không thể cập nhật Hệ tuần lên Cloud Firestore');
     }
   };
 
-  const handleDeployShield = (pairId: string, targetMemberId: string) => {
-    const nowIso = new Date().toISOString();
-    const target = state.members.find((m) => m.id === targetMemberId);
+  const handleDeployShield = async (_pairId: string, targetMemberId: string) => {
+    if (!activeMember) return;
+    const target = members.find((m) => m.id === targetMemberId);
     if (!target || target.shieldActiveToday) return;
 
     const alreadyHasBadge = activeMember.unlockedBadgeIds.includes('buddy_guardian');
@@ -603,73 +534,32 @@ export default function App() {
         : [...activeMember.unlockedBadgeIds, 'buddy_guardian'],
       baseCareerPts: alreadyHasBadge ? activeMember.baseCareerPts : activeMember.baseCareerPts + 15,
     };
-
     const updatedTarget: Member = {
       ...target,
       shieldActiveToday: true,
     };
 
-    const shieldEvent: ActivityEvent = {
-      id: `act_sh_${Date.now()}`,
-      type: 'shield_save',
-      memberId: activeMember.id,
-      targetMemberId,
-      timestamp: nowIso,
-    };
-
-    setState((prev) => ({
-      ...prev,
-      members: prev.members.map((m) => {
-        if (m.id === targetMemberId) return updatedTarget;
-        if (m.id === activeMember.id) return updatedActor;
-        return m;
-      }),
-      buddyPairs: prev.buddyPairs.map((bp) =>
-        bp.id === pairId ? { ...bp, shieldUsedCount: bp.shieldUsedCount + 1 } : bp
-      ),
-      activities: [shieldEvent, ...prev.activities].slice(0, 40),
-    }));
-    showToast(t.today.shieldProtectedNote);
-
-    if (syncMode === 'cloud') {
+    try {
       const actorPts = getMemberTotalPts(updatedActor, weather, teamPassRate);
-      deployShieldInFirestore({
+      await deployShieldInFirestore({
         actor: updatedActor,
         target: updatedTarget,
         actorTotalPts: actorPts,
-      }).catch(() => {});
+      });
+      showToast(t.today.shieldProtectedNote);
+    } catch {
+      showToast('Không thể kích hoạt Khiên lên Cloud Firestore');
     }
   };
 
-  const handleCreateMoment = (data: {
+  const handleCreateMoment = async (data: {
     imageUrl: string;
     imageSizeKB?: number;
     caption: string;
     location: string;
     stepsTag: number;
   }) => {
-    const nowIso = new Date().toISOString();
-    const post: MomentPost = {
-      id: `mom_${Date.now()}`,
-      memberId: activeMember.id,
-      imageUrl: data.imageUrl,
-      imageSizeKB: data.imageSizeKB,
-      caption: data.caption,
-      location: data.location,
-      stepsTag: data.stepsTag,
-      createdAt: nowIso,
-      likedByIds: [activeMember.id],
-    };
-
-    const act: ActivityEvent = {
-      id: `act_mom_${Date.now()}`,
-      type: 'moment_post',
-      memberId: activeMember.id,
-      timestamp: nowIso,
-      steps: data.stepsTag,
-      imageUrl: data.imageUrl,
-    };
-
+    if (!activeMember) return;
     const alreadyHas = activeMember.unlockedBadgeIds.includes('trail_artist');
     const updatedActor: Member = {
       ...activeMember,
@@ -678,17 +568,10 @@ export default function App() {
         : [...activeMember.unlockedBadgeIds, 'trail_artist'],
       baseCareerPts: alreadyHas ? activeMember.baseCareerPts : activeMember.baseCareerPts + 15,
     };
+    const totalPtsAfter = getMemberTotalPts(updatedActor, weather, teamPassRate);
 
-    setState((prev) => ({
-      ...prev,
-      members: prev.members.map((m) => (m.id === updatedActor.id ? updatedActor : m)),
-      moments: [post, ...prev.moments],
-      activities: [act, ...prev.activities].slice(0, 40),
-    }));
-
-    if (syncMode === 'cloud') {
-      const totalPtsAfter = getMemberTotalPts(updatedActor, weather, teamPassRate);
-      createMomentInFirestore({
+    try {
+      await createMomentInFirestore({
         member: updatedActor,
         imageUrl: data.imageUrl,
         imageSizeKB: data.imageSizeKB,
@@ -696,48 +579,33 @@ export default function App() {
         locationText: data.location,
         stepsTag: data.stepsTag,
         totalPtsAfter,
-      }).catch(() => {});
+      });
+      showToast('Đã đăng khoảnh khắc lên Cloud Firestore');
+    } catch {
+      showToast('Không thể đăng ảnh lên Cloud Firestore');
     }
   };
 
-  const handleToggleLike = (momentId: string) => {
-    const targetPost = state.moments.find((m) => m.id === momentId);
+  const handleToggleLike = async (momentId: string) => {
+    if (!activeMember) return;
+    const targetPost = moments.find((m) => m.id === momentId);
     if (!targetPost) return;
     const alreadyLiked = targetPost.likedByIds.includes(activeMember.id);
-    const nextLikedIds = alreadyLiked
-      ? targetPost.likedByIds.filter((id) => id !== activeMember.id)
-      : [...targetPost.likedByIds, activeMember.id];
 
-    setState((prev) => ({
-      ...prev,
-      moments: prev.moments.map((m) =>
-        m.id === momentId ? { ...m, likedByIds: nextLikedIds } : m
-      ),
-      members: prev.members.map((mem) =>
-        mem.id === targetPost.memberId
-          ? {
-              ...mem,
-              momentsLikesReceived: Math.max(
-                0,
-                mem.momentsLikesReceived + (alreadyLiked ? -1 : 1)
-              ),
-            }
-          : mem
-      ),
-    }));
-
-    if (syncMode === 'cloud' && !momentId.startsWith('mom_')) {
-      toggleMomentLikeInFirestore({
+    try {
+      await toggleMomentLikeInFirestore({
         momentId,
         authorId: targetPost.memberId,
         actorId: activeMember.id,
         alreadyLiked,
-      }).catch(() => {});
+      });
+    } catch {
+      showToast('Không thể cập nhật lượt thích');
     }
   };
 
   const handleToggleRsvp = (meetupId: string) => {
-    setState((prev) => {
+    setPrefs((prev) => {
       const exists = prev.rsvpMeetupIds.includes(meetupId);
       return {
         ...prev,
@@ -758,43 +626,30 @@ export default function App() {
       shieldsRemaining: number;
     }
   ) => {
-    setState((prev) => ({
-      ...prev,
-      members: prev.members.map((m) =>
-        m.id === memberId
-          ? {
-              ...m,
-              accessRole: patch.accessRole,
-              isAdmin: patch.accessRole === 'admin' || patch.accessRole === 'co_admin',
-              week1Capacity: patch.week1Capacity,
-              baseCareerPts: patch.baseCareerPts,
-              streakDays: patch.streakDays,
-              maxStreak: Math.max(m.maxStreak ?? 0, patch.streakDays),
-              shieldsRemaining: patch.shieldsRemaining,
-            }
-          : m
-      ),
-    }));
-
-    if (syncMode === 'cloud') {
-      await adminUpdateUserInFirestore(memberId, {
-        role: patch.accessRole,
-        baseSteps: patch.week1Capacity,
-        totalPts: patch.baseCareerPts,
-        currentStreak: patch.streakDays,
-        shieldsCount: patch.shieldsRemaining,
-      }).catch(() => {});
-    }
-    showToast(`Updated role (${patch.accessRole}) & stats`);
+    await adminUpdateUserInFirestore(memberId, {
+      role: patch.accessRole,
+      baseSteps: patch.week1Capacity,
+      totalPts: patch.baseCareerPts,
+      currentStreak: patch.streakDays,
+      shieldsCount: patch.shieldsRemaining,
+    });
+    showToast(`Đã lưu vai trò (${patch.accessRole}) lên Cloud Firestore`);
   };
 
   const handleSeedCloud = async () => {
-    const seed = createInitialAppState();
+    setSeedingInitial(true);
     try {
+      const seed = createInitialAppState();
       await seedSampleTeamToFirestore(seed, localTime.dateKey);
-      showToast('Synced 12 sample members to Cloud Firestore');
-    } catch {
-      showToast('Cloud write blocked by Firestore rules — running in local mode');
+      showToast('Đã khởi tạo 12 thành viên lên Cloud Firestore thành công!');
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `Lỗi ghi Firestore: ${err.message}`
+          : 'Cloud Firestore từ chối ghi — kiểm tra Rules'
+      );
+    } finally {
+      setSeedingInitial(false);
     }
   };
 
@@ -856,30 +711,63 @@ export default function App() {
 
   return (
     <div className="min-h-dvh bg-[#0F1115] text-[#F2F4F8] flex flex-col">
-      {/* Compact Sticky Top Header (56px height to respect 15% mobile sticky cap) */}
+      {/* Compact Sticky Top Header (56px height) with real Live Sync indicator */}
       <header className="sticky top-0 z-30 h-14 bg-[#0F1115]/92 backdrop-blur-md border-b border-[#262A34]">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
-          {/* Brand Zone: Official 5-Cone Parchment Logo + Caveat Handwritten Title */}
-          <button
-            type="button"
-            onClick={() => setState((prev) => ({ ...prev, activeTab: 'today' }))}
-            className="flex items-center gap-2.5 min-w-0 cursor-pointer shrink-0"
-          >
-            <WacomFiveConesLogo size={38} />
-            <span className="font-handwritten text-[24px] sm:text-[28px] leading-none font-bold text-[#F9E8C4] whitespace-nowrap tracking-wide">
-              The Walking Wacom
-            </span>
-          </button>
+          {/* Brand Zone: Official 5-Cone Parchment Logo + Caveat Handwritten Title + Live Sync Badge */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPrefs((prev) => ({ ...prev, activeTab: 'today' }))}
+              className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0"
+            >
+              <WacomFiveConesLogo size={36} />
+              <span className="font-handwritten text-[22px] sm:text-[27px] leading-none font-bold text-[#F9E8C4] whitespace-nowrap tracking-wide">
+                The Walking Wacom
+              </span>
+            </button>
+
+            {/* Real-time Cloud Firestore Live Sync Badge */}
+            <button
+              type="button"
+              onClick={() => setAdminModalOpen(true)}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                syncStatus === 'live'
+                  ? 'bg-[#8FC341]/12 border-[#8FC341]/40 text-[#8FC341]'
+                  : syncStatus === 'error'
+                  ? 'bg-[#E10E75]/15 border-[#E10E75]/45 text-[#E10E75]'
+                  : 'bg-[#F9D00E]/12 border-[#F9D00E]/35 text-[#F9D00E]'
+              }`}
+              title={syncError || 'Cloud Firestore Real-time Sync (the-walking-wacom)'}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  syncStatus === 'live'
+                    ? 'bg-[#8FC341]'
+                    : syncStatus === 'error'
+                    ? 'bg-[#E10E75]'
+                    : 'bg-[#F9D00E]'
+                }`}
+              />
+              <span>
+                {syncStatus === 'live'
+                  ? 'Live Sync'
+                  : syncStatus === 'error'
+                  ? 'Sync Error'
+                  : 'Syncing...'}
+              </span>
+            </button>
+          </div>
 
           {/* Desktop Center Nav Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#9AA3B5]">
+          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-[#9AA3B5]">
             {navItems.map((item) => {
-              const active = state.activeTab === item.id;
+              const active = prefs.activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setState((prev) => ({ ...prev, activeTab: item.id }))}
+                  onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
                   className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'border-[#00ADE3] text-[#F2F4F8] font-semibold'
@@ -892,16 +780,41 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Action Controls: 4-Language Switcher | + | ⚡ | Alex */}
+          {/* Right Action Controls: Mobile Live dot | 4-Language Switcher | + | ⚡ | Alex */}
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Compact Mobile Live Sync Indicator */}
+            <button
+              type="button"
+              onClick={() => setAdminModalOpen(true)}
+              className={`sm:hidden inline-flex items-center gap-1 px-2 h-8 rounded-full border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                syncStatus === 'live'
+                  ? 'bg-[#8FC341]/12 border-[#8FC341]/40 text-[#8FC341]'
+                  : syncStatus === 'error'
+                  ? 'bg-[#E10E75]/15 border-[#E10E75]/45 text-[#E10E75]'
+                  : 'bg-[#F9D00E]/12 border-[#F9D00E]/35 text-[#F9D00E]'
+              }`}
+              title="Cloud Firestore Live Sync"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  syncStatus === 'live'
+                    ? 'bg-[#8FC341]'
+                    : syncStatus === 'error'
+                    ? 'bg-[#E10E75]'
+                    : 'bg-[#F9D00E]'
+                }`}
+              />
+              <span>{syncStatus === 'live' ? 'Live' : syncStatus === 'error' ? 'Err' : '...'}</span>
+            </button>
+
             <div className="hidden xl:inline-flex items-center p-0.5 rounded-lg bg-[#171A21] border border-[#262A34]">
               {LANGUAGES.map((lang) => (
                 <button
                   key={lang}
                   type="button"
-                  onClick={() => setState((prev) => ({ ...prev, language: lang }))}
+                  onClick={() => setPrefs((prev) => ({ ...prev, language: lang }))}
                   className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
-                    state.language === lang
+                    prefs.language === lang
                       ? 'bg-[#00ADE3] text-[#0F1115]'
                       : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
                   }`}
@@ -917,7 +830,7 @@ export default function App() {
               title="VN | EN | ZH | JA"
               aria-label="Switch language"
             >
-              {state.language}
+              {prefs.language}
             </button>
 
             {/* Add Member (+) */}
@@ -934,7 +847,13 @@ export default function App() {
             {/* Weekly Tier (⚡) */}
             <button
               type="button"
-              onClick={() => setTierModalOpen(true)}
+              onClick={() => {
+                if (!activeMember) {
+                  setRegisterOpen(true);
+                } else {
+                  setTierModalOpen(true);
+                }
+              }}
               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
               title={t.header.selectTier}
               aria-label={t.header.selectTier}
@@ -957,84 +876,164 @@ export default function App() {
       </header>
 
       {/* Main Content Workspace */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 md:pb-12">
-        {state.activeTab === 'today' && (
-          <TodayTab
-            t={t}
-            member={activeMember}
-            weather={weather}
-            isoWeekLabel={isoWeekInfo.label}
-            localTime={localTime}
-            teamPassedCount={teamPassedCount}
-            teamTotalCount={teamTotalCount}
-            isRefreshingWeather={isRefreshingWeather}
-            onRefreshWeather={refreshLiveWeather}
-            onSubmitSteps={handleSubmitSteps}
-            onOpenTierModal={() => setTierModalOpen(true)}
-            onShare={(payload) => setSharePayload(payload)}
-          />
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-12">
+        {/* Cloud Firestore Connection Error Diagnostic Banner (Zero silent demo fallback) */}
+        {syncStatus === 'error' && (
+          <div className="mb-5 p-4 rounded-2xl bg-[#171A21] border border-[#E10E75]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-[#E10E75] shrink-0 mt-0.5" />
+              <div className="min-w-0 text-xs space-y-1">
+                <div className="font-semibold text-[#F2F4F8]">
+                  Chưa thể đồng bộ Cloud Firestore (project: the-walking-wacom)
+                </div>
+                <p className="text-[#9AA3B5] font-mono break-words">{syncError}</p>
+                <p className="text-[#D5DCE8]">
+                  Kiểm tra lại Cloud Firestore Rules và bật Anonymous Auth trong Firebase Console.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="min-h-[40px] px-4 rounded-xl bg-[#E10E75] hover:bg-[#F12286] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Thử kết nối lại</span>
+            </button>
+          </div>
         )}
 
-        {state.activeTab === 'progress' && (
-          <ProgressTab
-            t={t}
-            member={activeMember}
-            weather={weather}
-            isoWeek={isoWeekInfo.isoWeek}
-            isoYear={isoWeekInfo.isoYear}
-            teamPassRate={teamPassRate}
-            onShare={(payload) => setSharePayload(payload)}
-          />
-        )}
+        {/* Loading State while waiting for initial Cloud Firestore snapshot */}
+        {!initialCloudLoaded ? (
+          <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-10 text-center space-y-3">
+            <Cloud className="w-8 h-8 text-[#00ADE3] mx-auto animate-pulse" />
+            <div className="text-base font-semibold text-[#F2F4F8]">
+              Đang kết nối trực tiếp Cloud Firestore...
+            </div>
+            <p className="text-xs font-mono text-[#9AA3B5]">
+              Project: the-walking-wacom · Live Sync (onSnapshot)
+            </p>
+          </div>
+        ) : !activeMember ? (
+          /* Empty Cloud Firestore Onboarding Card (when `users` collection has 0 documents) */
+          <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-6 sm:p-10 text-center max-w-xl mx-auto space-y-5">
+            <div className="flex justify-center">
+              <WacomFiveConesLogo size={56} />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="font-handwritten text-3xl text-[#F9E8C4]">
+                The Walking Wacom — Live Cloud
+              </h2>
+              <p className="text-sm text-[#D5DCE8]">
+                Đã kết nối trực tiếp Cloud Firestore (<span className="font-mono text-[#8FC341]">Live Sync</span>). Hiện tại collection <span className="font-mono text-[#00ADE3]">users</span> đang trống — hãy tạo thành viên đầu tiên hoặc khởi tạo đội hình 12 thành viên lên Cloud ngay!
+              </p>
+            </div>
 
-        {state.activeTab === 'feed' && (
-          <FeedTab
-            t={t}
-            members={state.members}
-            activeMember={activeMember}
-            weather={weather}
-            activeSeason={state.activeSeason}
-            activities={state.activities}
-            buddyPairs={state.buddyPairs}
-            countdownToMidnight={localTime.countdownToMidnight}
-            isoWeekLabel={isoWeekInfo.label}
-            onSelectSeason={(season: SeasonId) =>
-              setState((prev) => ({ ...prev, activeSeason: season }))
-            }
-            onDeployShield={handleDeployShield}
-            onShare={(payload) => setSharePayload(payload)}
-          />
-        )}
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setRegisterOpen(true)}
+                className="w-full sm:w-auto min-h-[48px] px-5 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Lập Acc đầu tiên (+)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSeedCloud}
+                disabled={seedingInitial}
+                className="w-full sm:w-auto min-h-[48px] px-5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-[#F9E8C4] font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Cloud className="w-4 h-4 text-[#8FC341]" />
+                <span>
+                  {seedingInitial
+                    ? 'Đang ghi lên Cloud...'
+                    : 'Khởi tạo 12 thành viên lên Cloud'}
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {prefs.activeTab === 'today' && (
+              <TodayTab
+                t={t}
+                member={activeMember}
+                weather={weather}
+                isoWeekLabel={isoWeekInfo.label}
+                localTime={localTime}
+                teamPassedCount={teamPassedCount}
+                teamTotalCount={teamTotalCount}
+                isRefreshingWeather={isRefreshingWeather}
+                onRefreshWeather={refreshLiveWeather}
+                onSubmitSteps={handleSubmitSteps}
+                onOpenTierModal={() => setTierModalOpen(true)}
+                onShare={(payload) => setSharePayload(payload)}
+              />
+            )}
 
-        {state.activeTab === 'moments' && (
-          <MomentsTab
-            t={t}
-            moments={state.moments}
-            members={state.members}
-            activeMember={activeMember}
-            weather={weather}
-            rsvpMeetupIds={state.rsvpMeetupIds}
-            onCreateMoment={handleCreateMoment}
-            onToggleLike={handleToggleLike}
-            onToggleRsvp={handleToggleRsvp}
-            onShare={(payload) => setSharePayload(payload)}
-          />
+            {prefs.activeTab === 'progress' && (
+              <ProgressTab
+                t={t}
+                member={activeMember}
+                weather={weather}
+                isoWeek={isoWeekInfo.isoWeek}
+                isoYear={isoWeekInfo.isoYear}
+                teamPassRate={teamPassRate}
+                onShare={(payload) => setSharePayload(payload)}
+              />
+            )}
+
+            {prefs.activeTab === 'feed' && (
+              <FeedTab
+                t={t}
+                members={members}
+                activeMember={activeMember}
+                weather={weather}
+                activeSeason={prefs.activeSeason}
+                activities={activities}
+                buddyPairs={buddyPairs}
+                countdownToMidnight={localTime.countdownToMidnight}
+                isoWeekLabel={isoWeekInfo.label}
+                onSelectSeason={(season: SeasonId) =>
+                  setPrefs((prev) => ({ ...prev, activeSeason: season }))
+                }
+                onDeployShield={handleDeployShield}
+                onShare={(payload) => setSharePayload(payload)}
+              />
+            )}
+
+            {prefs.activeTab === 'moments' && (
+              <MomentsTab
+                t={t}
+                moments={moments}
+                members={members}
+                activeMember={activeMember}
+                weather={weather}
+                rsvpMeetupIds={prefs.rsvpMeetupIds}
+                onCreateMoment={handleCreateMoment}
+                onToggleLike={handleToggleLike}
+                onToggleRsvp={handleToggleRsvp}
+                onShare={(payload) => setSharePayload(payload)}
+              />
+            )}
+          </>
         )}
       </main>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (58px compact) */}
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
       <nav
         aria-label="Primary"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0F1115]/95 backdrop-blur-md border-t border-[#262A34] pb-safe"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0F1115]/95 backdrop-blur-md border-t border-[#262A34] pb-safe"
       >
         <div className="grid grid-cols-4 h-[58px]">
           {navItems.map((item) => {
-            const active = state.activeTab === item.id;
+            const active = prefs.activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setState((prev) => ({ ...prev, activeTab: item.id }))}
+                onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
                 className={`flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                   active ? 'text-[#00ADE3]' : 'text-[#9AA3B5]'
                 }`}
@@ -1053,7 +1052,7 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#171A21] border border-[#8FC341]/60 text-sm font-medium text-[#F9E8C4] shadow-xl whitespace-nowrap"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#171A21] border border-[#8FC341]/60 text-sm font-medium text-[#F9E8C4] shadow-xl whitespace-nowrap"
         >
           {toastMsg}
         </div>
@@ -1064,14 +1063,13 @@ export default function App() {
         <QuickRegisterModal
           t={t}
           googleEmail={firebaseUser?.email}
-          cloudReady={isFirebaseConfigured}
           onGoogleSignIn={handleGoogleSignIn}
           onClose={() => setRegisterOpen(false)}
           onCreateMember={handleCreateMember}
         />
       )}
 
-      {tierModalOpen && (
+      {tierModalOpen && activeMember && (
         <WeeklyTierModal
           t={t}
           member={activeMember}
@@ -1085,26 +1083,20 @@ export default function App() {
       {adminModalOpen && (
         <AdminModal
           t={t}
-          members={state.members}
+          members={members}
           activeMember={activeMember}
           weather={weather}
-          syncMode={syncMode}
+          syncStatus={syncStatus}
+          syncError={syncError}
           googleEmail={firebaseUser?.email}
           onGoogleSignIn={handleGoogleSignIn}
           onSeedCloud={handleSeedCloud}
           onAdminUpdateMember={handleAdminUpdateMember}
           onClose={() => setAdminModalOpen(false)}
-          onSwitchMember={(memberId) => setState((prev) => ({ ...prev, activeMemberId: memberId }))}
+          onSwitchMember={(memberId) =>
+            setPrefs((prev) => ({ ...prev, activeMemberId: memberId }))
+          }
           onSimulateWeather={handleSimulateWeather}
-          onTriggerMidnightReset={() => {
-            performMidnightReset(localTime.dateKey);
-            showToast('00:00 Daily Reset applied');
-          }}
-          onRestoreDemoData={() => {
-            const fresh = createInitialAppState();
-            setState((prev) => ({ ...fresh, language: prev.language }));
-            showToast('12-member sample data restored');
-          }}
         />
       )}
 

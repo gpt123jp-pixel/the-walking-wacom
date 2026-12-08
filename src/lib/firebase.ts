@@ -28,47 +28,18 @@ export const firebaseConfig = {
   measurementId: 'G-QZ2WQ7PLYJ',
 };
 
-function hasValidFirebaseConfig(): boolean {
-  const { apiKey, projectId, appId } = firebaseConfig;
-  if (!apiKey || !projectId || !appId) return false;
-  const invalidMarkers = ['YOUR_', 'REPLACE_', 'PLACEHOLDER', 'MY_FIREBASE'];
-  return !invalidMarkers.some(
-    (m) =>
-      apiKey.toUpperCase().includes(m) ||
-      projectId.toUpperCase().includes(m) ||
-      appId.toUpperCase().includes(m)
-  );
-}
+export const app: FirebaseApp =
+  getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-export const isFirebaseConfigured = hasValidFirebaseConfig();
+export const auth: Auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('[Firebase Auth] Persistence warning:', err);
+});
 
-let appInstance: FirebaseApp | null = null;
-let authInstance: Auth | null = null;
-let dbInstance: Firestore | null = null;
-let googleProviderInstance: GoogleAuthProvider | null = null;
+export const db: Firestore = getFirestore(app);
 
-if (isFirebaseConfigured) {
-  try {
-    appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-    authInstance = getAuth(appInstance);
-    setPersistence(authInstance, browserLocalPersistence).catch(() => {
-      // fallback to default memory/session persistence if browser restricts storage
-    });
-    dbInstance = getFirestore(appInstance);
-    googleProviderInstance = new GoogleAuthProvider();
-    googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
-  } catch (err) {
-    console.warn('[Firebase] Initialization skipped; falling back to localStorage:', err);
-    appInstance = null;
-    authInstance = null;
-    dbInstance = null;
-  }
-}
-
-export const app = appInstance;
-export const auth = authInstance;
-export const db = dbInstance;
-export const googleProvider = googleProviderInstance;
+export const googleProvider: GoogleAuthProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -104,13 +75,13 @@ export function buildFirestoreErrorInfo(
   return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth?.currentUser?.uid,
-      email: auth?.currentUser?.email,
-      emailVerified: auth?.currentUser?.emailVerified,
-      isAnonymous: auth?.currentUser?.isAnonymous,
-      tenantId: auth?.currentUser?.tenantId,
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
       providerInfo:
-        auth?.currentUser?.providerData?.map((p) => ({
+        auth.currentUser?.providerData?.map((p) => ({
           providerId: p.providerId,
           email: p.email,
         })) || [],
@@ -126,33 +97,29 @@ export function logFirestoreError(
   path: string | null
 ): FirestoreErrorInfo {
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
-  console.warn('Firestore Error:', JSON.stringify(errInfo));
+  console.error('Firestore Error:', JSON.stringify(errInfo));
   return errInfo;
 }
 
 /**
- * Startup connectivity check against Firestore server.
- * Returns true if Firestore responds (even if doc doesn't exist), false if offline/misconfigured.
+ * Startup connectivity validation against Cloud Firestore server.
  */
-export async function testFirestoreConnection(): Promise<boolean> {
-  if (!db) return false;
+export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: string }> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
+    return { ok: true };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (msg.includes('the client is offline')) {
-      console.warn('[Firebase] Firestore appears offline; falling back to localStorage.');
-      return false;
+      console.error('[Firebase] Cloud Firestore client is offline:', msg);
+      return { ok: false, error: msg };
     }
-    // Permission-denied on test/connection still indicates the server is reachable,
-    // while actual collection listeners will validate collection-level permissions.
-    return !msg.includes('unavailable') && !msg.includes('invalid-api-key');
+    // Missing/permission-denied on test/connection still confirms server reachability
+    return { ok: true };
   }
 }
 
-export async function signInAnonymousUser(): Promise<User | null> {
-  if (!auth) return null;
+export async function signInAnonymousUser(): Promise<User> {
   if (auth.currentUser) return auth.currentUser;
   const cred = await signInAnonymously(auth);
   return cred.user;
@@ -160,37 +127,30 @@ export async function signInAnonymousUser(): Promise<User | null> {
 
 /**
  * Optional Google Sign-In via popup (iframe-safe).
- * If currently signed in anonymously, attempts to link first; if Google account already exists, signs in directly.
+ * Upgrades anonymous account via linkWithPopup when possible, otherwise signs in directly.
  */
-export async function signInWithGoogleOptional(): Promise<User | null> {
-  if (!auth || !googleProvider) return null;
-  try {
-    if (auth.currentUser && auth.currentUser.isAnonymous) {
-      try {
-        const linked = await linkWithPopup(auth.currentUser, googleProvider);
-        return linked.user;
-      } catch (linkErr: unknown) {
-        const code = (linkErr as { code?: string })?.code || '';
-        if (
-          code === 'auth/credential-already-in-use' ||
-          code === 'auth/email-already-in-use' ||
-          code === 'auth/provider-already-linked'
-        ) {
-          const cred = await signInWithPopup(auth, googleProvider);
-          return cred.user;
-        }
-        throw linkErr;
+export async function signInWithGoogleOptional(): Promise<User> {
+  if (auth.currentUser && auth.currentUser.isAnonymous) {
+    try {
+      const linked = await linkWithPopup(auth.currentUser, googleProvider);
+      return linked.user;
+    } catch (linkErr: unknown) {
+      const code = (linkErr as { code?: string })?.code || '';
+      if (
+        code === 'auth/credential-already-in-use' ||
+        code === 'auth/email-already-in-use' ||
+        code === 'auth/provider-already-linked'
+      ) {
+        const cred = await signInWithPopup(auth, googleProvider);
+        return cred.user;
       }
+      throw linkErr;
     }
-    const cred = await signInWithPopup(auth, googleProvider);
-    return cred.user;
-  } catch (err) {
-    console.warn('[Firebase Auth] Google Sign-In cancelled or failed:', err);
-    throw err;
   }
+  const cred = await signInWithPopup(auth, googleProvider);
+  return cred.user;
 }
 
 export async function signOutCurrentUser(): Promise<void> {
-  if (!auth) return;
   await signOut(auth);
 }

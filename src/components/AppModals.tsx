@@ -9,7 +9,6 @@ import {
   Flame,
   LogIn,
   RefreshCw,
-  RotateCcw,
   Save,
   Shield,
   Sun,
@@ -48,7 +47,6 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, child
       className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto bg-[#171A21] border-t sm:border border-[#262A34] rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl"
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Mobile drag handle affordance */}
       <div className="w-10 h-1 bg-[#262A34] rounded-full mx-auto mb-4 sm:hidden" />
 
       <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#262A34]">
@@ -72,12 +70,11 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, child
 );
 
 /**
- * 1. Quick Registration Modal (+) — Self-Onboarding (Anonymous Auth + Optional Google Sign-In)
+ * 1. Quick Registration Modal (+) — Direct Cloud Firestore Self-Onboarding
  */
 export const QuickRegisterModal: React.FC<{
   t: Translations;
   googleEmail?: string | null;
-  cloudReady: boolean;
   onGoogleSignIn: () => Promise<{ displayName?: string | null; photoURL?: string | null } | null>;
   onClose: () => void;
   onCreateMember: (data: {
@@ -86,8 +83,8 @@ export const QuickRegisterModal: React.FC<{
     week1Capacity: number;
     tier: TierId;
     squad: SquadId;
-  }) => void;
-}> = ({ t, googleEmail, cloudReady, onGoogleSignIn, onClose, onCreateMember }) => {
+  }) => Promise<void>;
+}> = ({ t, googleEmail, onGoogleSignIn, onClose, onCreateMember }) => {
   const [name, setName] = useState('');
   const [capacity, setCapacity] = useState('5000');
   const [tier, setTier] = useState<TierId>('standard');
@@ -96,6 +93,7 @@ export const QuickRegisterModal: React.FC<{
   const [avatarKB, setAvatarKB] = useState<number | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -119,13 +117,13 @@ export const QuickRegisterModal: React.FC<{
         setName(info.displayName);
       }
     } catch {
-      setErrorMsg('Google Sign-In unavailable in this browser window. Continue with instant profile below.');
+      setErrorMsg('Google Sign-In chưa hoàn tất. Bạn có thể tạo hồ sơ trực tiếp bên dưới.');
     } finally {
       setGoogleBusy(false);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     const numCap = parseInt(capacity, 10) || 0;
@@ -137,14 +135,24 @@ export const QuickRegisterModal: React.FC<{
       setErrorMsg(t.modals.minStepsNote);
       return;
     }
-    onCreateMember({
-      name: trimmed,
-      avatarUrl,
-      week1Capacity: numCap,
-      tier,
-      squad,
-    });
-    onClose();
+    setSubmitting(true);
+    setErrorMsg('');
+    try {
+      await onCreateMember({
+        name: trimmed,
+        avatarUrl,
+        week1Capacity: numCap,
+        tier,
+        squad,
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể ghi lên Cloud Firestore. Kiểm tra Firestore Rules.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -155,29 +163,27 @@ export const QuickRegisterModal: React.FC<{
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Optional Google Sign-In Bar */}
-        {cloudReady && (
-          <div className="p-3 rounded-xl bg-[#0F1115] border border-[#262A34] flex items-center justify-between gap-3">
-            <div className="min-w-0 text-xs">
-              <div className="font-medium text-[#F2F4F8]">
-                {googleEmail ? googleEmail : 'Anonymous Auth active · Google Sign-In (Optional)'}
-              </div>
-              <div className="text-[11px] text-[#9AA3B5]">
-                Syncs directly to Firestore users collection
-              </div>
+        <div className="p-3 rounded-xl bg-[#0F1115] border border-[#262A34] flex items-center justify-between gap-3">
+          <div className="min-w-0 text-xs">
+            <div className="font-medium text-[#F2F4F8]">
+              {googleEmail ? googleEmail : 'Cloud Firestore · Anonymous / Google Sign-In'}
             </div>
-            {!googleEmail && (
-              <button
-                type="button"
-                onClick={handleGoogleClick}
-                disabled={googleBusy}
-                className="min-h-[38px] px-3 rounded-lg bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <LogIn className="w-3.5 h-3.5 text-[#00ADE3]" />
-                <span>{googleBusy ? '...' : 'Google'}</span>
-              </button>
-            )}
+            <div className="text-[11px] text-[#9AA3B5]">
+              Lưu trực tiếp vào collection users/{'{userId}'} (tên Alex tự cấp quyền Admin)
+            </div>
           </div>
-        )}
+          {!googleEmail && (
+            <button
+              type="button"
+              onClick={handleGoogleClick}
+              disabled={googleBusy}
+              className="min-h-[38px] px-3 rounded-lg bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5 text-[#00ADE3]" />
+              <span>{googleBusy ? '...' : 'Google'}</span>
+            </button>
+          )}
+        </div>
 
         {/* Avatar Picker (<80KB Base64) */}
         <div className="flex items-center gap-4">
@@ -324,9 +330,10 @@ export const QuickRegisterModal: React.FC<{
 
         <button
           type="submit"
-          className="w-full min-h-[48px] rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-bold text-sm cursor-pointer"
+          disabled={submitting}
+          className="w-full min-h-[48px] rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] disabled:opacity-50 text-[#0F1115] font-bold text-sm cursor-pointer"
         >
-          {t.modals.createAccBtn}
+          {submitting ? 'Đang đồng bộ Cloud...' : t.modals.createAccBtn}
         </button>
       </form>
     </ModalShell>
@@ -376,7 +383,6 @@ export const WeeklyTierModal: React.FC<{
       onClose={onClose}
     >
       <div className="space-y-4">
-        {/* Active Member Quick Avatar Update */}
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262A34]">
           <div className="flex items-center gap-3 min-w-0">
             <MemberAvatar member={{ ...member, avatarUrl }} size={44} />
@@ -403,7 +409,6 @@ export const WeeklyTierModal: React.FC<{
           </button>
         </div>
 
-        {/* 4 Tier Cards */}
         <div className="space-y-2.5">
           {TIER_ORDER.map((tid) => {
             const tierCfg = TIER_CONFIGS[tid];
@@ -436,7 +441,6 @@ export const WeeklyTierModal: React.FC<{
           })}
         </div>
 
-        {/* Fine-tune % slider within tier range */}
         <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-[#9AA3B5]">
@@ -481,14 +485,15 @@ export const WeeklyTierModal: React.FC<{
 };
 
 /**
- * 3. Admin Settings Modal (Alex + Co-Admin RBAC + Cloud Firestore Sync + Member Editor)
+ * 3. Admin Settings Modal (Alex + Co-Admin RBAC — 100% Cloud Firestore Live)
  */
 export const AdminModal: React.FC<{
   t: Translations;
   members: Member[];
-  activeMember: Member;
+  activeMember: Member | null;
   weather: WeatherData;
-  syncMode: 'cloud' | 'local';
+  syncStatus: 'connecting' | 'live' | 'error';
+  syncError: string | null;
   googleEmail?: string | null;
   onGoogleSignIn: () => Promise<unknown>;
   onSeedCloud: () => Promise<void>;
@@ -505,14 +510,13 @@ export const AdminModal: React.FC<{
   onClose: () => void;
   onSwitchMember: (memberId: string) => void;
   onSimulateWeather: (mode: 'live' | 'nice' | 'rain' | 'heat') => void;
-  onTriggerMidnightReset: () => void;
-  onRestoreDemoData: () => void;
 }> = ({
   t,
   members,
   activeMember,
   weather,
-  syncMode,
+  syncStatus,
+  syncError,
   googleEmail,
   onGoogleSignIn,
   onSeedCloud,
@@ -520,11 +524,10 @@ export const AdminModal: React.FC<{
   onClose,
   onSwitchMember,
   onSimulateWeather,
-  onTriggerMidnightReset,
-  onRestoreDemoData,
 }) => {
   const activeSim = weather.simCondition || 'live';
   const canManageRoles =
+    !activeMember ||
     activeMember.accessRole === 'admin' ||
     activeMember.accessRole === 'co_admin' ||
     Boolean(activeMember.isAdmin) ||
@@ -577,27 +580,39 @@ export const AdminModal: React.FC<{
   return (
     <ModalShell
       title={t.modals.adminTitle}
-      subtitle={t.modals.adminSubtitle}
+      subtitle="Cloud Firestore Real-time · projectId: the-walking-wacom"
       onClose={onClose}
     >
       <div className="space-y-5">
-        {/* Cloud Sync & Auth Summary */}
+        {/* Live Sync & Auth Summary */}
         <div className="p-3.5 rounded-xl bg-[#0F1115] border border-[#262A34] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#F2F4F8]">
-              <Cloud
-                className={`w-4 h-4 shrink-0 ${
-                  syncMode === 'cloud' ? 'text-[#8FC341]' : 'text-[#F9D00E]'
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  syncStatus === 'live'
+                    ? 'bg-[#8FC341]'
+                    : syncStatus === 'error'
+                    ? 'bg-[#E10E75]'
+                    : 'bg-[#F9D00E]'
                 }`}
               />
               <span>
-                {syncMode === 'cloud'
-                  ? 'Cloud Firestore Real-time (Spark 0đ)'
-                  : 'LocalStorage Fallback Mode'}
+                {syncStatus === 'live'
+                  ? 'Live Sync · Cloud Firestore (Spark 0đ)'
+                  : syncStatus === 'error'
+                  ? 'Firestore Error'
+                  : 'Connecting to Cloud Firestore...'}
               </span>
             </div>
             <div className="text-[11px] text-[#9AA3B5] font-mono mt-0.5 truncate">
-              {googleEmail ? `Google: ${googleEmail}` : `Active: ${activeMember.name} (${activeMember.accessRole || 'member'})`}
+              {syncError
+                ? syncError
+                : googleEmail
+                ? `Google: ${googleEmail}`
+                : activeMember
+                ? `${activeMember.name} (${activeMember.accessRole || 'member'})`
+                : 'No member selected'}
             </div>
           </div>
 
@@ -646,9 +661,7 @@ export const AdminModal: React.FC<{
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#00ADE3] flex items-center gap-1.5">
                 <UserCog className="w-4 h-4" />
-                <span>
-                  Edit: {members.find((m) => m.id === editingMemberId)?.name}
-                </span>
+                <span>Edit: {members.find((m) => m.id === editingMemberId)?.name}</span>
               </span>
               <button
                 type="button"
@@ -659,7 +672,6 @@ export const AdminModal: React.FC<{
               </button>
             </div>
 
-            {/* Role Selector */}
             <div className="grid grid-cols-3 gap-2">
               {(['member', 'co_admin', 'admin'] as AccessRole[]).map((r) => (
                 <button
@@ -677,7 +689,6 @@ export const AdminModal: React.FC<{
               ))}
             </div>
 
-            {/* Metric Inputs */}
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div>
                 <label className="text-[#9AA3B5] block mb-1">Base Steps (≥3000)</label>
@@ -728,115 +739,96 @@ export const AdminModal: React.FC<{
               className="w-full min-h-[40px] rounded-lg bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{savingEdit ? 'Saving...' : 'Save Role & Stats'}</span>
+              <span>{savingEdit ? 'Saving to Firestore...' : 'Save Role & Stats'}</span>
             </button>
           </div>
         )}
 
-        {/* Switch Active Member + Admin Role Edit Trigger */}
+        {/* Cloud Members List */}
         <div className="space-y-2">
           <div className="text-xs font-semibold text-[#F9E8C4]">
-            {t.modals.switchActiveUser} ({members.length})
+            Cloud Firestore Members ({members.length})
           </div>
-          <div className="max-h-56 overflow-y-auto divide-y divide-[#262A34] rounded-xl border border-[#262A34] bg-[#0F1115]">
-            {members.map((m) => {
-              const selected = m.id === activeMember.id;
-              const roleLabel = m.accessRole || (m.isAdmin ? 'admin' : 'member');
-              return (
-                <div
-                  key={m.id}
-                  className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${
-                    selected ? 'bg-[#00ADE3]/10' : 'hover:bg-[#171A21]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSwitchMember(m.id);
-                      onClose();
-                    }}
-                    className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+          {members.length === 0 ? (
+            <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] text-xs text-[#9AA3B5] text-center">
+              Chưa có thành viên nào trong collection <span className="font-mono text-[#F9E8C4]">users</span> trên Cloud Firestore.
+            </div>
+          ) : (
+            <div className="max-h-56 overflow-y-auto divide-y divide-[#262A34] rounded-xl border border-[#262A34] bg-[#0F1115]">
+              {members.map((m) => {
+                const selected = m.id === activeMember?.id;
+                const roleLabel = m.accessRole || (m.isAdmin ? 'admin' : 'member');
+                return (
+                  <div
+                    key={m.id}
+                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                      selected ? 'bg-[#00ADE3]/10' : 'hover:bg-[#171A21]'
+                    }`}
                   >
-                    <MemberAvatar member={m} size={32} />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-medium text-[#F2F4F8] truncate">
-                          {m.name}
-                        </span>
-                        {roleLabel !== 'member' && (
-                          <span className="text-[10px] font-mono text-[#E10E75] shrink-0">
-                            {roleLabel}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSwitchMember(m.id);
+                        onClose();
+                      }}
+                      className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                    >
+                      <MemberAvatar member={m} size={32} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-medium text-[#F2F4F8] truncate">
+                            {m.name}
                           </span>
-                        )}
+                          {roleLabel !== 'member' && (
+                            <span className="text-[10px] font-mono text-[#E10E75] shrink-0">
+                              {roleLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-[#9AA3B5]">
+                          {t.tiers[m.currentTier].name} · {m.todaySteps.toLocaleString()} {t.weather.stepsUnit}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-[#9AA3B5]">
-                        {t.tiers[m.currentTier].name} · {m.todaySteps.toLocaleString()} {t.weather.stepsUnit}
-                      </div>
-                    </div>
-                  </button>
+                    </button>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {canManageRoles && (
-                      <button
-                        type="button"
-                        onClick={() => openEditorFor(m)}
-                        className="min-h-[34px] px-2 rounded-lg bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-[11px] font-mono text-[#D5DCE8] cursor-pointer"
-                        title="Edit role & metrics"
-                      >
-                        Edit
-                      </button>
-                    )}
-                    {selected && <Check className="w-4 h-4 text-[#00ADE3]" />}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canManageRoles && (
+                        <button
+                          type="button"
+                          onClick={() => openEditorFor(m)}
+                          className="min-h-[34px] px-2 rounded-lg bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-[11px] font-mono text-[#D5DCE8] cursor-pointer"
+                          title="Edit role & metrics"
+                        >
+                          Edit
+                        </button>
+                      )}
+                      {selected && <Check className="w-4 h-4 text-[#00ADE3]" />}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Admin Maintenance Actions */}
-        <div className="pt-2 border-t border-[#262A34] space-y-2.5">
-          {syncMode === 'cloud' && canManageRoles && (
+        {/* Cloud Firestore Utility Action (Optional 1-click populate into live Cloud Firestore) */}
+        {canManageRoles && (
+          <div className="pt-2 border-t border-[#262A34]">
             <button
               type="button"
               onClick={handleSeedClick}
               disabled={seedingCloud}
-              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#00ADE3]/15 hover:bg-[#00ADE3]/25 border border-[#00ADE3]/40 text-xs font-semibold text-[#00ADE3] flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#00ADE3]/15 hover:bg-[#00ADE3]/25 border border-[#00ADE3]/40 text-xs font-semibold text-[#00ADE3] flex items-center justify-center gap-2 cursor-pointer"
             >
               <Cloud className="w-4 h-4 shrink-0" />
               <span>
                 {seedingCloud
-                  ? 'Syncing 12 sample members...'
-                  : 'Sync 12 Sample Members to Cloud Firestore'}
+                  ? 'Đang ghi 12 thành viên lên Cloud Firestore...'
+                  : 'Khởi tạo 12 thành viên mẫu trực tiếp lên Cloud Firestore'}
               </span>
             </button>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onTriggerMidnightReset();
-                onClose();
-              }}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F9D00E] flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Shield className="w-4 h-4 shrink-0" />
-              <span>{t.modals.triggerMidnightReset}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onRestoreDemoData();
-                onClose();
-              }}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#E10E75]/40 text-xs font-medium text-[#E10E75] flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4 shrink-0" />
-              <span>{t.modals.restoreDemoData}</span>
-            </button>
           </div>
-        </div>
+        )}
       </div>
     </ModalShell>
   );

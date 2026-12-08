@@ -18,10 +18,13 @@ import { Member, ScoreBreakdown, SharePayload, WeatherData } from '../types/waco
 import {
   calculateMemberTodayBreakdown,
   compressImageFile,
+  formatJoinedDateDDMMYYYY,
   generateAchievementCardPNG,
+  getDaysSinceJoined,
   getMemberTotalPts,
   getMemberWeeklyBaseTarget,
   getTodayTargetSteps,
+  isRookieGracePeriod,
   TIER_CONFIGS,
 } from '../utils/scoring';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
@@ -83,7 +86,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     weather,
     teamPassRate,
     member.todaySteps,
-    member.todaySubmittedHour ?? localTime.hour
+    member.todaySubmittedHour ?? localTime.hour,
+    0,
+    localTime.dateKey
   );
 
   // Preview breakdown for what the user is typing right now
@@ -98,12 +103,17 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     weather,
     projectedTeamPassRate,
     parsedSteps,
-    localTime.hour
+    localTime.hour,
+    0,
+    localTime.dateKey
   );
 
   const isGoldenHourNow = localTime.hour < 20;
   const tierInfo = t.tiers[member.currentTier];
   const tierCfg = TIER_CONFIGS[member.currentTier];
+  const joinedFormatted = formatJoinedDateDDMMYYYY(member.joinedAtDate);
+  const inRookieGrace = isRookieGracePeriod(member.joinedAtDate, localTime.dateKey);
+  const rookieDayNum = getDaysSinceJoined(member.joinedAtDate, localTime.dateKey);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -211,7 +221,20 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     </button>
                     <span aria-hidden="true">·</span>
                     <span className="italic text-[#F9E8C4]/85">{t.slogan}</span>
+                    {joinedFormatted && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-[#9AA3B5]">
+                          Gia nhập: {joinedFormatted}
+                        </span>
+                      </>
+                    )}
                   </div>
+                  {inRookieGrace && (
+                    <div className="mt-1 text-xs font-medium text-[#8FC341]">
+                      🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {rookieDayNum}/3)
+                    </div>
+                  )}
                 </div>
               </div>
               <button
@@ -592,6 +615,11 @@ export const TodayTab: React.FC<TodayTabProps> = ({
           <div className="py-3 flex items-center justify-between gap-4 text-sm">
             <div className="min-w-0">
               <div className="text-[#D5DCE8]">{t.today.penaltyRow}</div>
+              {liveBreakdown.isRookieGrace && (
+                <div className="text-xs text-[#8FC341] mt-0.5">
+                  🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {rookieDayNum}/3)
+                </div>
+              )}
               {member.shieldActiveToday && (
                 <div className="text-xs text-[#8FC341] flex items-center gap-1 mt-0.5">
                   <ShieldCheck className="w-3.5 h-3.5" />

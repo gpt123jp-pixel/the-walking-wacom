@@ -3,7 +3,14 @@ import { Award, CheckCircle2, Lock, Share2 } from 'lucide-react';
 import { WACOM_BADGES } from '../data/seedData';
 import { Translations } from '../i18n/translations';
 import { Member, SharePayload, WeatherData } from '../types/wacom';
-import { getMemberTotalPts, getMemberWeeklyBaseTarget } from '../utils/scoring';
+import {
+  formatJoinedDateDDMMYYYY,
+  getDaysSinceJoined,
+  getISOWeekInfo,
+  getMemberTotalPts,
+  getMemberWeeklyBaseTarget,
+  isRookieGracePeriod,
+} from '../utils/scoring';
 import { WacomBadgeGlyph } from './WacomLogo';
 
 interface ProgressTabProps {
@@ -12,6 +19,7 @@ interface ProgressTabProps {
   weather: WeatherData;
   isoWeek: number;
   isoYear: number;
+  todayDateKey: string;
   teamPassRate: number;
   onShare: (payload: SharePayload) => void;
 }
@@ -24,24 +32,59 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   weather,
   isoWeek,
   isoYear,
+  todayDateKey,
   teamPassRate,
   onShare,
 }) => {
   const [mode, setMode] = useState<ChartMode>('week');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
+  const joinMeta = useMemo(() => {
+    if (!member.joinedAtDate) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(member.joinedAtDate.trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const week = getISOWeekInfo(new Date(year, month - 1, day)).isoWeek;
+    return { year, month, day, week };
+  }, [member.joinedAtDate]);
+
+  const joinedFormatted = formatJoinedDateDDMMYYYY(member.joinedAtDate);
+  const inRookieGrace = isRookieGracePeriod(member.joinedAtDate, todayDateKey);
+  const daysSinceJoined = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
+
   const chartBars = useMemo(() => {
     const baseDaily = getMemberWeeklyBaseTarget(member);
 
     if (mode === 'week') {
-      // Show 8 weeks ending at current ISO week (W1–W52)
-      return member.weeklyHistory.map((item, idx) => {
+      const filteredWeeks = member.weeklyHistory.filter((item) => {
+        if (!joinMeta) return true;
+        if (item.year > joinMeta.year) return true;
+        if (item.year === joinMeta.year) return item.isoWeek >= joinMeta.week;
+        return false;
+      });
+      const sourceWeeks =
+        filteredWeeks.length > 0
+          ? filteredWeeks
+          : [
+              {
+                isoWeek,
+                year: isoYear,
+                steps: member.todaySteps,
+                target: baseDaily * 7,
+                pts: getMemberTotalPts(member, weather, teamPassRate, todayDateKey),
+                passDays: member.weekPassDays,
+              },
+            ];
+
+      return sourceWeeks.map((item, idx) => {
         const isCurrent = item.isoWeek === isoWeek;
-        const steps = isCurrent ? Math.max(item.steps, member.todaySteps * 4) : item.steps;
+        const steps = isCurrent ? Math.max(item.steps, member.todaySteps) : item.steps;
         return {
           key: `W${item.isoWeek}`,
           label: `W${item.isoWeek}`,
-          sublabel: `${item.passDays}/7 PASS`,
+          sublabel: `${isCurrent ? member.weekPassDays : item.passDays}/7 PASS`,
           steps,
           target: item.target,
           pts: item.pts,
@@ -52,55 +95,79 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
     }
 
     if (mode === 'month') {
-      // Show 12 months (T1–T12)
-      return member.monthlyHistory.map((item, idx) => ({
-        key: `M${item.month}`,
-        label: `T${item.month}`,
-        sublabel: `${item.year}`,
-        steps: item.steps,
-        target: item.target,
-        pts: item.pts,
-        isCurrent: item.month === new Date().getMonth() + 1,
-        idx,
-      }));
+      const currentMonth = new Date().getMonth() + 1;
+      const filteredMonths = member.monthlyHistory.filter((item) => {
+        if (!joinMeta) return true;
+        if (item.year > joinMeta.year) return true;
+        if (item.year === joinMeta.year) return item.month >= joinMeta.month && item.month <= currentMonth;
+        return false;
+      });
+      const sourceMonths =
+        filteredMonths.length > 0
+          ? filteredMonths
+          : [
+              {
+                month: currentMonth,
+                year: isoYear,
+                steps: member.todaySteps,
+                target: baseDaily * 30,
+                pts: getMemberTotalPts(member, weather, teamPassRate, todayDateKey),
+              },
+            ];
+
+      return sourceMonths.map((item, idx) => {
+        const isCurrent = item.month === currentMonth;
+        return {
+          key: `M${item.month}`,
+          label: `T${item.month}`,
+          sublabel: `${item.year}`,
+          steps: isCurrent ? Math.max(item.steps, member.todaySteps) : item.steps,
+          target: item.target,
+          pts: item.pts,
+          isCurrent,
+          idx,
+        };
+      });
     }
 
-    // Year view: 4 quarters + full year comparison (2024, 2025, 2026)
+    // Year view: only include years from joinedAtDate year onward
     const totalYearSteps = member.monthlyHistory.reduce((acc, m) => acc + m.steps, 0);
     const totalYearPts = member.monthlyHistory.reduce((acc, m) => acc + m.pts, 0);
-    return [
-      {
-        key: 'Y-2',
-        label: String(isoYear - 2),
-        sublabel: 'W1–W52',
-        steps: Math.round(totalYearSteps * 0.72),
-        target: baseDaily * 365,
-        pts: Math.round(totalYearPts * 0.7),
-        isCurrent: false,
-        idx: 0,
-      },
-      {
-        key: 'Y-1',
-        label: String(isoYear - 1),
-        sublabel: 'W1–W52',
-        steps: Math.round(totalYearSteps * 0.89),
-        target: baseDaily * 365,
-        pts: Math.round(totalYearPts * 0.88),
-        isCurrent: false,
-        idx: 1,
-      },
-      {
-        key: 'Y-0',
-        label: String(isoYear),
-        sublabel: `W1–W${isoWeek}`,
-        steps: totalYearSteps + member.todaySteps,
-        target: baseDaily * 365,
-        pts: getMemberTotalPts(member, weather, teamPassRate),
-        isCurrent: true,
-        idx: 2,
-      },
-    ];
-  }, [mode, member, isoWeek, isoYear, weather, teamPassRate]);
+    const startYear = joinMeta ? Math.max(isoYear - 2, joinMeta.year) : isoYear - 2;
+    const years: Array<{
+      key: string;
+      label: string;
+      sublabel: string;
+      steps: number;
+      target: number;
+      pts: number;
+      isCurrent: boolean;
+      idx: number;
+    }> = [];
+
+    for (let y = startYear; y <= isoYear; y++) {
+      const isCurrent = y === isoYear;
+      years.push({
+        key: `Y-${y}`,
+        label: String(y),
+        sublabel: isCurrent
+          ? joinMeta && joinMeta.year === isoYear
+            ? `W${joinMeta.week}–W${isoWeek}`
+            : `W1–W${isoWeek}`
+          : 'W1–W52',
+        steps: isCurrent
+          ? totalYearSteps + member.todaySteps
+          : Math.round(totalYearSteps * (y === isoYear - 1 ? 0.89 : 0.72)),
+        target: baseDaily * (isCurrent && member.joinedAtDate ? Math.max(1, daysSinceJoined) : 365),
+        pts: isCurrent
+          ? getMemberTotalPts(member, weather, teamPassRate, todayDateKey)
+          : Math.round(totalYearPts * (y === isoYear - 1 ? 0.88 : 0.7)),
+        isCurrent,
+        idx: years.length,
+      });
+    }
+    return years;
+  }, [mode, member, isoWeek, isoYear, weather, teamPassRate, todayDateKey, joinMeta, daysSinceJoined]);
 
   const maxBarVal = Math.max(1, ...chartBars.map((b) => Math.max(b.steps, b.target)));
   const activeBar =
@@ -109,14 +176,15 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
       : chartBars[chartBars.length - 1];
 
   const totalStepsInView = chartBars.reduce((acc, b) => acc + b.steps, 0);
-  const avgDailySteps = Math.round(
-    mode === 'week'
-      ? totalStepsInView / Math.max(1, chartBars.length * 7)
-      : mode === 'month'
-      ? totalStepsInView / Math.max(1, chartBars.length * 30)
-      : (chartBars[chartBars.length - 1]?.steps || 0) / Math.max(1, isoWeek * 7)
-  );
-  const careerPts = getMemberTotalPts(member, weather, teamPassRate);
+  const activeDaysDivisor = member.joinedAtDate
+    ? Math.max(1, daysSinceJoined)
+    : mode === 'week'
+    ? Math.max(1, chartBars.length * 7)
+    : mode === 'month'
+    ? Math.max(1, chartBars.length * 30)
+    : Math.max(1, isoWeek * 7);
+  const avgDailySteps = Math.round(totalStepsInView / activeDaysDivisor);
+  const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
 
   const handleShareChart = () => {
     const modeTitle =
@@ -169,7 +237,13 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             <h2 className="text-base font-semibold text-[#F2F4F8]">{t.progress.personalReport}</h2>
             <p className="text-xs text-[#9AA3B5] mt-0.5 font-mono tabular-nums">
               {t.progress.isoWeekLabel}: W{isoWeek} · {isoYear}
+              {joinedFormatted ? ` · Gia nhập: ${joinedFormatted}` : ''}
             </p>
+            {inRookieGrace && (
+              <p className="text-xs text-[#8FC341] mt-1 font-medium">
+                🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {daysSinceJoined}/3)
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">

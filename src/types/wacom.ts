@@ -45,7 +45,8 @@ export interface ScoreBreakdown {
   teamBonusPts: number; // +3 if >=80% team PASS today
   weeklyStreakPts: number; // +20 if 7/7 PASS in current week
   badgeBonusPts: number; // +15 per newly unlocked badge
-  penaltyPts: number; // -5 if 2 consecutive missed days (unless shielded)
+  penaltyPts: number; // -5 if 2 consecutive missed days (unless shielded or in 3-day rookie grace)
+  isRookieGrace?: boolean;
   totalTodayPts: number;
 }
 
@@ -114,6 +115,8 @@ export interface Member {
   unlockedBadgeIds: string[];
   weeklyHistory: WeeklyHistoryEntry[];
   monthlyHistory: MonthlyHistoryEntry[];
+  joinedAtDate?: string; // YYYY-MM-DD in device GPS timezone
+  joinedAtTimestamp?: string; // ISO string from Firestore joinedAt Timestamp
   isAdmin?: boolean;
 }
 

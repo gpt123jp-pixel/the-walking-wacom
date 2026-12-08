@@ -39,7 +39,7 @@ interface ModalShellProps {
 
 const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, children }) => (
   <div
-    className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+    className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
     onClick={onClose}
     role="dialog"
     aria-modal="true"
@@ -351,7 +351,8 @@ export const WeeklyTierModal: React.FC<{
   isoWeekLabel: string;
   onClose: () => void;
   onSaveTier: (tier: TierId, growthPct: number, newAvatarUrl?: string) => void;
-}> = ({ t, member, weather, isoWeekLabel, onClose, onSaveTier }) => {
+  onResetToOnboarding?: () => void;
+}> = ({ t, member, weather, isoWeekLabel, onClose, onSaveTier, onResetToOnboarding }) => {
   const [selectedTier, setSelectedTier] = useState<TierId>(member.currentTier);
   const [growthPct, setGrowthPct] = useState<number>(member.tierGrowthPct);
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(member.avatarUrl);
@@ -480,6 +481,22 @@ export const WeeklyTierModal: React.FC<{
         >
           {t.modals.saveTierBtn}
         </button>
+
+        {onResetToOnboarding && (
+          <div className="pt-2 border-t border-[#262A34]">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onResetToOnboarding();
+              }}
+              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#D5DCE8] flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 text-[#E10E75] shrink-0" />
+              <span>{t.onboarding.logoutToOnboarding}</span>
+            </button>
+          </div>
+        )}
       </div>
     </ModalShell>
   );

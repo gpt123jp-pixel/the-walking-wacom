@@ -4,6 +4,8 @@ import {
   arrayUnion,
   collection,
   doc,
+  DocumentReference,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -51,6 +53,8 @@ export interface FirestoreUserDoc {
   bestSingleDayPct?: number;
   momentsLikesReceived?: number;
   unlockedBadgeIds?: string[];
+  joinedAt?: unknown;
+  joinedAtDate?: string; // YYYY-MM-DD in device GPS timezone
   updatedAt?: unknown;
 }
 
@@ -142,29 +146,62 @@ function colorForId(id: string): string {
   return AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
 }
 
-function buildBaselineHistory(baseSteps: number, totalPts: number) {
+function buildBaselineHistory(baseSteps: number, totalPts: number, joinedAtDate?: string) {
   const { isoWeek, isoYear } = getISOWeekInfo();
+  let joinWeek = 1;
+  let joinMonth = 1;
+  let joinYear = isoYear;
+
+  if (joinedAtDate) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(joinedAtDate.trim());
+    if (match) {
+      const jy = Number(match[1]);
+      const jm = Number(match[2]);
+      const jd = Number(match[3]);
+      joinYear = jy;
+      joinMonth = jm;
+      const joinDateObj = new Date(jy, jm - 1, jd);
+      joinWeek = getISOWeekInfo(joinDateObj).isoWeek;
+    }
+  }
+
+  const startWeek = Math.max(1, isoWeek - Math.min(7, isoWeek - 1));
   const weeklyHistory = Array.from({ length: Math.min(8, isoWeek) }, (_, idx) => {
-    const w = Math.max(1, isoWeek - Math.min(7, isoWeek - 1) + idx);
+    const w = startWeek + idx;
+    const isBeforeJoin =
+      joinedAtDate !== undefined && (joinYear > isoYear || (joinYear === isoYear && w < joinWeek));
     const isCurrent = w === isoWeek;
     const weeklyTarget = baseSteps * 7;
     return {
       isoWeek: w,
       year: isoYear,
-      steps: isCurrent ? 0 : Math.round(weeklyTarget * (0.9 + ((w % 3) * 0.08))),
+      steps:
+        isBeforeJoin || isCurrent
+          ? 0
+          : totalPts > 0
+          ? Math.round(weeklyTarget * (0.9 + (w % 3) * 0.08))
+          : 0,
       target: weeklyTarget,
-      pts: isCurrent ? 0 : Math.round((totalPts || 80) / 6),
-      passDays: isCurrent ? 0 : Math.min(7, 5 + (w % 3)),
+      pts: isBeforeJoin || isCurrent ? 0 : totalPts > 0 ? Math.round(totalPts / 6) : 0,
+      passDays: isBeforeJoin || isCurrent ? 0 : totalPts > 0 ? Math.min(7, 5 + (w % 3)) : 0,
     };
   });
 
-  const monthlyHistory = Array.from({ length: 12 }, (_, idx) => ({
-    month: idx + 1,
-    year: isoYear,
-    steps: Math.round(baseSteps * 26 * (0.85 + ((idx % 4) * 0.07))),
-    target: baseSteps * 30,
-    pts: Math.round((totalPts || 120) / 4),
-  }));
+  const monthlyHistory = Array.from({ length: 12 }, (_, idx) => {
+    const m = idx + 1;
+    const isBeforeJoin =
+      joinedAtDate !== undefined && (joinYear > isoYear || (joinYear === isoYear && m < joinMonth));
+    return {
+      month: m,
+      year: isoYear,
+      steps:
+        isBeforeJoin || totalPts === 0
+          ? 0
+          : Math.round(baseSteps * 26 * (0.85 + (idx % 4) * 0.07)),
+      target: baseSteps * 30,
+      pts: isBeforeJoin || totalPts === 0 ? 0 : Math.round(totalPts / 4),
+    };
+  });
 
   return { weeklyHistory, monthlyHistory };
 }
@@ -192,9 +229,19 @@ export function mapFirestoreUserToMember(
   const totalPts = Number(userDoc.totalPts) || 0;
   const baseCareerPts = Math.max(0, totalPts - todayPts);
 
-  const history = existingLocal
-    ? { weeklyHistory: existingLocal.weeklyHistory, monthlyHistory: existingLocal.monthlyHistory }
-    : buildBaselineHistory(baseSteps, totalPts);
+  const joinedAtTimestamp = userDoc.joinedAt ? toIsoString(userDoc.joinedAt) : existingLocal?.joinedAtTimestamp;
+  const joinedAtDate =
+    userDoc.joinedAtDate ||
+    (joinedAtTimestamp ? joinedAtTimestamp.slice(0, 10) : existingLocal?.joinedAtDate);
+
+  // Recompute baseline history if joinedAtDate changed or no existing history
+  const shouldRebuildHistory =
+    !existingLocal ||
+    existingLocal.joinedAtDate !== joinedAtDate ||
+    (totalPts === 0 && existingLocal.baseCareerPts > 0);
+  const history = shouldRebuildHistory
+    ? buildBaselineHistory(baseSteps, totalPts, joinedAtDate)
+    : { weeklyHistory: existingLocal.weeklyHistory, monthlyHistory: existingLocal.monthlyHistory };
 
   const { isoWeek } = getISOWeekInfo();
 
@@ -236,6 +283,8 @@ export function mapFirestoreUserToMember(
     unlockedBadgeIds: Array.isArray(userDoc.unlockedBadgeIds) ? userDoc.unlockedBadgeIds : [],
     weeklyHistory: history.weeklyHistory,
     monthlyHistory: history.monthlyHistory,
+    joinedAtDate,
+    joinedAtTimestamp,
   };
 }
 
@@ -389,7 +438,8 @@ export function subscribeRealtimeCollections(params: {
 export async function saveUserProfileToFirestore(
   userId: string,
   member: Member,
-  totalPts: number
+  totalPts: number,
+  options?: { isNewUser?: boolean }
 ): Promise<void> {
   if (!db) return;
   const path = `users/${userId}`;
@@ -419,6 +469,13 @@ export async function saveUserProfileToFirestore(
     unlockedBadgeIds: member.unlockedBadgeIds,
     updatedAt: serverTimestamp(),
   };
+
+  if (member.joinedAtDate) {
+    payload.joinedAtDate = member.joinedAtDate;
+  }
+  if (options?.isNewUser) {
+    payload.joinedAt = serverTimestamp();
+  }
 
   try {
     await setDoc(doc(db, 'users', userId), payload, { merge: true });
@@ -707,6 +764,8 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
         bestSingleDayPct: m.bestSingleDayPct,
         momentsLikesReceived: m.momentsLikesReceived,
         unlockedBadgeIds: m.unlockedBadgeIds,
+        joinedAt: serverTimestamp(),
+        joinedAtDate: m.joinedAtDate || logDate,
         updatedAt: serverTimestamp(),
       } satisfies FirestoreUserDoc,
       { merge: true }
@@ -765,6 +824,163 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
     await batch.commit();
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, 'batch_seed');
+    throw err;
+  }
+}
+
+type BatchOp =
+  | { type: 'delete'; ref: DocumentReference }
+  | { type: 'set'; ref: DocumentReference; data: Record<string, unknown> };
+
+async function commitBatchOpsChunked(ops: BatchOp[], chunkSize = 400): Promise<void> {
+  if (!db || ops.length === 0) return;
+  for (let i = 0; i < ops.length; i += chunkSize) {
+    const slice = ops.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      if (op.type === 'delete') {
+        batch.delete(op.ref);
+      } else {
+        batch.set(op.ref, op.data, { merge: true });
+      }
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Admin Permission 1: Global Season Reset
+ * Resets totalPts, monthlyPts, currentStreak, maxStreak, shieldsCount = 0 and joinedAt = today for all users,
+ * deletes all dailyLogs and activityFeed (and optionally moments), preserving accounts, Avatars, names & baseSteps.
+ */
+export async function resetGlobalSeasonInFirestore(params: {
+  todayDateKey: string;
+  deleteMoments: boolean;
+}): Promise<{ usersReset: number; logsDeleted: number; feedDeleted: number; momentsDeleted: number }> {
+  if (!db) return { usersReset: 0, logsDeleted: 0, feedDeleted: 0, momentsDeleted: 0 };
+  try {
+    const [usersSnap, logsSnap, feedSnap, momentsSnap] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'dailyLogs')),
+      getDocs(collection(db, 'activityFeed')),
+      params.deleteMoments ? getDocs(collection(db, 'moments')) : Promise.resolve(null),
+    ]);
+
+    const ops: BatchOp[] = [];
+
+    usersSnap.docs.forEach((d) => {
+      ops.push({
+        type: 'set',
+        ref: d.ref,
+        data: {
+          totalPts: 0,
+          monthlyPts: 0,
+          currentStreak: 0,
+          maxStreak: 0,
+          weekPassDays: 0,
+          consecutiveMissedDays: 0,
+          shieldsCount: 0,
+          shieldActiveToday: false,
+          bestSingleDayPct: 0,
+          unlockedBadgeIds: [],
+          joinedAt: serverTimestamp(),
+          joinedAtDate: params.todayDateKey,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    logsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+    feedSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+    if (momentsSnap) {
+      momentsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+    }
+
+    await commitBatchOpsChunked(ops);
+
+    return {
+      usersReset: usersSnap.size,
+      logsDeleted: logsSnap.size,
+      feedDeleted: feedSnap.size,
+      momentsDeleted: momentsSnap ? momentsSnap.size : 0,
+    };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'global_season_reset');
+    throw err;
+  }
+}
+
+/**
+ * Admin Permission 2: Single Member Reset
+ * Resets a single member's totalPts, monthlyPts, currentStreak = 0, joinedAt = today (re-enabling 3-day rookie grace),
+ * and deletes only that member's dailyLogs.
+ */
+export async function resetSingleMemberInFirestore(params: {
+  userId: string;
+  todayDateKey: string;
+}): Promise<{ logsDeleted: number }> {
+  if (!db) return { logsDeleted: 0 };
+  try {
+    const logsSnap = await getDocs(
+      query(collection(db, 'dailyLogs'), where('userId', '==', params.userId))
+    );
+
+    const ops: BatchOp[] = [
+      {
+        type: 'set',
+        ref: doc(db, 'users', params.userId),
+        data: {
+          totalPts: 0,
+          monthlyPts: 0,
+          currentStreak: 0,
+          maxStreak: 0,
+          weekPassDays: 0,
+          consecutiveMissedDays: 0,
+          shieldActiveToday: false,
+          bestSingleDayPct: 0,
+          unlockedBadgeIds: [],
+          joinedAt: serverTimestamp(),
+          joinedAtDate: params.todayDateKey,
+          updatedAt: serverTimestamp(),
+        },
+      },
+    ];
+
+    logsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+
+    await commitBatchOpsChunked(ops);
+    return { logsDeleted: logsSnap.size };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `users/${params.userId}`);
+    throw err;
+  }
+}
+
+/**
+ * Admin Permission 3: Single or Bulk Delete Members + Related DailyLogs via writeBatch
+ */
+export async function deleteMembersWithLogsInFirestore(
+  userIds: string[]
+): Promise<{ deletedUsers: number; deletedLogs: number }> {
+  if (!db || userIds.length === 0) return { deletedUsers: 0, deletedLogs: 0 };
+  const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+  try {
+    const ops: BatchOp[] = [];
+    let deletedLogs = 0;
+
+    for (const uid of uniqueIds) {
+      ops.push({ type: 'delete', ref: doc(db, 'users', uid) });
+      const logsSnap = await getDocs(
+        query(collection(db, 'dailyLogs'), where('userId', '==', uid))
+      );
+      deletedLogs += logsSnap.size;
+      logsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+    }
+
+    await commitBatchOpsChunked(ops);
+    return { deletedUsers: uniqueIds.length, deletedLogs };
+  } catch (err) {
+    logFirestoreError(err, OperationType.DELETE, `users[${uniqueIds.length}]`);
     throw err;
   }
 }

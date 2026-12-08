@@ -143,6 +143,49 @@ export function isMemberPassedToday(member: Member, weather: WeatherData): boole
 }
 
 /**
+ * Compute 1-based day index since joinedAtDate (Day 1 = join date, Day 2 = next day, Day 3 = 3rd day).
+ * Returns 99 when joinedAtDate is not set (legacy member).
+ */
+export function getDaysSinceJoined(joinedAtDate?: string, currentDateKey?: string): number {
+  if (!joinedAtDate) return 99;
+  const parseDateUtc = (key: string): number | null => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key.trim());
+    if (!match) return null;
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  };
+  const joinUtc = parseDateUtc(joinedAtDate);
+  if (joinUtc === null) return 99;
+  const todayKey =
+    currentDateKey ||
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh',
+    }).format(new Date());
+  const todayUtc = parseDateUtc(todayKey);
+  if (todayUtc === null) return 99;
+  const diffDays = Math.floor((todayUtc - joinUtc) / 86400000);
+  return Math.max(1, diffDays + 1);
+}
+
+/**
+ * 3-Day Rookie Grace Period: Days 1, 2, 3 from joinedAtDate are exempt from the -5 PTS 2-day miss penalty.
+ * Starting Day 4 onward, the -5 PTS penalty officially applies.
+ */
+export function isRookieGracePeriod(joinedAtDate?: string, currentDateKey?: string): boolean {
+  if (!joinedAtDate) return false;
+  return getDaysSinceJoined(joinedAtDate, currentDateKey) <= 3;
+}
+
+/**
+ * Format YYYY-MM-DD as DD/MM/YYYY for UI display
+ */
+export function formatJoinedDateDDMMYYYY(joinedAtDate?: string): string {
+  if (!joinedAtDate) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(joinedAtDate.trim());
+  if (!match) return joinedAtDate;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+/**
  * Compute full gamification PTS breakdown for a member today
  */
 export function calculateMemberTodayBreakdown(
@@ -151,7 +194,8 @@ export function calculateMemberTodayBreakdown(
   teamPassRate: number,
   stepsOverride?: number,
   submittedHourOverride?: number,
-  newlyUnlockedBadgesCount: number = 0
+  newlyUnlockedBadgesCount: number = 0,
+  currentDateKey?: string
 ): ScoreBreakdown {
   const target = getTodayTargetSteps(member, weather);
   const steps = stepsOverride !== undefined ? stepsOverride : member.todaySteps;
@@ -186,9 +230,13 @@ export function calculateMemberTodayBreakdown(
   // Newly unlocked badges: +15 PTS each
   const badgeBonusPts = newlyUnlockedBadgesCount * 15;
 
-  // 2-day consecutive miss penalty: -5 PTS (waived if Season 2 Shield is active or if member logged steps today)
+  // 2-day consecutive miss penalty: -5 PTS
+  // Waived if Season 2 Shield is active, if member logged steps today, or during 3-Day Rookie Grace Period (Days 1-3)
+  const rookieGrace = isRookieGracePeriod(member.joinedAtDate, currentDateKey);
   const penaltyPts =
-    steps === 0 && member.consecutiveMissedDays >= 2 && !member.shieldActiveToday ? -5 : 0;
+    steps === 0 && member.consecutiveMissedDays >= 2 && !member.shieldActiveToday && !rookieGrace
+      ? -5
+      : 0;
 
   const totalTodayPts =
     basePassPts +
@@ -212,6 +260,7 @@ export function calculateMemberTodayBreakdown(
     weeklyStreakPts,
     badgeBonusPts,
     penaltyPts,
+    isRookieGrace: rookieGrace,
     totalTodayPts,
   };
 }
@@ -222,9 +271,18 @@ export function calculateMemberTodayBreakdown(
 export function getMemberTotalPts(
   member: Member,
   weather: WeatherData,
-  teamPassRate: number
+  teamPassRate: number,
+  currentDateKey?: string
 ): number {
-  const todayBreakdown = calculateMemberTodayBreakdown(member, weather, teamPassRate);
+  const todayBreakdown = calculateMemberTodayBreakdown(
+    member,
+    weather,
+    teamPassRate,
+    undefined,
+    undefined,
+    0,
+    currentDateKey
+  );
   return Math.max(0, member.baseCareerPts + todayBreakdown.totalTodayPts);
 }
 

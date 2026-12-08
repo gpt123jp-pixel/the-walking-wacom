@@ -92,7 +92,7 @@ export interface Member {
   avatarColor: string;
   initials: string;
   squad: SquadId;
-  week1Capacity: number; // min 3000
+  week1Capacity: number; // min 1000
   currentTier: TierId;
   tierGrowthPct: number; // chosen % within tier range
   weeklyTierMap: Record<number, TierId>; // W1-W52 tier selections

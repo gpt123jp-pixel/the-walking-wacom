@@ -180,7 +180,7 @@ export function mapFirestoreUserToMember(
 ): Member {
   const tier: TierId =
     userDoc.weeklyMode && TIER_CONFIGS[userDoc.weeklyMode] ? userDoc.weeklyMode : 'standard';
-  const baseSteps = Math.max(3000, Number(userDoc.baseSteps) || 5000);
+  const baseSteps = Math.max(1000, Number(userDoc.baseSteps) || 5000);
   const displayName = userDoc.displayName || 'Wacom Walker';
   const role: AccessRole = isAlexAdminName(displayName)
     ? 'admin'
@@ -402,7 +402,7 @@ export async function saveUserProfileToFirestore(
     avatarUrl: member.avatarUrl || '',
     role: computedRole,
     jobTitle: member.role,
-    baseSteps: Math.max(3000, member.week1Capacity),
+    baseSteps: Math.max(1000, member.week1Capacity),
     weeklyMode: member.currentTier,
     tierGrowthPct: member.tierGrowthPct,
     squadColor: squadIdToFirestoreColor(member.squad),

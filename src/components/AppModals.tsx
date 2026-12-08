@@ -8,6 +8,7 @@ import {
   Download,
   Flame,
   LogIn,
+  LogOut,
   RefreshCw,
   Save,
   Shield,
@@ -131,7 +132,7 @@ export const QuickRegisterModal: React.FC<{
       setErrorMsg(t.modals.displayNamePlaceholder);
       return;
     }
-    if (numCap < 3000) {
+    if (numCap < 1000) {
       setErrorMsg(t.modals.minStepsNote);
       return;
     }
@@ -240,7 +241,7 @@ export const QuickRegisterModal: React.FC<{
           />
         </div>
 
-        {/* Week 1 Capacity (min 3,000) */}
+        {/* Week 1 Capacity (min 1,000) */}
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
             <label className="font-medium text-[#9AA3B5]">{t.modals.week1CapacityLabel}</label>
@@ -249,7 +250,7 @@ export const QuickRegisterModal: React.FC<{
           <input
             type="number"
             inputMode="numeric"
-            min={3000}
+            min={1000}
             max={50000}
             step={100}
             value={capacity}
@@ -358,7 +359,7 @@ export const WeeklyTierModal: React.FC<{
 
   const cfg = TIER_CONFIGS[selectedTier];
   const projectedBase = Math.round(member.week1Capacity * (1 + growthPct / 100));
-  const projectedToday = Math.max(1500, Math.round(projectedBase * weather.multiplier));
+  const projectedToday = Math.max(500, Math.round(projectedBase * weather.multiplier));
 
   const handleSelectTier = (tid: TierId) => {
     setSelectedTier(tid);
@@ -510,6 +511,7 @@ export const AdminModal: React.FC<{
   onClose: () => void;
   onSwitchMember: (memberId: string) => void;
   onSimulateWeather: (mode: 'live' | 'nice' | 'rain' | 'heat') => void;
+  onResetToOnboarding?: () => void;
 }> = ({
   t,
   members,
@@ -524,6 +526,7 @@ export const AdminModal: React.FC<{
   onClose,
   onSwitchMember,
   onSimulateWeather,
+  onResetToOnboarding,
 }) => {
   const activeSim = weather.simCondition || 'live';
   const canManageRoles =
@@ -557,7 +560,7 @@ export const AdminModal: React.FC<{
     try {
       await onAdminUpdateMember(editingMemberId, {
         accessRole: editRole,
-        week1Capacity: Math.max(3000, parseInt(editBaseSteps, 10) || 3000),
+        week1Capacity: Math.max(1000, parseInt(editBaseSteps, 10) || 1000),
         baseCareerPts: Math.max(0, parseInt(editPts, 10) || 0),
         streakDays: Math.max(0, parseInt(editStreak, 10) || 0),
         shieldsRemaining: Math.max(0, parseInt(editShields, 10) || 0),
@@ -691,10 +694,10 @@ export const AdminModal: React.FC<{
 
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div>
-                <label className="text-[#9AA3B5] block mb-1">Base Steps (≥3000)</label>
+                <label className="text-[#9AA3B5] block mb-1">Base Steps (≥1000)</label>
                 <input
                   type="number"
-                  min={3000}
+                  min={1000}
                   value={editBaseSteps}
                   onChange={(e) => setEditBaseSteps(e.target.value)}
                   className="w-full min-h-[38px] px-3 rounded-lg bg-[#171A21] border border-[#262A34] font-mono text-[#F2F4F8]"
@@ -811,9 +814,9 @@ export const AdminModal: React.FC<{
           )}
         </div>
 
-        {/* Cloud Firestore Utility Action (Optional 1-click populate into live Cloud Firestore) */}
-        {canManageRoles && (
-          <div className="pt-2 border-t border-[#262A34]">
+        {/* Cloud Firestore Utility Action & Return to Onboarding Screen */}
+        <div className="pt-2 border-t border-[#262A34] space-y-2">
+          {canManageRoles && (
             <button
               type="button"
               onClick={handleSeedClick}
@@ -827,8 +830,21 @@ export const AdminModal: React.FC<{
                   : 'Khởi tạo 12 thành viên mẫu trực tiếp lên Cloud Firestore'}
               </span>
             </button>
-          </div>
-        )}
+          )}
+          {onResetToOnboarding && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onResetToOnboarding();
+              }}
+              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#D5DCE8] flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 text-[#E10E75] shrink-0" />
+              <span>{t.onboarding.logoutToOnboarding}</span>
+            </button>
+          )}
+        </div>
       </div>
     </ModalShell>
   );

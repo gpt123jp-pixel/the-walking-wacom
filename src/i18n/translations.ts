@@ -183,6 +183,37 @@ export interface Translations {
     close: string;
   };
   badges: Record<string, { name: string; desc: string }>;
+  onboarding: {
+    welcomeTitle: string;
+    welcomeSubtitle: string;
+    gateNotice: string;
+    step1Title: string;
+    step2Title: string;
+    step3Title: string;
+    quickPresetsLabel: string;
+    growthSliderLabel: string;
+    previewTitle: string;
+    week1TargetLabel: string;
+    todayWeatherTargetLabel: string;
+    unlocksTitle: string;
+    unlockItems: string[];
+    completeBtn: string;
+    savingBtn: string;
+    returningToggle: string;
+    returningHint: string;
+    selectExistingBtn: string;
+    googleSyncLabel: string;
+    googleSyncDesc: string;
+    nameRequiredErr: string;
+    minStepsErr: string;
+    logoutToOnboarding: string;
+  };
+  newWeekBanner: {
+    title: string;
+    keptPrefix: string;
+    changeTierBtn: string;
+    keepTierBtn: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -387,7 +418,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       displayNameLabel: 'Tên hiển thị',
       displayNamePlaceholder: 'VD: Minh Anh (Design)',
       week1CapacityLabel: 'Năng lực bước chân tuần đầu',
-      minStepsNote: 'Tối thiểu 3.000 bước/ngày',
+      minStepsNote: 'Tối thiểu 1.000 bước/ngày',
       selectTierLabel: 'Chọn 1 trong 4 Hệ thi đấu',
       selectSquadLabel: 'Chọn màu Squad (Season 1)',
       createAccBtn: 'Tạo tài khoản & Vào ngay',
@@ -424,6 +455,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       trail_artist: { name: 'Nghệ Sĩ Đường Chạy', desc: 'Chia sẻ khoảnh khắc phong cảnh trên tab Moments' },
       ten_k_club: { name: 'Câu Lạc Bộ 10K', desc: 'Chinh phục ≥ 10.000 bước chân trong một ngày' },
       wacom_legend: { name: 'Huyền Thoại 52 Tuần', desc: 'Tích lũy trên 400 PTS trong hành trình năm' },
+    },
+    onboarding: {
+      welcomeTitle: 'Thiết lập hồ sơ bước chân đầu tiên',
+      welcomeSubtitle:
+        'Nhập năng lực bước chân cơ bản và chốt mục tiêu tuần đầu tiên để mở khóa Trang chủ và toàn bộ tính năng cùng đội Wacom.',
+      gateNotice: 'Hoàn thành 3 mục bên dưới để bắt đầu hành trình',
+      step1Title: '01. Thông tin tài khoản',
+      step2Title: '02. Năng lực bước chân cơ bản',
+      step3Title: '03. Set up Target tuần đầu tiên',
+      quickPresetsLabel: 'Chọn nhanh mức cơ bản',
+      growthSliderLabel: 'Tỷ lệ tăng trưởng tuần đầu',
+      previewTitle: 'Dự kiến mục tiêu tuần đầu',
+      week1TargetLabel: 'Target chuẩn tuần đầu',
+      todayWeatherTargetLabel: 'Target hôm nay (đã tính thời tiết GPS)',
+      unlocksTitle: 'Mở khóa ngay sau khi hoàn tất',
+      unlockItems: [
+        'Tab Hôm Nay: Nộp bước chân, ảnh bằng chứng & xuất Thẻ .PNG',
+        'Tab Tiến Độ: Biểu đồ W1–W52, Tháng/Năm & 12 Huy hiệu Wacom',
+        'Tab Bảng Tin: Bảng xếp hạng cả đội & Lộ trình 3 Season',
+        'Tab Khoảnh Khắc: Chia sẻ cung đường & chốt kèo cuối tuần',
+      ],
+      completeBtn: 'Hoàn tất thiết lập & Vào Trang Chủ',
+      savingBtn: 'Đang lưu hồ sơ lên Cloud...',
+      returningToggle: 'Đã có tài khoản từ trước? Chọn hồ sơ hoặc đăng nhập Google',
+      returningHint: 'Chọn hồ sơ của bạn trên Cloud Firestore để tiếp tục ngay:',
+      selectExistingBtn: 'Vào tài khoản này',
+      googleSyncLabel: 'Liên kết Google (tùy chọn)',
+      googleSyncDesc: 'Tự đồng bộ tài khoản nếu bạn mở app trên thiết bị khác',
+      nameRequiredErr: 'Vui lòng nhập tên hiển thị (tối thiểu 2 ký tự).',
+      minStepsErr: 'Năng lực bước chân cơ bản tối thiểu là 1.000 bước/ngày.',
+      logoutToOnboarding: 'Quay lại màn hình Lập Acc (Người mới)',
+    },
+    newWeekBanner: {
+      title: 'Chào tuần mới',
+      keptPrefix: 'Hệ tuần trước đang được giữ nguyên:',
+      changeTierBtn: 'Đổi Hệ tuần',
+      keepTierBtn: 'Giữ Hệ hiện tại',
     },
   },
   EN: {
@@ -625,9 +693,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       avatarLabel: 'Profile Avatar',
       changeAvatar: 'Upload / Change Avatar',
       displayNameLabel: 'Display Name',
-      displayNamePlaceholder: 'e.g. Alex Chen (Design)',
+      displayNamePlaceholder: 'e.g. Alex Truong (Design)',
       week1CapacityLabel: 'Week 1 Base Step Capacity',
-      minStepsNote: 'Minimum 3,000 steps/day',
+      minStepsNote: 'Minimum 1,000 steps/day',
       selectTierLabel: 'Choose 1 of 4 Competitive Tiers',
       selectSquadLabel: 'Select Wacom Squad (Season 1)',
       createAccBtn: 'Create Profile & Join',
@@ -664,6 +732,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       trail_artist: { name: 'Trail Storyteller', desc: 'Post a scenic walk photo in Moments' },
       ten_k_club: { name: '10K Step Club', desc: 'Log 10,000+ steps in a single day' },
       wacom_legend: { name: '52-Week Legend', desc: 'Accumulate 400+ total PTS across the year' },
+    },
+    onboarding: {
+      welcomeTitle: 'Set up your walker profile',
+      welcomeSubtitle:
+        'Enter your baseline walking capacity and lock in your Week 1 target to unlock the Home dashboard and all team features.',
+      gateNotice: 'Complete these 3 setup steps to enter the app',
+      step1Title: '01. Account Profile',
+      step2Title: '02. Baseline Daily Step Capacity',
+      step3Title: '03. Set Up Week 1 Target',
+      quickPresetsLabel: 'Quick baseline presets',
+      growthSliderLabel: 'Week 1 target growth rate',
+      previewTitle: 'Your Week 1 Target Preview',
+      week1TargetLabel: 'Week 1 base target',
+      todayWeatherTargetLabel: "Today's target (with GPS weather)",
+      unlocksTitle: 'Unlocks immediately after setup',
+      unlockItems: [
+        'Today Tab: Log steps, proof photos & export Achievement .PNG',
+        'Progress Tab: W1–W52 charts, Monthly/Yearly reports & 12 Badges',
+        'Feed Tab: Live team bar chart, leaderboard & 3-Season roadmap',
+        'Moments Tab: Scenic trail gallery & weather-matched meetups',
+      ],
+      completeBtn: 'Complete Setup & Enter Home',
+      savingBtn: 'Saving profile to Cloud...',
+      returningToggle: 'Already have an account? Sign in with Google or select profile',
+      returningHint: 'Pick your existing Cloud Firestore profile to continue:',
+      selectExistingBtn: 'Enter as this member',
+      googleSyncLabel: 'Link Google Account (optional)',
+      googleSyncDesc: 'Sync your profile seamlessly across devices',
+      nameRequiredErr: 'Please enter a display name (at least 2 characters).',
+      minStepsErr: 'Baseline step capacity must be at least 1,000 steps/day.',
+      logoutToOnboarding: 'Sign out to New User Setup Screen',
+    },
+    newWeekBanner: {
+      title: 'Welcome to new week',
+      keptPrefix: 'Your previous tier is kept active:',
+      changeTierBtn: 'Change Tier',
+      keepTierBtn: 'Keep Current',
     },
   },
   ZH: {
@@ -867,7 +972,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       displayNameLabel: '显示名称',
       displayNamePlaceholder: '例：林晓明 (UI)',
       week1CapacityLabel: '首周基础步数能力',
-      minStepsNote: '最低 3,000 步/天',
+      minStepsNote: '最低 1,000 步/天',
       selectTierLabel: '选择 4 大竞速等级之一',
       selectSquadLabel: '选择所属战队 (Season 1)',
       createAccBtn: '创建并立即加入',
@@ -904,6 +1009,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       trail_artist: { name: '路跑摄影师', desc: '在瞬间墙发布步履风景照片' },
       ten_k_club: { name: '万步俱乐部', desc: '单日行走达到 10,000 步以上' },
       wacom_legend: { name: '52 周传奇', desc: '年度累计积分突破 400 PTS' },
+    },
+    onboarding: {
+      welcomeTitle: '创建您的专属步行档案',
+      welcomeSubtitle:
+        '填写基础步数能力并设定首周目标，完成初始化后即可进入主页并解锁全部团队功能。',
+      gateNotice: '完成以下 3 项基础配置后即可开启挑战',
+      step1Title: '01. 个人账号信息',
+      step2Title: '02. 基础日步数能力',
+      step3Title: '03. 设定首周目标 (Target)',
+      quickPresetsLabel: '快捷选择基础步数',
+      growthSliderLabel: '首周目标增幅',
+      previewTitle: '首周目标实时预览',
+      week1TargetLabel: '首周标准日目标',
+      todayWeatherTargetLabel: '今日目标（已结合 GPS 天气）',
+      unlocksTitle: '完成设置后立即解锁',
+      unlockItems: [
+        '今日页：提交步数、凭证照片并导出成就卡片 .PNG',
+        '进度页：W1–W52 周报、月/年统计与 12 枚 Wacom 徽章',
+        '动态页：团队实时柱状图、多维榜与 3 赛季路线图',
+        '瞬间页：分享沿途风景与周末天气团建',
+      ],
+      completeBtn: '完成设置并进入主页',
+      savingBtn: '正在同步至云端...',
+      returningToggle: '已有账号？使用 Google 登录或选择已有档案',
+      returningHint: '在云端成员列表中选择您的档案继续：',
+      selectExistingBtn: '进入该账号',
+      googleSyncLabel: '绑定 Google 账号（可选）',
+      googleSyncDesc: '支持多设备自动同步个人数据',
+      nameRequiredErr: '请输入显示名称（至少 2 个字符）。',
+      minStepsErr: '基础步数能力最低为 1,000 步/天。',
+      logoutToOnboarding: '退出并返回新用户注册引导页',
+    },
+    newWeekBanner: {
+      title: '欢迎进入新一周',
+      keptPrefix: '已自动沿用上周等级：',
+      changeTierBtn: '调整周等级',
+      keepTierBtn: '保持当前等级',
     },
   },
   JA: {
@@ -1107,7 +1249,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       displayNameLabel: '表示名',
       displayNamePlaceholder: '例：Kenji Sato (Product)',
       week1CapacityLabel: '初週ベース歩数',
-      minStepsNote: '最低 3,000 歩/日',
+      minStepsNote: '最低 1,000 歩/日',
       selectTierLabel: '4つの競走クラスから選択',
       selectSquadLabel: '所属スクワッド (Season 1)',
       createAccBtn: '登録してすぐ開始',
@@ -1144,6 +1286,43 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       trail_artist: { name: 'トレイル写真家', desc: 'モーメントに風景写真を投稿' },
       ten_k_club: { name: '10K クラブ', desc: '1日に10,000歩以上を記録' },
       wacom_legend: { name: '52週レジェンド', desc: '年間累計 400 PTS 以上を獲得' },
+    },
+    onboarding: {
+      welcomeTitle: '最初のプロフィールと目標を設定',
+      welcomeSubtitle:
+        '基本の歩数能力と初週ターゲットを設定すると、ホームページとすべてのチーム機能が解放されます。',
+      gateNotice: '以下の3ステップを完了してスタートしましょう',
+      step1Title: '01. アカウント情報',
+      step2Title: '02. 基本の歩数能力（1日あたり）',
+      step3Title: '03. 初週ターゲット設定',
+      quickPresetsLabel: 'プリセットから選択',
+      growthSliderLabel: '初週の目標伸び率',
+      previewTitle: '初週ターゲットのプレビュー',
+      week1TargetLabel: '初週ベース目標',
+      todayWeatherTargetLabel: '本日の目標（GPS天気補正後）',
+      unlocksTitle: '設定完了後に解放される機能',
+      unlockItems: [
+        '今日タブ：歩数・証明写真の提出と実績 .PNG 出力',
+        '進捗タブ：W1–W52グラフ、月間/年間レポート＆12バッジ',
+        'フィードタブ：チーム全体チャート＆3シーズン進行',
+        'モーメントタブ：散歩風景の共有＆週末ミートアップ',
+      ],
+      completeBtn: '設定を完了してホームへ進む',
+      savingBtn: 'クラウドに保存中...',
+      returningToggle: 'すでにアカウントをお持ちですか？Googleログイン / 既存プロフィール選択',
+      returningHint: 'クラウド上の既存プロフィールを選択して続行できます：',
+      selectExistingBtn: 'このアカウントで入る',
+      googleSyncLabel: 'Googleアカウント連携（任意）',
+      googleSyncDesc: '別デバイスからでもプロフィールを自動同期',
+      nameRequiredErr: '表示名を入力してください（2文字以上）。',
+      minStepsErr: '基本歩数能力は最低 1,000 歩/日以上が必要です。',
+      logoutToOnboarding: 'ログアウトして初回登録画面へ戻る',
+    },
+    newWeekBanner: {
+      title: '新しい週がスタート',
+      keptPrefix: '先週のクラスをそのまま継続中：',
+      changeTierBtn: 'クラスを変更',
+      keepTierBtn: 'このまま維持',
     },
   },
 };

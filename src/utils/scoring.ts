@@ -131,7 +131,7 @@ export function getMemberWeeklyBaseTarget(member: Member): number {
  */
 export function getTodayTargetSteps(member: Member, weather: WeatherData): number {
   const base = getMemberWeeklyBaseTarget(member);
-  return Math.max(1500, Math.round(base * weather.multiplier));
+  return Math.max(500, Math.round(base * weather.multiplier));
 }
 
 /**

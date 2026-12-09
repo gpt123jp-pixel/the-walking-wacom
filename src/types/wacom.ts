@@ -10,12 +10,17 @@ export type TabId = 'today' | 'progress' | 'feed' | 'moments';
 
 export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
 
+export type OcrDeviceType = 'watch_photo' | 'app_screenshot';
+
 export interface OcrVerificationResult {
+  deviceType?: OcrDeviceType;
   steps: number | null;
   detectedDateText: string;
   dateStatus: OcrDateStatus;
   confidence: number;
   source: 'gemini' | 'tesseract';
+  aiUnavailable?: boolean;
+  errorMessage?: string;
 }
 
 export interface FreezeRequest {

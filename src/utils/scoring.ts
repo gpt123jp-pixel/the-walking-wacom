@@ -624,13 +624,41 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * High-clarity image export dedicated strictly to AI Vision / Tesseract OCR
- * (maxWidth 1024px, JPEG quality 0.85, never saved to Firestore).
+ * Step 1 (AI Vision OCR input): Keep original full-quality image untouched when <= 4MB
+ * and standard JPEG/PNG/WebP. Only resize to maxWidth 1600px (JPEG 0.92) if file > 4MB or non-standard format.
  */
-export function compressForOcrFile(
+export function prepareOriginalOrHighResForAi(
   file: File
-): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  return compressImageFile(file, 1024, 950, 0.85);
+): Promise<{ dataUrl: string; sizeKB: number; isOriginal: boolean }> {
+  const MAX_RAW_BYTES = 4 * 1024 * 1024; // 4MB
+  const SUPPORTED_DIRECT_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+  const mime = (file.type || '').toLowerCase();
+
+  if (file.size <= MAX_RAW_BYTES && SUPPORTED_DIRECT_MIMES.has(mime)) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read original image'));
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) {
+          reject(new Error('Empty image data'));
+          return;
+        }
+        resolve({
+          dataUrl,
+          sizeKB: Math.max(1, Math.round(file.size / 1024)),
+          isOriginal: true,
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return compressImageFile(file, 1600, 3400, 0.92).then((res) => ({
+    dataUrl: res.dataUrl,
+    sizeKB: res.sizeKB,
+    isOriginal: false,
+  }));
 }
 
 /**

@@ -901,6 +901,8 @@ export async function submitStepsToFirestore(params: {
   ocrDateStatus?: OcrDateStatus;
   ocrDateText?: string;
   isManualEdited?: boolean;
+  isAdminCorrection?: boolean;
+  adminCorrectionMessage?: string;
   newlyUnlockedBadges: string[];
   nextUnlockedBadgeIds: string[];
 }): Promise<{ ptsDelta: number; totalPtsAfter: number }> {
@@ -920,6 +922,8 @@ export async function submitStepsToFirestore(params: {
     ocrDateStatus,
     ocrDateText,
     isManualEdited,
+    isAdminCorrection,
+    adminCorrectionMessage,
     newlyUnlockedBadges,
     nextUnlockedBadgeIds,
   } = params;
@@ -938,10 +942,11 @@ export async function submitStepsToFirestore(params: {
       const existingUser = userSnap.exists() ? (userSnap.data() as FirestoreUserDoc) : null;
 
       const previousPtsEarnedToday = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
-      const previousWasPassed = existingLog ? (Number(existingLog.pctAchieved) || 0) >= 100 : false;
+      const previousPctAchieved = existingLog ? Number(existingLog.pctAchieved) || 0 : 0;
+      const previousWasPassed = previousPctAchieved >= 100;
       const nowPassed = pctAchieved >= 100;
 
-      // Exact idempotent delta — never double-counts +10 PTS or bonuses on same-day updates!
+      // Exact idempotent delta — works for both upward updates and Admin downward corrections!
       const ptsDelta = ptsEarned - previousPtsEarnedToday;
 
       const currentTotalPts = existingUser ? Number(existingUser.totalPts) || 0 : member.baseCareerPts;
@@ -962,11 +967,21 @@ export async function submitStepsToFirestore(params: {
         ? Number(existingUser.bestSingleDayPct) || 0
         : member.bestSingleDayPct;
 
-      const nextStreak = nowPassed && !previousWasPassed ? currentStreak + 1 : currentStreak;
-      const nextWeekPassDays =
-        nowPassed && !previousWasPassed
-          ? Math.min(7, currentWeekPassDays + 1)
-          : currentWeekPassDays;
+      let nextStreak = currentStreak;
+      let nextWeekPassDays = currentWeekPassDays;
+      if (nowPassed && !previousWasPassed) {
+        nextStreak = currentStreak + 1;
+        nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
+      } else if (isAdminCorrection && previousWasPassed && !nowPassed) {
+        nextStreak = Math.max(0, currentStreak - 1);
+        nextWeekPassDays = Math.max(0, currentWeekPassDays - 1);
+      }
+
+      // If Admin corrects down an erroneously inflated single-day % (like 49,149 -> 3,621), fix bestSingleDayPct too
+      const nextBestPct =
+        isAdminCorrection && previousPctAchieved >= currentBestPct && pctAchieved < currentBestPct
+          ? pctAchieved
+          : Math.max(currentBestPct, pctAchieved);
 
       const logPayload: FirestoreDailyLogDoc = {
         userId: member.id,
@@ -978,7 +993,7 @@ export async function submitStepsToFirestore(params: {
         targetSteps,
         pctAchieved,
         ptsEarned,
-        submittedHour,
+        submittedHour: isAdminCorrection ? existingLog?.submittedHour ?? submittedHour : submittedHour,
         proofImageUrl: proofImageUrl ?? existingLog?.proofImageUrl ?? '',
         proofSizeKB: proofSizeKB ?? existingLog?.proofSizeKB ?? 0,
         isDateVerified: isDateVerified ?? existingLog?.isDateVerified ?? true,
@@ -998,7 +1013,7 @@ export async function submitStepsToFirestore(params: {
           maxStreak: Math.max(currentMaxStreak, nextStreak),
           weekPassDays: nextWeekPassDays,
           consecutiveMissedDays: steps > 0 ? 0 : existingUser?.consecutiveMissedDays ?? 0,
-          bestSingleDayPct: Math.max(currentBestPct, pctAchieved),
+          bestSingleDayPct: nextBestPct,
           unlockedBadgeIds: nextUnlockedBadgeIds,
           updatedAt: serverTimestamp(),
         },
@@ -1012,7 +1027,9 @@ export async function submitStepsToFirestore(params: {
       userId: member.id,
       userName: member.name,
       eventType: 'step_update',
-      message: `${member.name} logged ${steps.toLocaleString()} steps (${pctAchieved}%)`,
+      message:
+        adminCorrectionMessage ||
+        `${member.name} logged ${steps.toLocaleString()} steps (${pctAchieved}%)`,
       steps,
       percent: pctAchieved,
       pts: ptsEarned,

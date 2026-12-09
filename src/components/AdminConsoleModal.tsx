@@ -9,6 +9,7 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Pencil,
   RotateCcw,
   Save,
   Search,
@@ -28,10 +29,12 @@ import { isProtectedRootAlexMember } from '../lib/firestoreSync';
 import { AccessRole, FreezeRequest, Member, WeatherData } from '../types/wacom';
 import { hashPin, isValidPinFormat } from '../utils/deviceAuth';
 import {
+  calculateMemberTodayBreakdown,
   expandDateRange,
   formatJoinedDateDDMMYYYY,
   getDaysSinceJoined,
   getMonthlyFrozenCount,
+  getTodayTargetSteps,
   isMemberFrozenOnDate,
   isRookieGracePeriod,
 } from '../utils/scoring';
@@ -76,6 +79,7 @@ export interface AdminConsoleModalProps {
     request: FreezeRequest,
     approve: boolean
   ) => Promise<void>;
+  onAdminEditTodaySteps: (member: Member, newSteps: number) => Promise<void>;
   onExportBackupJson: () => Promise<void>;
   onResetSingleMember: (member: Member) => Promise<void>;
   onResetGlobalSeason: (options: { deleteMoments: boolean }) => Promise<void>;
@@ -118,6 +122,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   onAdminSaveSpecialLimits,
   onAdminSetFreezeDates,
   onAdminReviewFreezeRequest,
+  onAdminEditTodaySteps,
   onExportBackupJson,
   onResetSingleMember,
   onResetGlobalSeason,
@@ -131,6 +136,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [swipedMemberId, setSwipedMemberId] = useState<string | null>(null);
+
+  // Inline Quick Edit Today's Steps (Admin Alex quick correction)
+  const [stepEditTarget, setStepEditTarget] = useState<Member | null>(null);
+  const [stepEditValue, setStepEditValue] = useState('');
+  const [savingStepEdit, setSavingStepEdit] = useState(false);
 
   // Inline Role/Stats Editor
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
@@ -212,9 +222,54 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     }
   };
 
+  const openStepEditorFor = (m: Member) => {
+    setSwipedMemberId(null);
+    setPinResetTarget(null);
+    setEditingMemberId(null);
+    setStepEditTarget(m);
+    setStepEditValue(String(m.todaySteps || 0));
+  };
+
+  const handleSaveStepEdit = async () => {
+    if (!stepEditTarget) return;
+    const parsed = Math.max(0, Math.min(200000, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0));
+    setSavingStepEdit(true);
+    try {
+      await onAdminEditTodaySteps(stepEditTarget, parsed);
+      setStepEditTarget(null);
+      setStepEditValue('');
+    } finally {
+      setSavingStepEdit(false);
+    }
+  };
+
+  const stepEditPreview = useMemo(() => {
+    if (!stepEditTarget) return null;
+    const parsed = Math.max(0, Math.min(200000, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0));
+    const targetSteps = getTodayTargetSteps(stepEditTarget, weather);
+    const activeMembers = members.filter((m) => !isMemberFrozenOnDate(m, todayDateKey));
+    const passedCount = activeMembers.filter((m) => {
+      const mTarget = getTodayTargetSteps(m, weather);
+      const mSteps = m.id === stepEditTarget.id ? parsed : m.todaySteps;
+      return mSteps >= mTarget;
+    }).length;
+    const projectedTeamRate = activeMembers.length > 0 ? passedCount / activeMembers.length : 0;
+    const breakdown = calculateMemberTodayBreakdown(
+      stepEditTarget,
+      weather,
+      projectedTeamRate,
+      parsed,
+      stepEditTarget.todaySubmittedHour ?? 18,
+      0,
+      todayDateKey
+    );
+    return { parsed, targetSteps, breakdown };
+  }, [stepEditTarget, stepEditValue, weather, members, todayDateKey]);
+
   const openEditorFor = (m: Member) => {
     setSwipedMemberId(null);
     setPinResetTarget(null);
+    setStepEditTarget(null);
     setEditingMemberId(m.id);
     setEditRole(m.accessRole || (m.isAdmin ? 'admin' : 'member'));
     setEditBaseSteps(String(m.week1Capacity));
@@ -580,6 +635,90 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </span>
               </div>
 
+              {/* Inline Quick Edit Today's Steps Panel (✏️ Sửa bước) */}
+              {stepEditTarget && stepEditPreview && (
+                <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#8FC341]/55 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#8FC341] flex items-center gap-1.5">
+                      <Pencil className="w-4 h-4" />
+                      <span>
+                        ✏️ Sửa nhanh số bước hôm nay · {stepEditTarget.name}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStepEditTarget(null);
+                        setStepEditValue('');
+                      }}
+                      className="text-xs text-[#9AA3B5] hover:text-white cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#9AA3B5]">
+                    <span>
+                      Hiện tại:{' '}
+                      <strong className="text-[#F2F4F8]">
+                        {stepEditTarget.todaySteps.toLocaleString()} bước
+                      </strong>
+                    </span>
+                    <span>
+                      Target hôm nay:{' '}
+                      <strong className="text-[#F9E8C4]">
+                        {stepEditPreview.targetSteps.toLocaleString()} bước
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={200000}
+                      value={stepEditValue}
+                      onChange={(e) => setStepEditValue(e.target.value)}
+                      placeholder="Nhập số bước chính xác (vd: 3621)"
+                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#8FC341] focus:outline-none text-base font-mono font-bold tabular-nums text-[#F2F4F8]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingStepEdit}
+                      onClick={handleSaveStepEdit}
+                      className="min-h-[44px] px-4 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-50 text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>
+                        {savingStepEdit ? 'Đang tính lại PTS...' : 'Lưu bước & Tính lại PTS'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#171A21] border border-[#262A34] text-xs font-mono tabular-nums">
+                    <span className="text-[#9AA3B5]">
+                      Tính lại % Target:{' '}
+                      <strong
+                        className={
+                          stepEditPreview.breakdown.passed ? 'text-[#8FC341]' : 'text-[#F9D00E]'
+                        }
+                      >
+                        {stepEditPreview.breakdown.percent}%{' '}
+                        {stepEditPreview.breakdown.passed ? '(PASS)' : '(Chưa đạt)'}
+                      </strong>
+                    </span>
+                    <span className="text-[#9AA3B5]">
+                      Điểm PTS hôm nay:{' '}
+                      <strong className="text-[#00ADE3]">
+                        {stepEditPreview.breakdown.totalTodayPts >= 0 ? '+' : ''}
+                        {stepEditPreview.breakdown.totalTodayPts} PTS
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Inline PIN Reset Panel */}
               {pinResetTarget && (
                 <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#F9D00E]/50 space-y-3">
@@ -744,6 +883,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         key={m.id}
                         member={m}
                         t={t}
+                        weather={weather}
                         todayDateKey={todayDateKey}
                         isProtected={isProtected}
                         isCurrentUser={isCurrentUser}
@@ -760,9 +900,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           onSwitchMember(m.id);
                           onClose();
                         }}
+                        onEditTodaySteps={() => openStepEditorFor(m)}
                         onEdit={() => openEditorFor(m)}
                         onResetPin={() => {
                           setEditingMemberId(null);
+                          setStepEditTarget(null);
                           setPinResetTarget(m);
                           setPinResetValue('');
                         }}
@@ -1246,6 +1388,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 const SwipeableMemberRow: React.FC<{
   member: Member;
   t: Translations;
+  weather: WeatherData;
   todayDateKey: string;
   isProtected: boolean;
   isCurrentUser: boolean;
@@ -1255,6 +1398,7 @@ const SwipeableMemberRow: React.FC<{
   onSwipeOpenChange: (open: boolean) => void;
   onToggleSelect: () => void;
   onSwitchMember: () => void;
+  onEditTodaySteps: () => void;
   onEdit: () => void;
   onResetPin: () => void;
   onResetPoints: () => void;
@@ -1262,6 +1406,7 @@ const SwipeableMemberRow: React.FC<{
 }> = ({
   member,
   t,
+  weather,
   todayDateKey,
   isProtected,
   isCurrentUser,
@@ -1271,6 +1416,7 @@ const SwipeableMemberRow: React.FC<{
   onSwipeOpenChange,
   onToggleSelect,
   onSwitchMember,
+  onEditTodaySteps,
   onEdit,
   onResetPin,
   onResetPoints,
@@ -1366,6 +1512,9 @@ const SwipeableMemberRow: React.FC<{
   const inRookieGrace = isRookieGracePeriod(member.joinedAtDate, todayDateKey);
   const rookieDayNum = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
   const frozenToday = isMemberFrozenOnDate(member, todayDateKey);
+  const todayTarget = getTodayTargetSteps(member, weather);
+  const todayPct = todayTarget > 0 ? Math.round((member.todaySteps / todayTarget) * 100) : 0;
+  const hasAnomalousTodaySteps = member.todaySteps > 35000 || todayPct > 400;
 
   return (
     <div className="relative rounded-2xl overflow-hidden bg-[#DC2626] select-none">
@@ -1457,6 +1606,19 @@ const SwipeableMemberRow: React.FC<{
               </div>
 
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#9AA3B5]">
+                <span
+                  className={
+                    hasAnomalousTodaySteps
+                      ? 'text-[#E10E75] font-bold'
+                      : member.todaySteps > 0
+                      ? 'text-[#00ADE3] font-semibold'
+                      : ''
+                  }
+                >
+                  Hôm nay: {member.todaySteps.toLocaleString()} ({todayPct}%)
+                  {hasAnomalousTodaySteps ? ' ⚠️' : ''}
+                </span>
+                <span aria-hidden="true">·</span>
                 <span>{t.tiers[member.currentTier].name}</span>
                 <span aria-hidden="true">·</span>
                 <span>Base {member.week1Capacity.toLocaleString()}</span>
@@ -1482,6 +1644,16 @@ const SwipeableMemberRow: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+          <button
+            type="button"
+            onClick={onEditTodaySteps}
+            className="min-h-[36px] px-2.5 rounded-xl bg-[#8FC341]/15 hover:bg-[#8FC341]/25 border border-[#8FC341]/55 text-xs font-semibold text-[#8FC341] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Sửa trực tiếp số bước hôm nay và tự động tính lại % Target + điểm PTS"
+          >
+            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            <span>Sửa bước</span>
+          </button>
+
           <button
             type="button"
             onClick={onResetPin}

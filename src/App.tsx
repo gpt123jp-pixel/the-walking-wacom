@@ -966,6 +966,91 @@ export default function App() {
     );
   };
 
+  // Admin Quick Step Correction: adjust today's steps for any member and recalculate % Target + daily PTS
+  const handleAdminEditTodaySteps = async (targetMember: Member, newSteps: number) => {
+    const cleanSteps = Math.max(0, Math.min(200000, Math.round(newSteps)));
+    const prevSteps = targetMember.todaySteps;
+    const target = getTodayTargetSteps(targetMember, weather);
+    const wasPassed = prevSteps >= target;
+    const nowPassed = cleanSteps >= target;
+    const percent = target > 0 ? Math.round((cleanSteps / target) * 100) : 0;
+    const isFrozen = isMemberFrozenOnDate(targetMember, localTime.dateKey);
+
+    const nextPassedCount =
+      teamPassedCount +
+      (!isFrozen ? (nowPassed && !wasPassed ? 1 : !nowPassed && wasPassed ? -1 : 0) : 0);
+    const nextTeamPassRate = teamTotalCount > 0 ? nextPassedCount / teamTotalCount : 0;
+
+    const submittedHour = targetMember.todaySubmittedHour ?? localTime.hour;
+    const updatedDraft: Member = {
+      ...targetMember,
+      todaySteps: cleanSteps,
+      todaySubmittedHour: submittedHour,
+      todayIsManualEdited: true,
+    };
+
+    const hasPostedMoment = moments.some((mom) => mom.memberId === updatedDraft.id);
+    const nextBadgeIds = evaluateEarnedBadgeIds(
+      updatedDraft,
+      weather,
+      nextTeamPassRate,
+      hasPostedMoment
+    );
+    const newlyUnlocked = nextBadgeIds.filter(
+      (id) => !targetMember.unlockedBadgeIds.includes(id)
+    );
+
+    const breakdown = calculateMemberTodayBreakdown(
+      { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
+      weather,
+      nextTeamPassRate,
+      cleanSteps,
+      submittedHour,
+      newlyUnlocked.length,
+      localTime.dateKey
+    );
+
+    try {
+      await submitStepsToFirestore({
+        member: { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
+        logDate: localTime.dateKey,
+        isoWeek: localTime.isoWeek,
+        steps: cleanSteps,
+        targetSteps: target,
+        pctAchieved: percent,
+        ptsEarned: breakdown.totalTodayPts,
+        submittedHour,
+        proofImageUrl: targetMember.todayProofImage,
+        proofSizeKB: targetMember.todayProofSizeKB,
+        isDateVerified: targetMember.todayIsDateVerified ?? true,
+        ocrDateStatus: targetMember.todayOcrDateStatus,
+        ocrDateText: targetMember.todayOcrDateText,
+        isManualEdited: true,
+        isAdminCorrection: true,
+        adminCorrectionMessage: `Admin Alex điều chỉnh số bước hôm nay của ${
+          targetMember.name
+        }: ${prevSteps.toLocaleString()} → ${cleanSteps.toLocaleString()} bước (${percent}%, ${
+          breakdown.totalTodayPts
+        } PTS)`,
+        newlyUnlockedBadges: newlyUnlocked,
+        nextUnlockedBadgeIds: nextBadgeIds,
+      });
+
+      showToast(
+        `Đã sửa bước ${targetMember.name}: ${cleanSteps.toLocaleString()} bước (${percent}% · ${
+          breakdown.totalTodayPts
+        } PTS)`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `Lỗi sửa bước Firestore: ${err.message}`
+          : 'Không thể cập nhật số bước lên Cloud Firestore'
+      );
+      throw err;
+    }
+  };
+
   const handleExportBackupJson = async () => {
     const backup = await exportFullFirestoreBackupJson();
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -1470,6 +1555,7 @@ export default function App() {
           onAdminSaveSpecialLimits={handleAdminSaveSpecialLimits}
           onAdminSetFreezeDates={handleAdminSetFreezeDates}
           onAdminReviewFreezeRequest={handleAdminReviewFreezeRequest}
+          onAdminEditTodaySteps={handleAdminEditTodaySteps}
           onExportBackupJson={handleExportBackupJson}
           onResetSingleMember={handleResetSingleMember}
           onResetGlobalSeason={handleResetGlobalSeason}

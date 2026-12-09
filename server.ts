@@ -12,6 +12,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 interface OcrVerifyResponse {
+  deviceType: 'watch_photo' | 'app_screenshot';
   steps: number | null;
   detectedDateText: string;
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
@@ -33,7 +34,8 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: '6mb' }));
+  // Allow full-quality original photos (up to ~4MB raw -> ~6MB base64) for crisp AI Vision OCR
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, ocrReady: Boolean(getGeminiClient()) });
@@ -52,7 +54,7 @@ async function createServer() {
         return;
       }
 
-      if (body.imageDataUrl.length > 5_500_000) {
+      if (body.imageDataUrl.length > 9_000_000) {
         res.status(413).json({ error: 'Image payload too large' });
         return;
       }
@@ -125,12 +127,15 @@ async function createServer() {
         return;
       }
 
+      const systemInstruction = [
+        'You are a precision Visual OCR & Anti-Cheat Verifier for "The Walking Wacom", a corporate step challenge app.',
+        'Your #1 rule: NEVER merge or concatenate digits from separate UI elements (such as combining date digits "Thứ 4 9" + digital clock "19:14" into a fake number like 49149).',
+        'First classify whether the image is a physical smartwatch/fitness-band photo ("watch_photo") or a mobile fitness app screenshot ("app_screenshot").',
+        'Then visually isolate the exact single daily step count number and verify the visible date against today.',
+        'Return ONLY valid JSON matching the required schema.',
+      ].join('\n');
+
       const prompt = [
-        'You are an expert OCR verifier for a corporate walking challenge app ("The Walking Wacom").',
-        'Analyze this photo — it may be either:',
-        '  (A) A real-world photo of a SMARTWATCH / FITNESS BAND face or widget (Garmin, Xiaomi Mi Band, Apple Watch, Huawei Watch, Samsung Galaxy Watch, Amazfit, Coros...), OR',
-        '  (B) A mobile screenshot from a FITNESS APP (Garmin Connect, Apple Health, Samsung Health, Mi Fitness, Zepp/Zepp Life, Huawei Health, Strava, Google Fit).',
-        '',
         `TODAY'S EXACT LOCAL DATE (${timezone}, TP. Bắc Ninh GMT+7):`,
         `- ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
         `- Vietnamese watch/app formats: "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}"`,
@@ -138,50 +143,52 @@ async function createServer() {
         `- Japanese / Chinese formats: "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
         '',
         '========================================================================',
-        'SECTION 1 — SMARTWATCH / FITNESS BAND FACE & WIDGET RULES (sourceType="watch_face"):',
+        'CASE 1 — PHYSICAL SMARTWATCH / FITNESS BAND PHOTO (deviceType="watch_photo")',
+        '(Garmin, Xiaomi Mi Band, Apple Watch, Huawei Watch, Samsung Galaxy Watch, Amazfit, Coros...)',
         '========================================================================',
-        '- ABSOLUTELY EXCLUDE DIGITAL CLOCK TIME (EVEN IF IT IS THE BIGGEST TEXT ON SCREEN):',
-        '  * Horizontal clocks with or without colon/seconds: "19:14", "1914", "19:14 00", "191400", "08:30 AM/PM". Record this in "detectedClockTime" and NEVER return it as "steps"!',
-        '  * Stacked 2-line digital clocks (Xiaomi Mi Band / Apple Watch): e.g., large "20" stacked directly above large "47" means 20:47 — NEVER read as 20, 47, or combined 2047! Record "20:47" in "detectedClockTime".',
-        '- EXCLUDE ALL SECONDARY WATCH COMPLICATIONS:',
-        '  * Temperature (28°, 24°C), Battery (92%, 78%), Heart rate (❤️ 70, 91 bpm), VO2 Max (45), Calories (214 kcal, 1.232 Calo), Distance (3.16 km, 4,0 km), UV / AQI.',
-        '- LOCATE THE TRUE STEP COUNT ("steps") ON WATCH FACES:',
-        '  * Find the number directly next to, below, or inside the arc/ring with a FOOTPRINT icon (👣), SHOE icon (👟), WALKING PERSON icon (🚶), or "Steps" / "Bước" label (e.g., 3621 on Garmin, 5280 on Mi Band).',
-        '  * Correctly parse thousand separators ("5,280", "10.450") AND plain 4-5 digit integers ("3621", "5280").',
+        '1. ISOLATE THE WATCH DIAL ONLY: Ignore the user\'s wrist, skin, clothing, table, and room background.',
+        '2. COMPLETELY EXCLUDE THE TIME GROUP (EVEN IF IT IS THE BIGGEST TEXT AT CENTER):',
+        '   - Record the clock in "detectedClockTime" (e.g. "19:14", "19:14 00", "20:47") and NEVER use or merge its digits into "steps".',
+        '   - Includes horizontal clocks ("19:14", "19 14 00", "191400", "08:30 AM/PM") AND 2-line stacked clocks on Mi Band / Apple Watch (e.g., big "20" on top + big "47" below = 20:47 -> NEVER 20, 47, or 2047).',
+        '3. DATE GROUP (FOR "detectedDateText" & "dateStatus" ONLY):',
+        '   - Phrases like "Thứ 4 9", "T4 9", "12/09 WED", "09/12", "Dec 9", "9日 水" are DATES ONLY.',
+        '   - NEVER concatenate date digits (e.g. "4", "9") with clock digits ("19:14") into bogus step counts like 49149!',
+        '4. STEP GROUP ("steps" — EXTRACT THIS EXACT SINGLE NUMBER):',
+        '   - Find ONLY the single number directly inside, beside, or right under the FOOTPRINT icon (👣), SHOE icon (👟), WALKING PERSON icon (🚶), or "Steps"/"Bước" label (for example: 3621 inside the left sub-circle on a Garmin watch face, or 5280 inside a Mi Band arc).',
+        '   - IGNORE all other watch complications/circles: Heart Rate (❤️ 91, 70 bpm), VO2 Max (45), Battery (92%), Temperature (28°, 24°C), Calories (214 kcal), Distance (3.16 km), UV/AQI.',
+        '   - Parse both formatted thousand separators ("5,280", "10.450") AND plain 4-5 digit integers ("3621", "5280").',
         '',
         '========================================================================',
-        'SECTION 2 — MOBILE FITNESS APP RULES (sourceType="mobile_app"):',
+        'CASE 2 — MOBILE FITNESS APP SCREENSHOT (deviceType="app_screenshot")',
+        '(Garmin Connect, Samsung Health, Apple Health, Mi Fitness, Huawei Health, Zepp, Strava, Google Fit...)',
         '========================================================================',
-        '- NO ADJACENT "bước" / "steps" KEYWORD REQUIRED:',
-        '  * On fitness apps (Garmin Connect, Huawei Health, Zepp, Google Fit, Apple Health, Samsung Health, Mi Fitness, Strava) — especially when keywords like "Hôm nay", "Today", "mục tiêu", "Khoảng cách", "Calo", "Dòng thời gian hàng ngày", or a circular progress ring appear — the daily step count VERY OFTEN stands COMPLETELY ALONE with NO "bước" or "steps" word next to it (e.g., Garmin Connect shows "5.891" alone inside a green circle).',
-        '  * ALWAYS accept standalone integers from 100 to 100,000 (including thousand separators like "5.891", "3,621", "12.450") as "steps" even when the word "bước" / "steps" does NOT appear anywhere near the number!',
-        '- ACTUAL DAILY HERO STEPS vs. APP GOAL / TARGET (CRITICAL — NEVER DROP BOTH NUMBERS):',
-        '  * Vertically stacked 2-number progress ring/arc (e.g., Garmin Connect showing "5.891" on TOP and "4.560" + ✓ directly BELOW):',
-        '    - ALWAYS select the FIRST / TOP / LARGEST, BRIGHTEST hero number (e.g., 5891) as "steps"!',
-        '    - ONLY exclude the SECOND, smaller, dimmer grey number right BELOW it (e.g., 4560) by putting it into "appGoalSteps". NEVER exclude both numbers and NEVER return steps=null when a 2-number progress ring is clearly visible!',
-        '  * Progress fraction (Samsung Health, Mi Fitness): In "5.662/10.000 bước" or "Còn 4.338 bước", ALWAYS extract ONLY the numerator BEFORE "/" (5662) as "steps" and put 10000 in "appGoalSteps". NEVER return 10000 or 4338.',
-        '  * Percentage cross-check ("goalPercent"): If the screen shows a goal completion percentage (e.g., "129% mục tiêu" or "129% of goal"), extract 129 into "goalPercent" and verify that steps / appGoalSteps ≈ goalPercent / 100 (e.g., 5891 / 4560 ≈ 129%).',
-        '  * Apple Health / top header: Select the largest primary number right under "TỔNG" / "TOTAL" or directly above/below today\'s date (e.g., 3.387).',
-        '- STRICT EXCLUSIONS ON APPS:',
-        '  * NEVER pick multi-day averages from "Điểm nổi bật" / "Highlights" ("trung bình", "average", "avg", "một ngày trong 7 ngày qua", "per day", "last 7 days", "trước đó", "previous" — e.g., ignore 2.038 in "Bạn đã đi bộ trung bình 2.038 bước một ngày trong 7 ngày qua").',
-        '  * NEVER pick individual workout sub-session steps lower down (e.g., "17 phút 520 bước" under "Hoạt động" / "Workouts"), calories ("1.232" directly above "Calo" or "1.232 Calo"), distance ("4,0 km" above "Khoảng cách"), chart Y-axis ticks under "Dòng thời gian hàng ngày" (6k, 4,5k, 3k, 1,5k, 2.000, 4.000), or km/min/bpm values.',
+        '1. STANDALONE NUMBERS WITHOUT "bước"/"steps" ARE VALID:',
+        '   - Accept integer step counts from 100 to 100,000 (including "." or "," thousand separators like 5.891, 3,621, 12.450) even when NO "bước"/"steps" label appears next to the number (e.g. 5.891 alone inside the Garmin Connect green progress ring).',
+        '2. VERTICALLY STACKED 2-NUMBER PROGRESS RING (Garmin Connect, Huawei Health, Zepp, Google Fit):',
+        '   - ALWAYS select the FIRST / TOP / LARGEST bright white hero number (e.g., 5.891) as "steps".',
+        '   - Put the SECOND, smaller grey suggested goal right below it with ✓/flag/trophy (e.g., 4.560) into "appGoalSteps". NEVER return 4560 as "steps" and NEVER drop both numbers!',
+        '3. PROGRESS FRACTION (Samsung Health, Mi Fitness):',
+        '   - In "5.662/10.000 bước" or "Còn 4.338 bước", ALWAYS extract ONLY the numerator BEFORE "/" (5662) as "steps", and put 10000 in "appGoalSteps". NEVER pick 10000 or 4338.',
+        '4. GOAL PERCENTAGE CROSS-CHECK:',
+        '   - If a percentage like "129% mục tiêu" appears, put 129 into "goalPercent" and confirm steps / appGoalSteps ≈ goalPercent / 100 (e.g., 5891 / 4560 ≈ 129%).',
+        '5. APPLE HEALTH:',
+        '   - Select the largest primary number right under "TỔNG" / "TOTAL" (e.g., 3.387).',
+        '   - Strictly IGNORE statistical averages in "Điểm nổi bật" / "Highlights" (e.g., ignore 2.038 in "Bạn đã đi bộ trung bình 2.038 bước một ngày trong 7 ngày qua") and sub-sessions ("17 phút 520 bước").',
+        '6. STRICT UNIT EXCLUSION:',
+        '   - NEVER pick numbers paired with km, m, kcal, Calo (including "1.232" directly above "Calo"), phút, min, %, bpm, °C, or chart Y-axis ticks under "Dòng thời gian hàng ngày" (6k, 4,5k, 3k, 1,5k).',
         '',
         '========================================================================',
-        'SECTION 3 — DATE VERIFICATION ("detectedDateText" and "dateStatus"):',
+        'CASE 3 — DATE VERIFICATION ("detectedDateText" & "dateStatus")',
         '========================================================================',
-        '- NEVER misread distance/metrics as a date! Ignore numbers with km, m, kcal, cal, Calo, phút, min, giờ, hr, bước, steps, %, bpm, °C. ("3.16 km" or "4,0 km" is NEVER a date!)',
-        '- PRIORITY 1 (Relative Today): If "Hôm nay", "Today", "今日", or "今天" appears -> return dateStatus="MATCH".',
-        '- PRIORITY 2 (Watch Face & App Header Dates): Match ANY of today\'s formats listed above:',
-        `  * Numeric MM/DD or DD/MM with optional weekday: "${md} ${enWeekday}", "${dm} ${viWeekdayShort}", "${md}", "${dm}", "${todayMonth}/${todayDay}", "${todayDay}/${todayMonth}".`,
-        `  * Vietnamese short: "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${todayDay} thg ${todayMonth}", "Ngày ${todayDay}/${todayMonth}".`,
-        `  * English / Japanese / Chinese: "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日".`,
-        '  * If the date and/or weekday+day on the watch face or app header matches today -> return dateStatus="MATCH".',
-        '  * Return "MISMATCH" ONLY if a genuine calendar date or "Hôm qua"/"Yesterday" clearly differs from today.',
-        '  * Return "UNREADABLE" if no date/weekday indicator is visible anywhere.',
+        '- NEVER misread distance/metrics like "3.16 km" or "4,0 km" as a calendar date (e.g. NEVER read 3.16 km as 16/3)!',
+        '- If "Hôm nay", "Today", "今日", or "今天" appears -> dateStatus="MATCH".',
+        `- If a watch face or header date matches today (${dm}, ${md}, "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${md} ${enWeekday}", "${enMonth} ${todayDay}", "${todayDay} thg ${todayMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日") -> dateStatus="MATCH".`,
+        '- Return "MISMATCH" ONLY if a genuine calendar date or "Hôm qua"/"Yesterday" clearly differs from today.',
+        '- Return "UNREADABLE" if no date/weekday indicator is visible.',
       ].join('\n');
 
       interface RawGeminiOcrPayload {
-        sourceType?: 'watch_face' | 'mobile_app' | 'other';
+        deviceType?: 'watch_photo' | 'app_screenshot';
         detectedClockTime?: string;
         appGoalSteps?: number | null;
         goalPercent?: number | null;
@@ -205,26 +212,28 @@ async function createServer() {
           ],
         },
         config: {
+          systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              sourceType: {
+              deviceType: {
                 type: Type.STRING,
-                enum: ['watch_face', 'mobile_app', 'other'],
-                description: 'Photo of a smartwatch/band face or a mobile fitness app screenshot.',
+                enum: ['watch_photo', 'app_screenshot'],
+                description:
+                  '"watch_photo" for a real-world smartwatch/band photo, or "app_screenshot" for a mobile fitness app screenshot.',
               },
               detectedClockTime: {
                 type: Type.STRING,
                 description:
-                  'Digital clock time visible on watch face or status bar (e.g. "19:14", "20:47"), or empty string. NEVER use clock digits as steps.',
+                  'Digital clock time visible on watch face or status bar (e.g. "19:14", "20:47"), or empty string. NEVER include clock digits in steps.',
               },
               appGoalSteps: {
                 type: Type.INTEGER,
                 nullable: true,
                 description:
-                  'Optional app goal/target step count (smaller grey number below hero steps or after "/", e.g. 4560 or 10000).',
+                  'Optional smaller grey app goal/target step count (e.g. 4560 below 5891, or 10000 after "/").',
               },
               goalPercent: {
                 type: Type.NUMBER,
@@ -236,12 +245,12 @@ async function createServer() {
                 type: Type.INTEGER,
                 nullable: true,
                 description:
-                  'Actual daily total step count integer ONLY (never clock time, never goal/target, never average, never calories).',
+                  'Exact single daily step count integer ONLY (never clock time, never date+clock concatenation, never goal/target, never average, never calories/HR/VO2).',
               },
               detectedDateText: {
                 type: Type.STRING,
                 description:
-                  'Exact date/weekday/today text detected on watch face or app header.',
+                  'Exact date/weekday/today text detected on watch face or app header (e.g. "Thứ 4 9", "Hôm nay", "12/09 WED").',
               },
               dateStatus: {
                 type: Type.STRING,
@@ -254,7 +263,7 @@ async function createServer() {
               },
             },
             required: [
-              'sourceType',
+              'deviceType',
               'detectedClockTime',
               'steps',
               'detectedDateText',
@@ -274,10 +283,15 @@ async function createServer() {
         return;
       }
 
+      const deviceType: OcrVerifyResponse['deviceType'] =
+        parsed.deviceType === 'watch_photo' || parsed.deviceType === 'app_screenshot'
+          ? parsed.deviceType
+          : 'app_screenshot';
+
       let validSteps =
         typeof parsed.steps === 'number' &&
         Number.isFinite(parsed.steps) &&
-        parsed.steps >= 0 &&
+        parsed.steps >= 100 &&
         parsed.steps <= 200000
           ? Math.round(parsed.steps)
           : null;
@@ -298,9 +312,22 @@ async function createServer() {
           ? parsed.goalPercent
           : null;
 
-      // Server-side deterministic Cross-Check:
-      // If a screen shows "129% mục tiêu" alongside hero steps (5891) & goal (4560),
-      // verify steps/appGoalSteps matches goalPercent and auto-correct if accidentally swapped.
+      // Guard against accidental watch-face clock digit match (e.g. clock "19:14" read as 1914)
+      const clockDigits =
+        typeof parsed.detectedClockTime === 'string'
+          ? parsed.detectedClockTime.replace(/\D/g, '')
+          : '';
+      if (
+        deviceType === 'watch_photo' &&
+        validSteps !== null &&
+        clockDigits.length >= 4 &&
+        String(validSteps) === clockDigits.slice(0, String(validSteps).length)
+      ) {
+        validSteps = null;
+      }
+
+      // Deterministic Percentage Cross-Check:
+      // On Garmin Connect ("129% mục tiêu", 5891 over 4560), auto-correct if steps & appGoalSteps were swapped.
       if (validSteps && validSteps > 0 && appGoalSteps && appGoalSteps > 0 && goalPercent) {
         const errAsIs = Math.abs((validSteps / appGoalSteps) * 100 - goalPercent);
         const errSwapped = Math.abs((appGoalSteps / validSteps) * 100 - goalPercent);
@@ -319,7 +346,7 @@ async function createServer() {
       const detectedDateText =
         typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
-      // Server-side date post-check for compact watch face formats if Gemini left dateStatus UNREADABLE
+      // Deterministic compact watch-face date post-check if Gemini left dateStatus UNREADABLE
       if (validStatus === 'UNREADABLE' && detectedDateText) {
         const norm = detectedDateText.toLowerCase();
         const matchesCompactWatchToday =
@@ -329,7 +356,7 @@ async function createServer() {
           norm.includes(md) ||
           norm.includes(`${todayDay} thg ${todayMonth}`) ||
           norm.includes(`${todayMonth}月${todayDay}日`) ||
-          norm.includes(`${todayDay}日`) && norm.includes(jaWeekday) ||
+          (norm.includes(`${todayDay}日`) && norm.includes(jaWeekday)) ||
           (norm.includes(enWeekday.toLowerCase()) && norm.includes(String(todayDay))) ||
           (norm.includes(viWeekdayFull.toLowerCase()) &&
             (norm.includes(String(todayDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
@@ -345,6 +372,7 @@ async function createServer() {
           : 0.5;
 
       const result: OcrVerifyResponse = {
+        deviceType,
         steps: validSteps,
         detectedDateText,
         dateStatus: validStatus,

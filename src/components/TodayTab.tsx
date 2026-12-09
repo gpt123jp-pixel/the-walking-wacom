@@ -31,6 +31,7 @@ import {
 import { verifyStepScreenshot } from '../utils/ocrVerifier';
 import {
   calculateMemberTodayBreakdown,
+  compressForAiVision,
   compressProofOrMomentFile,
   formatJoinedDateDDMMYYYY,
   generateAchievementCardPNG,
@@ -40,7 +41,6 @@ import {
   isMemberFrozenOnDate,
   isRookieGracePeriod,
   LocalTimeInfo,
-  prepareOriginalOrHighResForAi,
   TIER_CONFIGS,
 } from '../utils/scoring';
 import { buildAchievementCardCanvas } from '../utils/shareOneTap';
@@ -104,9 +104,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const [ocrDetectedSteps, setOcrDetectedSteps] = useState<number | null>(null);
   const [ocrFailedUnreadable, setOcrFailedUnreadable] = useState<boolean>(false);
   const [anomalyConfirmed, setAnomalyConfirmed] = useState<boolean>(false);
-  const [pendingHighResInfo, setPendingHighResInfo] = useState<{
+  const [pendingAiImageInfo, setPendingAiImageInfo] = useState<{
     sizeKB: number;
-    isOriginal: boolean;
+    width: number;
   } | null>(null);
   const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -133,7 +133,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     setOcrDetectedSteps(null);
     setOcrFailedUnreadable(false);
     setAnomalyConfirmed(false);
-    setPendingHighResInfo(null);
+    setPendingAiImageInfo(null);
     pendingRawFileRef.current = null;
     pendingAiDataUrlRef.current = null;
   }, [
@@ -257,7 +257,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     }
   };
 
-  // STEP 1: Keep original/high-res image untouched for Gemini Vision OCR (no 600px compression yet!)
+  // STEP 1: Resize via <canvas> to 1280px JPEG 0.82 (~180KB-350KB) for crisp AI Vision OCR under Vercel 4.5MB limit
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -269,17 +269,17 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     setStepsInput('');
     pendingRawFileRef.current = file;
     try {
-      const originalForAi = await prepareOriginalOrHighResForAi(file);
-      pendingAiDataUrlRef.current = originalForAi.dataUrl;
-      setProofPreview(originalForAi.dataUrl);
+      const preparedForAi = await compressForAiVision(file);
+      pendingAiDataUrlRef.current = preparedForAi.dataUrl;
+      setProofPreview(preparedForAi.dataUrl);
       setProofSizeKB(undefined);
-      setPendingHighResInfo({
-        sizeKB: originalForAi.sizeKB,
-        isOriginal: originalForAi.isOriginal,
+      setPendingAiImageInfo({
+        sizeKB: preparedForAi.sizeKB,
+        width: preparedForAi.width,
       });
       setIsCompressing(false);
 
-      await runAiVisionScan(originalForAi.dataUrl);
+      await runAiVisionScan(preparedForAi.dataUrl);
     } catch {
       setOcrDetectedSteps(null);
       setStepsInput('');
@@ -311,7 +311,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
         finalProofSizeKB = compressedForDb.sizeKB;
         setProofPreview(compressedForDb.dataUrl);
         setProofSizeKB(compressedForDb.sizeKB);
-        setPendingHighResInfo(null);
+        setPendingAiImageInfo(null);
         pendingRawFileRef.current = null;
         pendingAiDataUrlRef.current = null;
       }
@@ -658,10 +658,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     <Sparkles className="w-3.5 h-3.5 text-[#00ADE3]" />
                     <span>{t.today.proofPhotoLabel} (Gemini AI Vision)</span>
                   </span>
-                  {pendingHighResInfo ? (
+                  {pendingAiImageInfo ? (
                     <span className="font-mono tabular-nums text-[#00ADE3]">
-                      {pendingHighResInfo.isOriginal ? 'Ảnh gốc HD' : '1600px HD'} ·{' '}
-                      {pendingHighResInfo.sizeKB} KB → Nén 600px khi lưu
+                      {pendingAiImageInfo.width}px HD · {pendingAiImageInfo.sizeKB} KB → Nén 600px khi lưu
                     </span>
                   ) : proofSizeKB !== undefined ? (
                     <span className="font-mono tabular-nums text-[#8FC341]">
@@ -684,8 +683,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     <div className="rounded-xl overflow-hidden border border-[#262A34] bg-[#0B0D10]">
                       <div className="px-3 py-2 bg-[#12151B] border-b border-[#262A34] flex items-center justify-between gap-2">
                         <span className="text-[11px] text-[#9AA3B5] font-mono tabular-nums truncate">
-                          {pendingHighResInfo
-                            ? `Đang dùng ảnh nét cao (${pendingHighResInfo.sizeKB} KB) cho AI đọc`
+                          {pendingAiImageInfo
+                            ? `Ảnh AI sắc nét (${pendingAiImageInfo.width}px · ${pendingAiImageInfo.sizeKB} KB)`
                             : `${t.today.compressedInfo} · ${proofSizeKB ?? 55} KB`}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -728,7 +727,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     {isScanningOcr ? (
                       <div className="p-2.5 rounded-xl bg-[#00ADE3]/10 border border-[#00ADE3]/35 text-xs text-[#00ADE3] flex items-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>Đang gửi ảnh độ nét cao cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
+                        <span>Đang gửi ảnh 1280px cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
                       <div className="p-3 rounded-xl bg-[#F9D00E]/12 border border-[#F9D00E]/45 text-xs text-[#F9E8C4] space-y-2.5">
@@ -739,7 +738,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                               {ocrResult.errorMessage || '⚠️ Mất kết nối AI, vui lòng thử lại sau vài giây'}
                             </div>
                             <p className="text-[#D5DCE8] leading-relaxed">
-                              Hệ thống không tự đoán ngoại tuyến để tránh ghép nhầm giờ/ngày trên mặt đồng hồ thể thao.
+                              Đã tự động thử lại nhưng máy chủ AI chưa phản hồi. Với ảnh mặt đồng hồ thể thao, hệ thống không đoán ngoại tuyến để tránh ghép nhầm giờ/ngày.
                             </p>
                           </div>
                         </div>
@@ -767,40 +766,56 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                         </div>
                       </div>
                     ) : ocrResult ? (
-                      ocrResult.dateStatus === 'MATCH' ? (
-                        <div className="p-2.5 rounded-xl bg-[#8FC341]/12 border border-[#8FC341]/40 text-xs text-[#8FC341] flex items-start gap-2">
-                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>
-                            ✅ AI Xác Thực: Đúng ngày hôm nay ({localTime.displayDateDM})
-                            {ocrResult.steps
-                              ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
-                              : ''}
-                            {ocrResult.deviceType === 'watch_photo' ? ' (Mặt đồng hồ)' : ''}
-                          </span>
-                        </div>
-                      ) : ocrResult.dateStatus === 'MISMATCH' ? (
-                        <div className="p-2.5 rounded-xl bg-[#E10E75]/12 border border-[#E10E75]/45 text-xs text-[#F9E8C4] flex items-start gap-2">
-                          <AlertTriangle className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
-                          <span>
-                            ⚠️ Cảnh báo: Ảnh ghi ngày{' '}
-                            <strong className="text-[#E10E75]">
-                              {ocrResult.detectedDateText || 'khác'}
-                            </strong>{' '}
-                            (khác hôm nay {localTime.displayDateDM}) — sẽ gắn cờ chưa xác thực ngày
-                            trên Bảng Tin.
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="p-2.5 rounded-xl bg-[#0F1115] border border-[#262A34] text-xs text-[#9AA3B5] flex items-start gap-2">
-                          <Info className="w-4 h-4 text-[#F9D00E] shrink-0 mt-0.5" />
-                          <span>
-                            ℹ️ Không rõ ngày trên ảnh (Vui lòng chụp rõ ngày trên màn hình bước chân)
-                            {ocrResult.steps
-                              ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
-                              : ''}
-                          </span>
-                        </div>
-                      )
+                      <div className="space-y-2">
+                        {ocrResult.dateStatus === 'MATCH' ? (
+                          <div className="p-2.5 rounded-xl bg-[#8FC341]/12 border border-[#8FC341]/40 text-xs text-[#8FC341] flex items-start gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>
+                              ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Đúng ngày hôm nay ({localTime.displayDateDM})
+                              {ocrResult.steps
+                                ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
+                                : ''}
+                              {ocrResult.deviceType === 'watch_photo' ? ' (Mặt đồng hồ)' : ''}
+                            </span>
+                          </div>
+                        ) : ocrResult.dateStatus === 'MISMATCH' ? (
+                          <div className="p-2.5 rounded-xl bg-[#E10E75]/12 border border-[#E10E75]/45 text-xs text-[#F9E8C4] flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
+                            <span>
+                              ⚠️ Cảnh báo: Ảnh ghi ngày{' '}
+                              <strong className="text-[#E10E75]">
+                                {ocrResult.detectedDateText || 'khác'}
+                              </strong>{' '}
+                              (khác hôm nay {localTime.displayDateDM}) — sẽ gắn cờ chưa xác thực ngày
+                              trên Bảng Tin.
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 rounded-xl bg-[#0F1115] border border-[#262A34] text-xs text-[#9AA3B5] flex items-start gap-2">
+                            <Info className="w-4 h-4 text-[#F9D00E] shrink-0 mt-0.5" />
+                            <span>
+                              ℹ️ Không rõ ngày trên ảnh (Vui lòng chụp rõ ngày trên màn hình bước chân)
+                              {ocrResult.steps
+                                ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                        {ocrResult.fallbackNotice && (
+                          <div className="px-2.5 py-2 rounded-lg bg-[#F9D00E]/10 border border-[#F9D00E]/30 text-[11px] text-[#F9E8C4] flex items-center justify-between gap-2">
+                            <span>⚡ {ocrResult.fallbackNotice}</span>
+                            {pendingAiDataUrlRef.current && (
+                              <button
+                                type="button"
+                                onClick={handleRetryAiScan}
+                                className="shrink-0 underline text-[#F9D00E] hover:text-[#FFE047] font-semibold cursor-pointer"
+                              >
+                                Quét lại AI
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     ) : null}
 
                     {/* Mathematical Post-Filter Anomaly Warning (> 35,000 steps OR > 400% daily target) */}
@@ -861,8 +876,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     <Camera className="w-6 h-6 text-[#00ADE3]" />
                     <span className="font-medium text-center">
                       {isCompressing
-                        ? 'Đang nạp ảnh gốc độ nét cao...'
-                        : 'Tải ảnh màn hình bước chân hoặc mặt đồng hồ (AI đọc ảnh gốc HD)'}
+                        ? 'Đang tối ưu ảnh 1280px sắc nét cho AI...'
+                        : 'Tải ảnh màn hình bước chân hoặc mặt đồng hồ (1280px HD cho AI)'}
                     </span>
                     <span className="text-[11px] text-[#9AA3B5]">
                       Hỗ trợ Garmin, Mi Band, Apple Watch, Garmin Connect, Apple Health, Samsung Health...
@@ -942,7 +957,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   {isSubmitting
                     ? 'Đang nén 600px & đồng bộ Cloud...'
                     : isCompressing
-                    ? 'Đang nạp ảnh gốc HD...'
+                    ? 'Đang tối ưu ảnh 1280px...'
                     : isScanningOcr
                     ? 'Gemini AI đang đọc số bước...'
                     : justSubmitted

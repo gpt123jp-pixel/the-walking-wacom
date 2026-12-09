@@ -21,6 +21,7 @@ export interface OcrVerificationResult {
   source: 'gemini' | 'tesseract';
   aiUnavailable?: boolean;
   errorMessage?: string;
+  fallbackNotice?: string;
 }
 
 export interface FreezeRequest {

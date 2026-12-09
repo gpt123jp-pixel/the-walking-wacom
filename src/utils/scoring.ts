@@ -624,41 +624,55 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Keep original full-quality image untouched when <= 4MB
- * and standard JPEG/PNG/WebP. Only resize to maxWidth 1600px (JPEG 0.92) if file > 4MB or non-standard format.
+ * Step 1 (AI Vision OCR input): Always resize via <canvas> to maxWidth 1280px,
+ * image/jpeg quality 0.82 (~180KB - 350KB) so watch-face digits/footprint icons stay razor-sharp
+ * while staying far below Vercel's 4.5MB serverless request body limit (preventing HTTP 413).
  */
-export function prepareOriginalOrHighResForAi(
+export function compressForAiVision(
   file: File
-): Promise<{ dataUrl: string; sizeKB: number; isOriginal: boolean }> {
-  const MAX_RAW_BYTES = 4 * 1024 * 1024; // 4MB
-  const SUPPORTED_DIRECT_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
-  const mime = (file.type || '').toLowerCase();
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const maxWidth = 1280;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
 
-  if (file.size <= MAX_RAW_BYTES && SUPPORTED_DIRECT_MIMES.has(mime)) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read original image'));
-      reader.onload = () => {
-        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-        if (!dataUrl) {
-          reject(new Error('Empty image data'));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
           return;
         }
-        resolve({
-          dataUrl,
-          sizeKB: Math.max(1, Math.round(file.size / 1024)),
-          isOriginal: true,
-        });
-      };
-      reader.readAsDataURL(file);
-    });
-  }
 
-  return compressImageFile(file, 1600, 3400, 0.92).then((res) => ({
-    dataUrl: res.dataUrl,
-    sizeKB: res.sizeKB,
-    isOriginal: false,
-  }));
+        ctx.fillStyle = '#0F1115';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        let quality = 0.82;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+
+        // Keep strictly <= 350KB while maintaining crisp legibility
+        while (sizeKB > 350 && quality > 0.62) {
+          quality = Math.max(0.62, Number((quality - 0.04).toFixed(2)));
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+        }
+
+        resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /**

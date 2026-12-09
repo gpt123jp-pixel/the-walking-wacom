@@ -120,9 +120,9 @@ async function createServer() {
 
       const ai = getGeminiClient();
       if (!ai) {
-        res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured on the server',
-          code: 'OCR_UNAVAILABLE',
+        res.status(500).json({
+          error: 'Thiếu GEMINI_API_KEY trên máy chủ',
+          code: 'MISSING_API_KEY',
         });
         return;
       }
@@ -383,7 +383,39 @@ async function createServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OCR verification failed';
       console.error('[OCR API] Error:', msg);
-      res.status(500).json({ error: msg });
+      const upper = msg.toUpperCase();
+      if (upper.includes('429') || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
+        res.status(429).json({
+          error: 'Quá tải lượt gọi Gemini API',
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
+      if (upper.includes('403') || upper.includes('PERMISSION_DENIED') || upper.includes('API_KEY_INVALID')) {
+        res.status(403).json({
+          error: 'GEMINI_API_KEY không hợp lệ hoặc bị từ chối',
+          code: 'INVALID_API_KEY',
+        });
+        return;
+      }
+      if (upper.includes('404') || upper.includes('NOT_FOUND')) {
+        res.status(404).json({
+          error: 'Model Gemini Vision không khả dụng',
+          code: 'MODEL_NOT_FOUND',
+        });
+        return;
+      }
+      if (upper.includes('503') || upper.includes('UNAVAILABLE') || upper.includes('OVERLOADED')) {
+        res.status(503).json({
+          error: 'Máy chủ Gemini AI tạm quá tải',
+          code: 'UPSTREAM_UNAVAILABLE',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: msg.slice(0, 140),
+        code: 'OCR_SERVER_ERROR',
+      });
     }
   });
 

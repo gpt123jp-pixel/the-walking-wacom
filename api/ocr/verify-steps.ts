@@ -1,0 +1,348 @@
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+interface VercelLikeRequest {
+  method?: string;
+  body?: unknown;
+}
+
+interface VercelLikeResponse {
+  status: (code: number) => VercelLikeResponse;
+  json: (payload: unknown) => void;
+  setHeader?: (name: string, value: string) => void;
+}
+
+interface OcrVerifyResponse {
+  deviceType: 'watch_photo' | 'app_screenshot';
+  steps: number | null;
+  detectedDateText: string;
+  dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  confidence: number;
+}
+
+interface RawGeminiOcrPayload {
+  deviceType?: 'watch_photo' | 'app_screenshot';
+  detectedClockTime?: string;
+  appGoalSteps?: number | null;
+  goalPercent?: number | null;
+  steps?: number | null;
+  detectedDateText?: string;
+  dateStatus?: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  confidence?: number;
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+export default async function handler(req: VercelLikeRequest, res: VercelLikeResponse) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' });
+    return;
+  }
+
+  try {
+    const rawBody =
+      typeof req.body === 'string'
+        ? (JSON.parse(req.body) as Record<string, unknown>)
+        : ((req.body ?? {}) as Record<string, unknown>);
+
+    const imageDataUrl = rawBody.imageDataUrl;
+    const rawTodayDate = rawBody.todayDate;
+    const rawTimezone = rawBody.timezone;
+
+    if (typeof imageDataUrl !== 'string' || !imageDataUrl.startsWith('data:image/')) {
+      res.status(400).json({ error: 'Invalid image payload', code: 'INVALID_PAYLOAD' });
+      return;
+    }
+
+    // Stay safely inside Vercel's 4.5MB serverless body limit
+    if (imageDataUrl.length > 4_000_000) {
+      res.status(413).json({ error: 'Ảnh vượt giới hạn dung lượng', code: 'PAYLOAD_TOO_LARGE' });
+      return;
+    }
+
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(
+      imageDataUrl.trim()
+    );
+    if (!match) {
+      res.status(400).json({ error: 'Malformed base64 image data URL', code: 'INVALID_PAYLOAD' });
+      return;
+    }
+
+    const mimeType = match[1].toLowerCase();
+    const base64Data = match[2];
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      res.status(400).json({ error: 'Unsupported image MIME type', code: 'UNSUPPORTED_MIME' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(500).json({
+        error: 'Thiếu GEMINI_API_KEY trên Vercel',
+        code: 'MISSING_API_KEY',
+      });
+      return;
+    }
+
+    const todayDate =
+      typeof rawTodayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawTodayDate)
+        ? rawTodayDate
+        : new Date().toISOString().slice(0, 10);
+    const timezone =
+      typeof rawTimezone === 'string' && rawTimezone.length <= 64
+        ? rawTimezone
+        : 'Asia/Ho_Chi_Minh';
+
+    const [yearStr, monthStr, dayStr] = todayDate.split('-');
+    const todayYear = Number(yearStr);
+    const todayMonth = Number(monthStr);
+    const todayDay = Number(dayStr);
+    const dow = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay)).getUTCDay();
+
+    const enWeekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const enMonths = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    const jaWeekdays = ['日', '月', '火', '水', '木', '金', '土'];
+    const zhWeekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const viWeekdayFull = dow === 0 ? 'Chủ Nhật' : `Thứ ${dow + 1}`;
+    const viWeekdayShort = dow === 0 ? 'CN' : `T${dow + 1}`;
+    const viWeekdayAlt = dow === 0 ? 'CN' : `Th ${dow + 1}`;
+    const enWeekday = enWeekdays[dow];
+    const enMonth = enMonths[todayMonth - 1] || '';
+    const jaWeekday = jaWeekdays[dow];
+    const zhWeekday = zhWeekdays[dow];
+
+    const dmy = `${dayStr}/${monthStr}/${yearStr}`;
+    const dm = `${dayStr}/${monthStr}`;
+    const md = `${monthStr}/${dayStr}`;
+
+    const systemInstruction = [
+      'You are a precision Visual OCR & Anti-Cheat Verifier for "The Walking Wacom", a corporate step challenge app.',
+      'Your #1 rule: NEVER merge or concatenate digits from separate UI elements (such as combining date digits "Thứ 4 9" + digital clock "19:14" into a fake number like 49149).',
+      'First classify whether the image is a physical smartwatch/fitness-band photo ("watch_photo") or a mobile fitness app screenshot ("app_screenshot").',
+      'Then visually isolate the exact single daily step count number and verify the visible date against today.',
+      'Return ONLY valid JSON matching the required schema.',
+    ].join('\n');
+
+    const prompt = [
+      `TODAY'S EXACT LOCAL DATE (${timezone}, TP. Bắc Ninh GMT+7):`,
+      `- ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
+      `- Vietnamese watch/app formats: "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}"`,
+      `- English / International formats: "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}"`,
+      `- Japanese / Chinese formats: "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
+      '',
+      'CASE 1 — PHYSICAL SMARTWATCH / FITNESS BAND PHOTO (deviceType="watch_photo"):',
+      '- Isolate watch dial only. Ignore wrist, skin, background.',
+      '- Record clock time in "detectedClockTime" (horizontal "19:14", "19 14 00" or 2-line stacked Mi Band clock "20"/"47") and NEVER use or merge its digits into "steps".',
+      '- Date text ("Thứ 4 9", "T4 9", "12/09 WED", "09/12", "Dec 9") is strictly for "detectedDateText"/"dateStatus". NEVER merge date + clock digits into steps.',
+      '- Extract ONLY the single step number inside/beside/under the footprint (👣) or shoe (👟) icon (e.g. 3621, 5280). Ignore HR, VO2, battery, temp, kcal, distance.',
+      '',
+      'CASE 2 — MOBILE FITNESS APP SCREENSHOT (deviceType="app_screenshot"):',
+      '- Accept standalone integers 100..100,000 (with "." or "," thousand separators like 5.891, 3,621, 12.450) even without adjacent "bước"/"steps".',
+      '- Stacked 2-number ring (Garmin Connect: 5.891 above 4.560): ALWAYS pick TOP bright number (5891) as "steps", put 4560 in "appGoalSteps", and put "129% mục tiêu" as 129 in "goalPercent".',
+      '- Fraction (5.662/10.000): ALWAYS pick numerator BEFORE "/" (5662). Ignore goal/remaining.',
+      '- Apple Health: pick primary number under "TỔNG"/"TOTAL" (3.387). Ignore "Điểm nổi bật"/"Highlights" averages (2.038) and sub-sessions.',
+      '- Strictly ignore km, m, kcal, Calo ("1.232" above "Calo"), phút, %, bpm, chart Y-axis ticks (6k, 4,5k, 3k).',
+      '',
+      'CASE 3 — DATE VERIFICATION:',
+      '- NEVER misread "3.16 km" or "4,0 km" as a calendar date.',
+      '- "Hôm nay"/"Today"/"今日"/"今天" or matching watch/app date -> "MATCH".',
+      '- Clear different date or "Hôm qua"/"Yesterday" -> "MISMATCH". Otherwise -> "UNREADABLE".',
+    ].join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+              data: base64Data,
+            },
+          },
+          { text: prompt },
+        ],
+      },
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            deviceType: {
+              type: Type.STRING,
+              enum: ['watch_photo', 'app_screenshot'],
+            },
+            detectedClockTime: { type: Type.STRING },
+            appGoalSteps: { type: Type.INTEGER, nullable: true },
+            goalPercent: { type: Type.NUMBER, nullable: true },
+            steps: { type: Type.INTEGER, nullable: true },
+            detectedDateText: { type: Type.STRING },
+            dateStatus: {
+              type: Type.STRING,
+              enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
+            },
+            confidence: { type: Type.NUMBER },
+          },
+          required: [
+            'deviceType',
+            'detectedClockTime',
+            'steps',
+            'detectedDateText',
+            'dateStatus',
+            'confidence',
+          ],
+        },
+      },
+    });
+
+    const rawText = (response.text ?? '').trim();
+    let parsed: RawGeminiOcrPayload = {};
+    try {
+      parsed = JSON.parse(rawText) as RawGeminiOcrPayload;
+    } catch {
+      res.status(502).json({ error: 'Malformed AI OCR response', code: 'BAD_GATEWAY' });
+      return;
+    }
+
+    const deviceType: OcrVerifyResponse['deviceType'] =
+      parsed.deviceType === 'watch_photo' || parsed.deviceType === 'app_screenshot'
+        ? parsed.deviceType
+        : 'app_screenshot';
+
+    let validSteps =
+      typeof parsed.steps === 'number' &&
+      Number.isFinite(parsed.steps) &&
+      parsed.steps >= 100 &&
+      parsed.steps <= 200000
+        ? Math.round(parsed.steps)
+        : null;
+
+    const appGoalSteps =
+      typeof parsed.appGoalSteps === 'number' &&
+      Number.isFinite(parsed.appGoalSteps) &&
+      parsed.appGoalSteps >= 500 &&
+      parsed.appGoalSteps <= 200000
+        ? Math.round(parsed.appGoalSteps)
+        : null;
+
+    const goalPercent =
+      typeof parsed.goalPercent === 'number' &&
+      Number.isFinite(parsed.goalPercent) &&
+      parsed.goalPercent > 0 &&
+      parsed.goalPercent <= 1000
+        ? parsed.goalPercent
+        : null;
+
+    const clockDigits =
+      typeof parsed.detectedClockTime === 'string'
+        ? parsed.detectedClockTime.replace(/\D/g, '')
+        : '';
+    if (
+      deviceType === 'watch_photo' &&
+      validSteps !== null &&
+      clockDigits.length >= 4 &&
+      String(validSteps) === clockDigits.slice(0, String(validSteps).length)
+    ) {
+      validSteps = null;
+    }
+
+    if (validSteps && validSteps > 0 && appGoalSteps && appGoalSteps > 0 && goalPercent) {
+      const errAsIs = Math.abs((validSteps / appGoalSteps) * 100 - goalPercent);
+      const errSwapped = Math.abs((appGoalSteps / validSteps) * 100 - goalPercent);
+      if (errAsIs > 8 && errSwapped <= 4) {
+        validSteps = appGoalSteps;
+      }
+    }
+
+    let validStatus: OcrVerifyResponse['dateStatus'] =
+      parsed.dateStatus === 'MATCH' ||
+      parsed.dateStatus === 'MISMATCH' ||
+      parsed.dateStatus === 'UNREADABLE'
+        ? parsed.dateStatus
+        : 'UNREADABLE';
+
+    const detectedDateText =
+      typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
+
+    if (validStatus === 'UNREADABLE' && detectedDateText) {
+      const norm = detectedDateText.toLowerCase();
+      const matchesCompactWatchToday =
+        norm.includes(`${todayDay}/${todayMonth}`) ||
+        norm.includes(`${todayMonth}/${todayDay}`) ||
+        norm.includes(dm) ||
+        norm.includes(md) ||
+        norm.includes(`${todayDay} thg ${todayMonth}`) ||
+        norm.includes(`${todayMonth}月${todayDay}日`) ||
+        (norm.includes(`${todayDay}日`) && norm.includes(jaWeekday)) ||
+        (norm.includes(enWeekday.toLowerCase()) && norm.includes(String(todayDay))) ||
+        (norm.includes(viWeekdayFull.toLowerCase()) &&
+          (norm.includes(String(todayDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
+        (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
+      if (matchesCompactWatchToday) {
+        validStatus = 'MATCH';
+      }
+    }
+
+    const validConfidence =
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? Math.max(0, Math.min(1, parsed.confidence))
+        : 0.5;
+
+    const result: OcrVerifyResponse = {
+      deviceType,
+      steps: validSteps,
+      detectedDateText,
+      dateStatus: validStatus,
+      confidence: validConfidence,
+    };
+
+    res.status(200).json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'OCR verification failed';
+    console.error('[Vercel OCR API] Error:', msg);
+    const upper = msg.toUpperCase();
+    if (upper.includes('429') || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
+      res.status(429).json({ error: 'Quá tải lượt gọi Gemini API', code: 'RATE_LIMITED' });
+      return;
+    }
+    if (upper.includes('403') || upper.includes('PERMISSION_DENIED') || upper.includes('API_KEY_INVALID')) {
+      res.status(403).json({ error: 'GEMINI_API_KEY không hợp lệ', code: 'INVALID_API_KEY' });
+      return;
+    }
+    if (upper.includes('404') || upper.includes('NOT_FOUND')) {
+      res.status(404).json({ error: 'Model Gemini Vision không khả dụng', code: 'MODEL_NOT_FOUND' });
+      return;
+    }
+    if (upper.includes('503') || upper.includes('UNAVAILABLE') || upper.includes('OVERLOADED')) {
+      res.status(503).json({ error: 'Máy chủ Gemini AI tạm quá tải', code: 'UPSTREAM_UNAVAILABLE' });
+      return;
+    }
+    res.status(500).json({ error: msg.slice(0, 140), code: 'OCR_SERVER_ERROR' });
+  }
+}

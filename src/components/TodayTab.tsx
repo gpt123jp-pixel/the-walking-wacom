@@ -30,11 +30,16 @@ import {
 } from '../types/wacom';
 import { verifyStepScreenshot } from '../utils/ocrVerifier';
 import {
+  ANOMALY_PCT_THRESHOLD,
+  ANOMALY_STEPS_THRESHOLD,
+  GOLDEN_HOUR_CUTOFF,
+  TEAM_BONUS_THRESHOLD,
+} from '../config/gameRules';
+import {
   calculateMemberTodayBreakdown,
   compressForAiVision,
   compressProofOrMomentFile,
   formatJoinedDateDDMMYYYY,
-  generateAchievementCardPNG,
   getDaysSinceJoined,
   getMemberTotalPts,
   getTodayTargetSteps,
@@ -43,7 +48,8 @@ import {
   LocalTimeInfo,
   TIER_CONFIGS,
 } from '../utils/scoring';
-import { buildAchievementCardCanvas } from '../utils/shareOneTap';
+import { buildAchievementCardCanvas, exportAchievementCardDataUrl } from '../utils/shareOneTap';
+import { MidnightCountdown } from './MidnightCountdown';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
 export interface StepSubmissionPayload {
@@ -194,7 +200,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     localTime.dateKey
   );
 
-  const isGoldenHourNow = localTime.hour < 20;
+  const isGoldenHourNow = localTime.hour < GOLDEN_HOUR_CUTOFF;
   const tierInfo = t.tiers[member.currentTier];
   const tierCfg = TIER_CONFIGS[member.currentTier];
   const joinedFormatted = formatJoinedDateDDMMYYYY(member.joinedAtDate);
@@ -208,7 +214,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       ? Math.round((ocrDetectedSteps / todayTarget) * 100)
       : 0;
   const isAnomalousStepCount = Boolean(
-    ocrDetectedSteps !== null && (ocrDetectedSteps > 35000 || detectedPctOfTarget > 400)
+    ocrDetectedSteps !== null &&
+      (ocrDetectedSteps > ANOMALY_STEPS_THRESHOLD || detectedPctOfTarget > ANOMALY_PCT_THRESHOLD)
   );
 
   const canSubmitEvidence = Boolean(
@@ -335,7 +342,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
   const handleExportPng = () => {
     const totalCareerPts = getMemberTotalPts(member, weather, teamPassRate, localTime.dateKey);
-    const dataUrl = generateAchievementCardPNG({
+    const dataUrl = exportAchievementCardDataUrl({
       member,
       weather,
       breakdown: liveBreakdown,
@@ -474,7 +481,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   <span>{localTime.formattedTime}</span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    {t.weather.resetIn} {localTime.countdownToMidnight}
+                    {t.weather.resetIn} <MidnightCountdown timezone={weather.timezone} />
                   </span>
                 </div>
               </div>
@@ -581,7 +588,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   <span>{t.today.teamProgressShort}:</span>
                   <span
                     className={
-                      teamPassRate >= 0.8
+                      teamPassRate >= TEAM_BONUS_THRESHOLD
                         ? 'text-[#8FC341] font-semibold'
                         : 'text-[#F2F4F8] font-semibold'
                     }
@@ -691,7 +698,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={() => setIsLightboxOpen(true)}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <ZoomIn className="w-3.5 h-3.5 text-[#00ADE3] shrink-0" />
                             <span>Phóng to</span>
@@ -700,7 +707,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                             type="button"
                             disabled={isCompressing || isScanningOcr}
                             onClick={() => fileInputRef.current?.click()}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] disabled:opacity-50 text-xs font-medium text-[#F9E8C4] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] disabled:opacity-50 text-xs font-medium text-[#F9E8C4] flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
                             <span>Đổi ảnh khác</span>
@@ -746,7 +753,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={handleRetryAiScan}
-                            className="min-h-[38px] px-3.5 rounded-lg bg-[#F9D00E] hover:bg-[#FFE047] text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-[#F9D00E] hover:bg-[#FFE047] text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>Thử quét AI lại</span>
@@ -841,7 +848,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            className="min-h-[38px] px-3 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#F9D00E]/60 text-xs font-semibold text-[#F9E8C4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="min-h-[40px] px-3 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#F9D00E]/60 text-xs font-semibold text-[#F9E8C4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-[#F9D00E]" />
                             <span>Chụp / Đổi ảnh rõ hơn</span>

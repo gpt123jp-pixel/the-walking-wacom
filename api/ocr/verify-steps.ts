@@ -52,10 +52,21 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    const rawBody =
-      typeof req.body === 'string'
-        ? (JSON.parse(req.body) as Record<string, unknown>)
-        : ((req.body ?? {}) as Record<string, unknown>);
+    let rawBody: Record<string, unknown> = {};
+    if (typeof req.body === 'string') {
+      try {
+        const parsedBody: unknown = JSON.parse(req.body);
+        rawBody =
+          parsedBody && typeof parsedBody === 'object'
+            ? (parsedBody as Record<string, unknown>)
+            : {};
+      } catch {
+        res.status(400).json({ error: 'Malformed JSON body', code: 'INVALID_JSON' });
+        return;
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      rawBody = req.body as Record<string, unknown>;
+    }
 
     const imageDataUrl = rawBody.imageDataUrl;
     const rawTodayDate = rawBody.todayDate;
@@ -343,6 +354,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       res.status(503).json({ error: 'Máy chủ Gemini AI tạm quá tải', code: 'UPSTREAM_UNAVAILABLE' });
       return;
     }
-    res.status(500).json({ error: msg.slice(0, 140), code: 'OCR_SERVER_ERROR' });
+    res.status(500).json({
+      error: 'Máy chủ AI gặp sự cố tạm thời, vui lòng thử lại',
+      code: 'OCR_SERVER_ERROR',
+    });
   }
 }

@@ -1,55 +1,42 @@
 import {
-  Member,
-  ScoreBreakdown,
-  TierConfig,
-  TierId,
-  WeatherData,
-} from '../types/wacom';
+  BAC_NINH_LAT,
+  BAC_NINH_LOCATION_NAME,
+  BAC_NINH_LON,
+  BAC_NINH_TIMEZONE,
+  DEFAULT_BASE_FLEX_PCT,
+  GOLDEN_HOUR_CUTOFF,
+  IMAGE_PIPELINE_LIMITS,
+  MAX_BASE_STEPS,
+  MAX_WEEKLY_EDITS,
+  MIN_BASE_STEPS,
+  PTS_RULES,
+  ROOKIE_GRACE_DAYS,
+  TEAM_BONUS_THRESHOLD,
+  TIER_CONFIGS,
+  TIER_ORDER,
+} from '../config/gameRules';
+import { Member, ScoreBreakdown, WeatherData } from '../types/wacom';
 
-export const BAC_NINH_LAT = 21.1861;
-export const BAC_NINH_LON = 106.0763;
-export const BAC_NINH_TIMEZONE = 'Asia/Ho_Chi_Minh';
-export const BAC_NINH_LOCATION_NAME = 'TP. Bắc Ninh';
-
-export const TIER_CONFIGS: Record<TierId, TierConfig> = {
-  chill: {
-    id: 'chill',
-    minPct: 0,
-    maxPct: 2,
-    defaultPct: 1,
-    passBonus: 1,
-    accentColor: '#8FC341',
-  },
-  wellness: {
-    id: 'wellness',
-    minPct: 3,
-    maxPct: 4,
-    defaultPct: 3.5,
-    passBonus: 2,
-    accentColor: '#00ADE3',
-  },
-  standard: {
-    id: 'standard',
-    minPct: 5,
-    maxPct: 6,
-    defaultPct: 5.5,
-    passBonus: 3,
-    accentColor: '#F9D00E',
-  },
-  warrior: {
-    id: 'warrior',
-    minPct: 7,
-    maxPct: 10,
-    defaultPct: 8.5,
-    passBonus: 4,
-    accentColor: '#E10E75',
-  },
+export {
+  BAC_NINH_LAT,
+  BAC_NINH_LOCATION_NAME,
+  BAC_NINH_LON,
+  BAC_NINH_TIMEZONE,
+  TIER_CONFIGS,
+  TIER_ORDER,
 };
 
-export const TIER_ORDER: TierId[] = ['chill', 'wellness', 'standard', 'warrior'];
+/**
+ * Explicitly release offscreen HTML5 <canvas> GPU backing stores (critical on iOS Safari).
+ */
+export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
 
 /**
- * ISO-8601 week number calculation (W1 - W52/53, clamped cleanly to 1-52 for display reset on new year)
+ * ISO-8601 week number calculation (W1 - W52, clamped cleanly for display reset on new year).
  */
 export function getISOWeekInfo(date: Date = new Date()): {
   isoWeek: number;
@@ -71,12 +58,12 @@ export function getISOWeekInfo(date: Date = new Date()): {
 }
 
 export interface LocalTimeInfo {
-  dateKey: string; // YYYY-MM-DD in GPS timezone
+  dateKey: string; // YYYY-MM-DD in Asia/Ho_Chi_Minh
   displayDateDM: string; // DD/MM
   hour: number; // 0-23
   minute: number; // 0-59
   dayOfWeek: number; // 1 = Monday ... 7 = Sunday
-  isGoldenHour: boolean; // hour < 20
+  isGoldenHour: boolean; // hour < GOLDEN_HOUR_CUTOFF
   isBeforeCutoff: boolean; // before 23:59:59
   formattedTime: string; // HH:mm
   countdownToMidnight: string; // HH:mm:ss
@@ -87,18 +74,49 @@ export interface LocalTimeInfo {
   monthKey: string; // YYYY-MM
 }
 
+function getSafeTimezone(timezone?: string): string {
+  const candidate = timezone || BAC_NINH_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    return BAC_NINH_TIMEZONE;
+  }
+}
+
 /**
- * Single unified source of truth for GPS timezone date, < 20:00 Golden Hour,
+ * Lightweight 1-second midnight countdown helper (HH:mm:ss until 00:00 in TP. Bắc Ninh GMT+7).
+ */
+export function getBacNinhMidnightCountdown(timezone: string = BAC_NINH_TIMEZONE): string {
+  const tz = getSafeTimezone(timezone);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  const hour = parseInt(get('hour'), 10) % 24;
+  const minute = parseInt(get('minute'), 10);
+  const second = parseInt(get('second'), 10);
+
+  const secondsElapsed = hour * 3600 + minute * 60 + second;
+  const secondsLeft = Math.max(0, 86400 - secondsElapsed);
+  const hLeft = String(Math.floor(secondsLeft / 3600)).padStart(2, '0');
+  const mLeft = String(Math.floor((secondsLeft % 3600) / 60)).padStart(2, '0');
+  const sLeft = String(secondsLeft % 60).padStart(2, '0');
+  return `${hLeft}:${mLeft}:${sLeft}`;
+}
+
+/**
+ * Single unified source of truth for TP. Bắc Ninh (GMT+7) date, < 20:00 Golden Hour,
  * 23:59 cutoff, Monday detection, ISO week, and 00:00 reset countdown.
  */
-export function getLocalTimeInfo(gpsTimezone: string): LocalTimeInfo {
+export function getLocalBacNinhTimeInfo(timezone: string = BAC_NINH_TIMEZONE): LocalTimeInfo {
   const now = new Date();
-  let tz = gpsTimezone;
-  try {
-    new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-  } catch {
-    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh';
-  }
+  const tz = getSafeTimezone(timezone);
 
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: tz,
@@ -135,7 +153,7 @@ export function getLocalTimeInfo(gpsTimezone: string): LocalTimeInfo {
     hour,
     minute,
     dayOfWeek,
-    isGoldenHour: hour < 20,
+    isGoldenHour: hour < GOLDEN_HOUR_CUTOFF,
     isBeforeCutoff: hour < 24,
     formattedTime: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
     countdownToMidnight: `${hLeft}:${mLeft}:${sLeft}`,
@@ -147,37 +165,30 @@ export function getLocalTimeInfo(gpsTimezone: string): LocalTimeInfo {
   };
 }
 
-/**
- * Backward-compatible alias for getLocalTimeInfo
- */
-export function getLocalTimeInTimezone(timezone: string): LocalTimeInfo {
-  return getLocalTimeInfo(timezone);
-}
+export const getLocalTimeInfo = getLocalBacNinhTimeInfo;
 
 /**
- * Calculate a member's daily target for the current week:
+ * Calculate a member's daily target for the current week (100% decoupled from weather):
  * Mục Tiêu Hôm Nay = Step Base × (1 + %Hệ đầu tuần)
  */
-export function getMemberWeeklyBaseTarget(member: Member): number {
+export function calculateTodayTarget(member: Member): number {
   const tierCfg = TIER_CONFIGS[member.currentTier];
   const growthPct = member.tierGrowthPct ?? tierCfg.defaultPct;
-  return Math.max(1000, Math.round(member.week1Capacity * (1 + growthPct / 100)));
+  const safeBase = Number.isFinite(member.week1Capacity) ? member.week1Capacity : MIN_BASE_STEPS;
+  return Math.max(MIN_BASE_STEPS, Math.round(safeBase * (1 + growthPct / 100)));
 }
 
-/**
- * Today's Step Target is 100% transparent and decoupled from weather:
- * Mục Tiêu Hôm Nay = Step Base × (1 + %Hệ đầu tuần)
- */
+export const getMemberWeeklyBaseTarget = calculateTodayTarget;
+
 export function getTodayTargetSteps(member: Member, _weather?: WeatherData): number {
-  return getMemberWeeklyBaseTarget(member);
+  return calculateTodayTarget(member);
 }
 
 /**
- * Check if a member passes today's target
+ * Check if a member passes today's target.
  */
-export function isMemberPassedToday(member: Member, weather?: WeatherData): boolean {
-  const target = getTodayTargetSteps(member, weather);
-  return member.todaySteps >= target;
+export function isMemberPassedToday(member: Member, _weather?: WeatherData): boolean {
+  return member.todaySteps >= calculateTodayTarget(member);
 }
 
 /**
@@ -195,9 +206,7 @@ export function getDaysSinceJoined(joinedAtDate?: string, currentDateKey?: strin
   if (joinUtc === null) return 99;
   const todayKey =
     currentDateKey ||
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh',
-    }).format(new Date());
+    new Intl.DateTimeFormat('en-CA', { timeZone: BAC_NINH_TIMEZONE }).format(new Date());
   const todayUtc = parseDateUtc(todayKey);
   if (todayUtc === null) return 99;
   const diffDays = Math.floor((todayUtc - joinUtc) / 86400000);
@@ -205,16 +214,15 @@ export function getDaysSinceJoined(joinedAtDate?: string, currentDateKey?: strin
 }
 
 /**
- * 3-Day Rookie Grace Period: Days 1, 2, 3 from joinedAtDate are exempt from the -5 PTS 2-day miss penalty.
- * Starting Day 4 onward, the -5 PTS penalty officially applies.
+ * 3-Day Rookie Grace Period: Days 1..ROOKIE_GRACE_DAYS are exempt from the -5 PTS 2-day miss penalty.
  */
 export function isRookieGracePeriod(joinedAtDate?: string, currentDateKey?: string): boolean {
   if (!joinedAtDate) return false;
-  return getDaysSinceJoined(joinedAtDate, currentDateKey) <= 3;
+  return getDaysSinceJoined(joinedAtDate, currentDateKey) <= ROOKIE_GRACE_DAYS;
 }
 
 /**
- * Format YYYY-MM-DD as DD/MM/YYYY for UI display
+ * Format YYYY-MM-DD as DD/MM/YYYY for UI display.
  */
 export function formatJoinedDateDDMMYYYY(joinedAtDate?: string): string {
   if (!joinedAtDate) return '';
@@ -266,7 +274,7 @@ export function expandDateRange(
 /**
  * Weekly Step Base ±15% (or Admin customBaseFlexPct) allowed range relative to previous week's actual daily average.
  */
-export function getStepBaseFlexRange(
+export function validateStepBaseRange(
   member: Member,
   prevWeekAvgOverride?: number
 ): {
@@ -279,22 +287,22 @@ export function getStepBaseFlexRange(
   const flexPct =
     typeof member.customBaseFlexPct === 'number' && member.customBaseFlexPct > 0
       ? member.customBaseFlexPct
-      : 15;
+      : DEFAULT_BASE_FLEX_PCT;
   const isUnlimited = flexPct >= 100;
   const prevWeekAvg = Math.max(
-    1000,
-    Math.round(prevWeekAvgOverride || member.prevWeekAvgSteps || member.week1Capacity || 1000)
+    MIN_BASE_STEPS,
+    Math.round(prevWeekAvgOverride || member.prevWeekAvgSteps || member.week1Capacity || MIN_BASE_STEPS)
   );
   if (isUnlimited) {
     return {
       prevWeekAvg,
       flexPct: 100,
-      minAllowed: 1000,
-      maxAllowed: 50000,
+      minAllowed: MIN_BASE_STEPS,
+      maxAllowed: MAX_BASE_STEPS,
       isUnlimited: true,
     };
   }
-  const minAllowed = Math.max(1000, Math.round(prevWeekAvg * (1 - flexPct / 100)));
+  const minAllowed = Math.max(MIN_BASE_STEPS, Math.round(prevWeekAvg * (1 - flexPct / 100)));
   const maxAllowed = Math.max(minAllowed, Math.round(prevWeekAvg * (1 + flexPct / 100)));
   return {
     prevWeekAvg,
@@ -304,6 +312,8 @@ export function getStepBaseFlexRange(
     isUnlimited: false,
   };
 }
+
+export const getStepBaseFlexRange = validateStepBaseRange;
 
 /**
  * Monday Edit Window (00:00-23:59) + Max 2 Edits/Week rule.
@@ -325,11 +335,11 @@ export function getWeeklyEditStatus(
   const isRookie = isRookieGracePeriod(member.joinedAtDate, localTime.dateKey);
 
   if (adminUnlocked) {
-    const remaining = Math.max(1, 2 - usedEdits);
+    const remaining = Math.max(1, MAX_WEEKLY_EDITS - usedEdits);
     return { canEdit: true, usedEdits, remainingEdits: remaining, reason: 'admin_unlocked' };
   }
 
-  if (usedEdits >= 2) {
+  if (usedEdits >= MAX_WEEKLY_EDITS) {
     return { canEdit: false, usedEdits, remainingEdits: 0, reason: 'locked_limit' };
   }
 
@@ -337,7 +347,7 @@ export function getWeeklyEditStatus(
     return {
       canEdit: true,
       usedEdits,
-      remainingEdits: Math.max(0, 2 - usedEdits),
+      remainingEdits: Math.max(0, MAX_WEEKLY_EDITS - usedEdits),
       reason: 'monday',
     };
   }
@@ -346,7 +356,7 @@ export function getWeeklyEditStatus(
     return {
       canEdit: true,
       usedEdits,
-      remainingEdits: Math.max(0, 2 - usedEdits),
+      remainingEdits: Math.max(0, MAX_WEEKLY_EDITS - usedEdits),
       reason: 'rookie',
     };
   }
@@ -355,9 +365,9 @@ export function getWeeklyEditStatus(
 }
 
 /**
- * Compute full gamification PTS breakdown for a member today
+ * Pure Gamification Daily PTS Breakdown calculation.
  */
-export function calculateMemberTodayBreakdown(
+export function calculateDailyPts(
   member: Member,
   weather: WeatherData,
   teamPassRate: number,
@@ -366,56 +376,59 @@ export function calculateMemberTodayBreakdown(
   newlyUnlockedBadgesCount: number = 0,
   currentDateKey?: string
 ): ScoreBreakdown {
-  const target = getTodayTargetSteps(member, weather);
-  const steps = stepsOverride !== undefined ? stepsOverride : member.todaySteps;
+  const target = calculateTodayTarget(member);
+  const rawSteps = stepsOverride !== undefined ? stepsOverride : member.todaySteps;
+  const steps = Number.isFinite(rawSteps) && rawSteps > 0 ? Math.round(rawSteps) : 0;
   const ratio = target > 0 ? steps / target : 0;
   const percent = Math.round(ratio * 100);
   const passed = steps >= target;
 
-  const basePassPts = passed ? 10 : 0;
+  const basePassPts = passed ? PTS_RULES.basePass : 0;
   const tierBonusPts = passed ? TIER_CONFIGS[member.currentTier].passBonus : 0;
 
   // Breakthrough: +2 PTS for each +20% above 100% (120% -> +2, 140% -> +4, 160%+ -> +6 max)
   const excessRatio = Math.max(0, ratio - 1);
-  const breakthroughSteps = Math.floor(excessRatio / 0.2 + 1e-9);
-  const breakthroughPts = passed ? Math.min(6, breakthroughSteps * 2) : 0;
+  const breakthroughSteps = Math.floor(excessRatio / PTS_RULES.breakthroughStepRatio + 1e-9);
+  const breakthroughPts = passed
+    ? Math.min(PTS_RULES.breakthroughMaxPts, breakthroughSteps * PTS_RULES.breakthroughPtsPerStep)
+    : 0;
 
-  // Golden Hour: submitted before 20:00 local time and PASS -> +2 PTS
+  // Golden Hour: submitted before 20:00 GMT+7 and PASS -> +2 PTS
   const hour =
     submittedHourOverride !== undefined
       ? submittedHourOverride
       : member.todaySubmittedHour ?? 18;
-  const goldenHourPts = passed && hour < 20 ? 2 : 0;
+  const goldenHourPts = passed && hour < GOLDEN_HOUR_CUTOFF ? PTS_RULES.goldenHour : 0;
 
-  // Team Bonus: +3 PTS/person if >= 80% team PASS today
-  const teamBonusPts = teamPassRate >= 0.8 ? 3 : 0;
+  // Team Bonus: +3 PTS/person if >= 80% non-frozen team PASS today
+  const teamBonusPts = teamPassRate >= TEAM_BONUS_THRESHOLD ? PTS_RULES.teamBonus : 0;
 
   // Weekly 7/7 streak PASS: +20 PTS
   const effectiveWeekPassDays = passed
     ? Math.min(7, member.todaySteps >= target ? member.weekPassDays : member.weekPassDays + 1)
     : member.weekPassDays;
-  const weeklyStreakPts = passed && effectiveWeekPassDays >= 7 ? 20 : 0;
+  const weeklyStreakPts = passed && effectiveWeekPassDays >= 7 ? PTS_RULES.weeklyStreak7 : 0;
 
   // Newly unlocked badges: +15 PTS each
-  const badgeBonusPts = newlyUnlockedBadgesCount * 15;
+  const badgeBonusPts = Math.max(0, newlyUnlockedBadgesCount) * PTS_RULES.badgeUnlock;
 
   // 2-day consecutive miss penalty: -5 PTS
-  // Waived if Season 2 Shield is active, member is Frozen today, logged steps today, or during 3-Day Rookie Grace Period (Days 1-3)
+  // Waived if Season 2 Shield is active, member is Frozen today, logged steps today, or during 3-Day Rookie Grace Period
   const rookieGrace = isRookieGracePeriod(member.joinedAtDate, currentDateKey);
   const frozenToday = isMemberFrozenOnDate(
     member,
     currentDateKey ||
       new Intl.DateTimeFormat('en-CA', {
-        timeZone: weather.timezone || 'Asia/Ho_Chi_Minh',
+        timeZone: weather.timezone || BAC_NINH_TIMEZONE,
       }).format(new Date())
   );
   const penaltyPts =
     steps === 0 &&
-    member.consecutiveMissedDays >= 2 &&
+    member.consecutiveMissedDays >= PTS_RULES.consecutiveMissThreshold &&
     !member.shieldActiveToday &&
     !rookieGrace &&
     !frozenToday
-      ? -5
+      ? PTS_RULES.consecutiveMissPenalty
       : 0;
 
   const totalTodayPts =
@@ -446,8 +459,10 @@ export function calculateMemberTodayBreakdown(
   };
 }
 
+export const calculateMemberTodayBreakdown = calculateDailyPts;
+
 /**
- * Total cumulative points for leaderboard (career base + today's live PTS)
+ * Total cumulative points for leaderboard (career base + today's live PTS).
  */
 export function getMemberTotalPts(
   member: Member,
@@ -455,7 +470,7 @@ export function getMemberTotalPts(
   teamPassRate: number,
   currentDateKey?: string
 ): number {
-  const todayBreakdown = calculateMemberTodayBreakdown(
+  const todayBreakdown = calculateDailyPts(
     member,
     weather,
     teamPassRate,
@@ -468,7 +483,7 @@ export function getMemberTotalPts(
 }
 
 /**
- * Evaluate which badges a member has earned after an action
+ * Evaluate which badges a member has earned after an action.
  */
 export function evaluateEarnedBadgeIds(
   member: Member,
@@ -477,20 +492,20 @@ export function evaluateEarnedBadgeIds(
   hasPostedMoment: boolean
 ): string[] {
   const unlocked = new Set(member.unlockedBadgeIds);
-  const target = getTodayTargetSteps(member, weather);
+  const target = calculateTodayTarget(member);
   const ratio = target > 0 ? member.todaySteps / target : 0;
   const passed = member.todaySteps >= target;
 
   if (passed) {
     unlocked.add('first_step');
-    if ((member.todaySubmittedHour ?? 18) < 20) unlocked.add('golden_walker');
+    if ((member.todaySubmittedHour ?? 18) < GOLDEN_HOUR_CUTOFF) unlocked.add('golden_walker');
     if (weather.isRain) unlocked.add('rain_dancer');
     if (weather.isExtremeHeat) unlocked.add('sun_shield');
     if (ratio >= 1.6) unlocked.add('overdrive_160');
     if (member.currentTier === 'warrior') unlocked.add('warrior_soul');
   }
   if (member.weekPassDays >= 7 || member.streakDays >= 7) unlocked.add('streak_7');
-  if (teamPassRate >= 0.8 && passed) unlocked.add('squad_pillar');
+  if (teamPassRate >= TEAM_BONUS_THRESHOLD && passed) unlocked.add('squad_pillar');
   if (member.todaySteps >= 10000) unlocked.add('ten_k_club');
   if (hasPostedMoment) unlocked.add('trail_artist');
   if (getMemberTotalPts(member, weather, teamPassRate) >= 400) unlocked.add('wacom_legend');
@@ -499,7 +514,7 @@ export function evaluateEarnedBadgeIds(
 }
 
 /**
- * Build weather data object for TP. Bắc Ninh (informational only — multiplier is strictly 1.0 / 0%)
+ * Build weather data object for TP. Bắc Ninh (informational reference only — never alters step targets).
  */
 export function buildWeatherData(params: {
   temperature: number;
@@ -508,28 +523,24 @@ export function buildWeatherData(params: {
   windSpeed: number;
   timezone?: string;
   locationName?: string;
-  isSimulated?: boolean;
-  simCondition?: 'live' | 'nice' | 'rain' | 'heat';
 }): WeatherData {
   const isRain = params.weatherCode >= 51 || params.precipitation > 0.1;
   const isExtremeHeat = params.temperature > 35;
-  const isAdverse = isRain || isExtremeHeat;
   return {
-    ...params,
+    temperature: params.temperature,
+    weatherCode: params.weatherCode,
+    precipitation: params.precipitation,
+    windSpeed: params.windSpeed,
     timezone: BAC_NINH_TIMEZONE,
     locationName: BAC_NINH_LOCATION_NAME,
     isRain,
     isExtremeHeat,
-    isAdverse,
-    modifierPct: 0,
-    multiplier: 1,
     updatedAt: new Date().toISOString(),
   };
 }
 
 /**
  * Fetch live weather from Open-Meteo API fixed to TP. Bắc Ninh (21.1861° N, 106.0763° E, GMT+7).
- * Never requests browser GPS permission.
  */
 export async function fetchBacNinhWeather(): Promise<WeatherData> {
   try {
@@ -546,10 +557,6 @@ export async function fetchBacNinhWeather(): Promise<WeatherData> {
       weatherCode: Number(current.weather_code ?? 1),
       precipitation: Number(current.precipitation ?? 0),
       windSpeed: Number(current.wind_speed_10m ?? 7.5),
-      timezone: BAC_NINH_TIMEZONE,
-      locationName: BAC_NINH_LOCATION_NAME,
-      isSimulated: false,
-      simCondition: 'live',
     });
   } catch {
     return buildWeatherData({
@@ -557,19 +564,13 @@ export async function fetchBacNinhWeather(): Promise<WeatherData> {
       weatherCode: 1,
       precipitation: 0,
       windSpeed: 7.5,
-      timezone: BAC_NINH_TIMEZONE,
-      locationName: BAC_NINH_LOCATION_NAME,
-      isSimulated: false,
-      simCondition: 'live',
     });
   }
 }
 
-/** Backward-compatible alias */
-export const fetchGPSWeather = fetchBacNinhWeather;
-
 /**
- * Tier 1 Image Compression (Avatar): 240x240px square cover crop, JPEG quality 0.7 (~14KB - 22KB)
+ * Tier 1 Image Compression (Avatar): 240x240px square cover crop, JPEG (~14KB - 22KB).
+ * Releases offscreen canvas immediately after export.
  */
 export function compressAvatarFile(
   file: File
@@ -581,32 +582,38 @@ export function compressAvatarFile(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid avatar image'));
       img.onload = () => {
-        const size = 240;
+        const size = IMAGE_PIPELINE_LIMITS.avatarMaxSizePx;
         const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable'));
-          return;
-        }
-        // Center square cover crop
-        const side = Math.min(img.width, img.height);
-        const sx = Math.floor((img.width - side) / 2);
-        const sy = Math.floor((img.height - side) / 2);
-        ctx.fillStyle = '#0F1115';
-        ctx.fillRect(0, 0, size, size);
-        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        try {
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
+          const side = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - side) / 2);
+          const sy = Math.floor((img.height - side) / 2);
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
 
-        let quality = 0.7;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-        while (sizeKB > 26 && quality > 0.45) {
-          quality = Number((quality - 0.06).toFixed(2));
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          let quality: number = IMAGE_PIPELINE_LIMITS.avatarInitialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          while (
+            sizeKB > IMAGE_PIPELINE_LIMITS.avatarMaxKB &&
+            quality > IMAGE_PIPELINE_LIMITS.avatarMinQuality
+          ) {
+            quality = Number((quality - 0.06).toFixed(2));
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          }
+          resolve({ dataUrl, sizeKB, width: size, height: size });
+        } finally {
+          releaseCanvas(canvas);
         }
-        resolve({ dataUrl, sizeKB, width: size, height: size });
       };
       img.src = reader.result as string;
     };
@@ -615,18 +622,23 @@ export function compressAvatarFile(
 }
 
 /**
- * Tier 2 Image Compression (Proof & Moment photos for Cloud Firestore): maxWidth 600px, JPEG quality 0.62 (~45KB - 65KB)
+ * Tier 2 Image Compression (Proof & Moment photos for Cloud Firestore): maxWidth 600px, JPEG 0.62 (~45KB - 65KB).
  */
 export function compressProofOrMomentFile(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  return compressImageFile(file, 600, 65, 0.62);
+  return compressImageFile(
+    file,
+    IMAGE_PIPELINE_LIMITS.firestoreProofMaxWidthPx,
+    IMAGE_PIPELINE_LIMITS.firestoreProofTargetKB,
+    IMAGE_PIPELINE_LIMITS.firestoreProofInitialQuality
+  );
 }
 
 /**
- * Step 1 (AI Vision OCR input): Always resize via <canvas> to maxWidth 1280px,
+ * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1280px,
  * image/jpeg quality 0.82 (~180KB - 350KB) so watch-face digits/footprint icons stay razor-sharp
- * while staying far below Vercel's 4.5MB serverless request body limit (preventing HTTP 413).
+ * while staying far below Vercel's 4.5MB serverless request body limit.
  */
 export function compressForAiVision(
   file: File
@@ -638,36 +650,45 @@ export function compressForAiVision(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const maxWidth = 1280;
+        const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
 
         const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable'));
-          return;
+        try {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
+
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          let quality: number = IMAGE_PIPELINE_LIMITS.aiVisionInitialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+
+          while (
+            sizeKB > IMAGE_PIPELINE_LIMITS.aiVisionMaxKB &&
+            quality > IMAGE_PIPELINE_LIMITS.aiVisionMinQuality
+          ) {
+            quality = Math.max(
+              IMAGE_PIPELINE_LIMITS.aiVisionMinQuality,
+              Number((quality - 0.04).toFixed(2))
+            );
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+          }
+
+          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+        } finally {
+          releaseCanvas(canvas);
         }
-
-        ctx.fillStyle = '#0F1115';
-        ctx.fillRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-
-        let quality = 0.82;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
-
-        // Keep strictly <= 350KB while maintaining crisp legibility
-        while (sizeKB > 350 && quality > 0.62) {
-          quality = Math.max(0.62, Number((quality - 0.04).toFixed(2)));
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
-        }
-
-        resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
       };
       img.src = reader.result as string;
     };
@@ -677,12 +698,13 @@ export function compressForAiVision(
 
 /**
  * General HTML5 <canvas> compressor safe for 4G & Cloud Firestore (<1MB doc limit).
+ * Releases offscreen canvas immediately after export.
  */
 export function compressImageFile(
   file: File,
-  maxWidth: number = 600,
-  targetKB: number = 65,
-  initialQuality: number = 0.62
+  maxWidth: number = IMAGE_PIPELINE_LIMITS.firestoreProofMaxWidthPx,
+  targetKB: number = IMAGE_PIPELINE_LIMITS.firestoreProofTargetKB,
+  initialQuality: number = IMAGE_PIPELINE_LIMITS.firestoreProofInitialQuality
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -692,298 +714,46 @@ export function compressImageFile(
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const targetW = Math.round(img.width * scale);
-        const targetH = Math.round(img.height * scale);
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
 
         const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable'));
-          return;
+        try {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
+
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          let quality = initialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+
+          while (
+            sizeKB > targetKB &&
+            quality > IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality
+          ) {
+            quality = Math.max(
+              IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality,
+              Number((quality - 0.06).toFixed(2))
+            );
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          }
+
+          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+        } finally {
+          releaseCanvas(canvas);
         }
-
-        ctx.fillStyle = '#0F1115';
-        ctx.fillRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-
-        let quality = initialQuality;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-
-        while (sizeKB > targetKB && quality > 0.34) {
-          quality = Math.max(0.34, Number((quality - 0.06).toFixed(2)));
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-        }
-
-        resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
       };
       img.src = reader.result as string;
     };
     reader.readAsDataURL(file);
   });
-}
-
-/**
- * Generate a high-resolution shareable Wacom Achievement Card as .PNG via HTML5 <canvas>
- */
-export function generateAchievementCardPNG(params: {
-  member: Member;
-  weather: WeatherData;
-  breakdown: ScoreBreakdown;
-  isoWeekLabel: string;
-  tierName: string;
-  dateKey: string;
-  totalCareerPts: number;
-}): string {
-  const { member, weather, breakdown, isoWeekLabel, tierName, dateKey, totalCareerPts } = params;
-  const W = 1080;
-  const H = 1350;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-
-  // Base dark background
-  ctx.fillStyle = '#0F1115';
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle top Wacom 4-color bar
-  const barColors = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
-  barColors.forEach((c, i) => {
-    ctx.fillStyle = c;
-    ctx.fillRect((W / 4) * i, 0, W / 4, 10);
-  });
-
-  // Outer refined card frame
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 3;
-  roundRect(ctx, 48, 52, W - 96, H - 104, 32);
-  ctx.fillStyle = '#171A21';
-  ctx.fill();
-  ctx.stroke();
-
-  // Parchment official 5-cone radial Wacom sketch logo badge
-  ctx.save();
-  roundRect(ctx, 96, 98, 96, 96, 20);
-  ctx.fillStyle = '#F6E3BA';
-  ctx.fill();
-  ctx.strokeStyle = '#C9B182';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Draw official 5 radial Wacom cones converging at center (144, 146.5)
-  const logoCones = [
-    { angleDeg: -92, L: 29.4, rx: 10.0, ry: 5.4, color: '#F9D00E' },
-    { angleDeg: -19, L: 30.6, rx: 10.5, ry: 5.8, color: '#00ADE3' },
-    { angleDeg: 50, L: 28.5, rx: 9.7, ry: 5.5, color: '#7B429B' },
-    { angleDeg: 124, L: 29.7, rx: 10.2, ry: 5.7, color: '#E10E75' },
-    { angleDeg: -162, L: 28.8, rx: 9.9, ry: 5.4, color: '#8FC341' },
-  ];
-
-  ctx.translate(144, 146.5);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  logoCones.forEach((c) => {
-    ctx.save();
-    ctx.rotate((c.angleDeg * Math.PI) / 180);
-    const xt = c.L - (c.ry * c.ry) / c.L;
-    const yt = c.rx * Math.sqrt(Math.max(0.05, 1 - (c.ry / c.L) * (c.ry / c.L)));
-
-    // Shaded silver-graphite cone body
-    const coneGrad = ctx.createLinearGradient(0, -c.rx, 0, c.rx);
-    coneGrad.addColorStop(0, '#F7F1E2');
-    coneGrad.addColorStop(0.5, '#D7CEBC');
-    coneGrad.addColorStop(1, '#9C9280');
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(xt, -yt);
-    ctx.lineTo(c.L, 0);
-    ctx.lineTo(xt, yt);
-    ctx.closePath();
-    ctx.fillStyle = coneGrad;
-    ctx.fill();
-
-    // Pencil edge outlines
-    ctx.strokeStyle = '#2B241B';
-    ctx.lineWidth = 1.9;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(xt, -yt);
-    ctx.moveTo(0, 0);
-    ctx.lineTo(xt, yt);
-    ctx.stroke();
-
-    // Vibrant colored elliptical base cap
-    ctx.beginPath();
-    ctx.ellipse(c.L, 0, c.ry, c.rx, 0, 0, Math.PI * 2);
-    ctx.fillStyle = c.color;
-    ctx.fill();
-    ctx.strokeStyle = '#2B241B';
-    ctx.lineWidth = 1.9;
-    ctx.stroke();
-    ctx.restore();
-  });
-
-  // Center apex hub
-  ctx.beginPath();
-  ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = '#2B241B';
-  ctx.fill();
-  ctx.restore();
-
-  // Brand title in Caveat cream-gold
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 68px Caveat, cursive';
-  ctx.fillText('The Walking Wacom', 216, 152);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`You Never Walk Alone  ·  ${isoWeekLabel}  ·  ${dateKey}`, 218, 190);
-
-  // Member Header Block
-  ctx.fillStyle = '#0F1115';
-  roundRect(ctx, 96, 238, W - 192, 148, 22);
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // Member monogram circle
-  ctx.beginPath();
-  ctx.arc(168, 312, 44, 0, Math.PI * 2);
-  ctx.fillStyle = member.avatarColor;
-  ctx.fill();
-  ctx.fillStyle = '#0F1115';
-  ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(member.initials, 168, 323);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = '#F2F4F8';
-  ctx.font = '700 38px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(member.name, 236, 304);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `${tierName}  ·  Squad ${member.squad.toUpperCase()}  ·  Streak ${member.streakDays}d`,
-    236,
-    346
-  );
-
-  // Big Step Hero Number
-  const targetSteps = getTodayTargetSteps(member, weather);
-  ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
-  ctx.font = '700 116px "JetBrains Mono", monospace';
-  ctx.fillText(member.todaySteps.toLocaleString('en-US'), 96, 520);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '600 28px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `/ ${targetSteps.toLocaleString('en-US')} steps  (${breakdown.percent}%)  ·  ${
-      breakdown.passed ? 'PASS' : 'IN PROGRESS'
-    }`,
-    98,
-    568
-  );
-
-  // Progress bar
-  roundRect(ctx, 96, 600, W - 192, 26, 13);
-  ctx.fillStyle = '#262A34';
-  ctx.fill();
-  const fillW = Math.max(26, Math.min(1, breakdown.ratio) * (W - 192));
-  roundRect(ctx, 96, 600, fillW, 26, 13);
-  ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
-  ctx.fill();
-
-  // Location & formula line (TP. Bắc Ninh GMT+7, transparent target formula)
-  ctx.fillStyle = '#D5DCE8';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `TP. Bắc Ninh (GMT+7)  ·  ${weather.temperature.toFixed(1)}°C  ·  Base ${member.week1Capacity.toLocaleString()} × (+${(member.tierGrowthPct ?? 0).toFixed(1)}%)`,
-    96,
-    676
-  );
-
-  // PTS Breakdown table
-  ctx.fillStyle = '#0F1115';
-  roundRect(ctx, 96, 718, W - 192, 420, 24);
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.stroke();
-
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('GAMIFICATION PTS BREAKDOWN', 132, 772);
-
-  const rows: [string, string, string][] = [
-    ['Base PASS (>=100%)', `+${breakdown.basePassPts} PTS`, breakdown.basePassPts > 0 ? '#8FC341' : '#64748B'],
-    [`Tier Bonus (${tierName})`, `+${breakdown.tierBonusPts} PTS`, breakdown.tierBonusPts > 0 ? '#00ADE3' : '#64748B'],
-    ['Breakthrough (+2 per +20%)', `+${breakdown.breakthroughPts} PTS`, breakdown.breakthroughPts > 0 ? '#F9D00E' : '#64748B'],
-    ['Golden Hour (< 20:00)', `+${breakdown.goldenHourPts} PTS`, breakdown.goldenHourPts > 0 ? '#F9D00E' : '#64748B'],
-    ['Team Bonus (>=80% Group PASS)', `+${breakdown.teamBonusPts} PTS`, breakdown.teamBonusPts > 0 ? '#E10E75' : '#64748B'],
-    ['Weekly 7/7 Streak & Badges', `+${breakdown.weeklyStreakPts + breakdown.badgeBonusPts} PTS`, '#8FC341'],
-  ];
-
-  rows.forEach(([label, val, color], idx) => {
-    const y = 828 + idx * 48;
-    ctx.fillStyle = '#C7D0DF';
-    ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(label, 132, y);
-
-    ctx.fillStyle = color;
-    ctx.font = '700 26px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(val, W - 132, y);
-    ctx.textAlign = 'left';
-  });
-
-  // Total Footer inside breakdown
-  ctx.strokeStyle = '#262A34';
-  ctx.beginPath();
-  ctx.moveTo(132, 1108);
-  ctx.lineTo(W - 132, 1108);
-  ctx.stroke();
-
-  // Bottom Summary Bar
-  ctx.fillStyle = '#F2F4F8';
-  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`TODAY: ${breakdown.totalTodayPts >= 0 ? '+' : ''}${breakdown.totalTodayPts} PTS`, 96, 1212);
-
-  ctx.fillStyle = '#00ADE3';
-  ctx.font = '700 32px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`CAREER: ${totalCareerPts} PTS`, W - 96, 1212);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = '#6B7280';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('The Walking Wacom · Internal Wellness Community · You Never Walk Alone', 96, 1262);
-
-  return canvas.toDataURL('image/png');
-}
-
-function roundRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number
-) {
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + width - radius, y);
-  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-  ctx.lineTo(x + width, y + height - radius);
-  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-  ctx.lineTo(x + radius, y + height);
-  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
-  ctx.closePath();
 }

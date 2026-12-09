@@ -1,16 +1,11 @@
-import { Member, ScoreBreakdown, SharePayload, SquadId, WeatherData } from '../types/wacom';
-import { getTodayTargetSteps } from './scoring';
+import { SQUAD_COLORS } from '../config/gameRules';
+import { Member, ScoreBreakdown, SharePayload, WeatherData } from '../types/wacom';
+import { calculateTodayTarget, releaseCanvas } from './scoring';
 
 export interface OneTapShareResult {
   mode: 'native_share' | 'desktop_fallback' | 'cancelled';
   message: string;
 }
-
-const SQUAD_COLORS: Record<SquadId, string> = {
-  cyan: '#00ADE3',
-  magenta: '#E10E75',
-  green: '#8FC341',
-};
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -623,10 +618,14 @@ export async function shareOneTapToZaloTeams(params: {
   // Step 1: Always pre-copy caption to clipboard
   await copyTextToClipboard(shareText);
 
-  // Step 2: Obtain PNG Blob directly from HTMLCanvasElement.toBlob (or existing data URL)
+  // Step 2: Obtain PNG Blob directly from HTMLCanvasElement.toBlob (or existing data URL) and release GPU memory
   let blob: Blob;
   if (canvas) {
-    blob = await canvasToBlob(canvas);
+    try {
+      blob = await canvasToBlob(canvas);
+    } finally {
+      releaseCanvas(canvas);
+    }
   } else if (payload.imageDataUrl && payload.imageDataUrl.startsWith('data:image/png')) {
     blob = await dataUrlToBlob(payload.imageDataUrl);
   } else {
@@ -634,7 +633,11 @@ export async function shareOneTapToZaloTeams(params: {
       payload,
       photoSrc: payload.imageDataUrl,
     });
-    blob = await canvasToBlob(fallbackCanvas);
+    try {
+      blob = await canvasToBlob(fallbackCanvas);
+    } finally {
+      releaseCanvas(fallbackCanvas);
+    }
   }
 
   const imageFile = new File([blob], fileName, { type: 'image/png' });
@@ -749,7 +752,7 @@ export function buildAchievementCardCanvas(params: {
   );
 
   // Big Step Hero Number
-  const targetSteps = getTodayTargetSteps(member, weather);
+  const targetSteps = calculateTodayTarget(member);
   ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
   ctx.font = '700 116px "JetBrains Mono", monospace';
   ctx.fillText(member.todaySteps.toLocaleString('en-US'), 96, 520);
@@ -836,4 +839,24 @@ export function buildAchievementCardCanvas(params: {
   ctx.fillText('The Walking Wacom · TP. Bắc Ninh · You Never Walk Alone', 96, 1262);
 
   return canvas;
+}
+
+/**
+ * Single-source Achievement Card .PNG Data URL export with immediate offscreen canvas cleanup.
+ */
+export function exportAchievementCardDataUrl(params: {
+  member: Member;
+  weather: WeatherData;
+  breakdown: ScoreBreakdown;
+  isoWeekLabel: string;
+  tierName: string;
+  dateKey: string;
+  totalCareerPts: number;
+}): string {
+  const canvas = buildAchievementCardCanvas(params);
+  try {
+    return canvas.toDataURL('image/png');
+  } finally {
+    releaseCanvas(canvas);
+  }
 }

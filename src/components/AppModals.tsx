@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { Translations } from '../i18n/translations';
 import { fetchMemberDailyLogsHistory } from '../lib/firestoreSync';
-import { Member, SharePayload, SquadId, TierId, WeatherData } from '../types/wacom';
+import { Member, SharePayload, SquadId, TierId } from '../types/wacom';
 import { hashPin, isValidPinFormat } from '../utils/deviceAuth';
 import {
   compressAvatarFile,
@@ -126,6 +126,7 @@ export const ProfileModal: React.FC<{
       setFeedback('Không thể cập nhật ảnh đại diện.');
     } finally {
       setSavingAvatar(false);
+      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
@@ -409,7 +410,7 @@ export const FreezeRequestModal: React.FC<{
                 setStartDate(e.target.value);
                 if (e.target.value > endDate) setEndDate(e.target.value);
               }}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-sm font-mono text-[#F2F4F8]"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
             />
           </div>
           <div>
@@ -419,7 +420,7 @@ export const FreezeRequestModal: React.FC<{
               min={startDate}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-sm font-mono text-[#F2F4F8]"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
             />
           </div>
         </div>
@@ -432,7 +433,7 @@ export const FreezeRequestModal: React.FC<{
                 key={preset}
                 type="button"
                 onClick={() => setReason(preset)}
-                className={`min-h-[34px] px-3 rounded-lg border text-xs cursor-pointer ${
+                className={`min-h-[40px] px-3 rounded-lg border text-xs cursor-pointer ${
                   reason === preset
                     ? 'bg-[#00ADE3]/15 border-[#00ADE3] text-[#00ADE3] font-semibold'
                     : 'bg-[#0F1115] border-[#262A34] text-[#9AA3B5]'
@@ -447,7 +448,7 @@ export const FreezeRequestModal: React.FC<{
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Nhập lý do chi tiết..."
-            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
           />
         </div>
 
@@ -513,6 +514,8 @@ export const QuickRegisterModal: React.FC<{
       setAvatarKB(res.sizeKB);
     } catch {
       // ignore
+    } finally {
+      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
@@ -612,7 +615,7 @@ export const QuickRegisterModal: React.FC<{
               }}
               placeholder={t.modals.displayNamePlaceholder}
               required
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+              className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
             />
           </div>
           <div className="sm:col-span-5">
@@ -738,7 +741,6 @@ export const QuickRegisterModal: React.FC<{
 export const WeeklyTierModal: React.FC<{
   t: Translations;
   member: Member;
-  weather: WeatherData;
   localTime: LocalTimeInfo;
   onClose: () => void;
   onSaveTier: (params: {
@@ -748,7 +750,7 @@ export const WeeklyTierModal: React.FC<{
     prevWeekAvgSteps?: number;
     newAvatarUrl?: string;
   }) => Promise<void>;
-}> = ({ t, member, weather: _weather, localTime, onClose, onSaveTier }) => {
+}> = ({ t, member, localTime, onClose, onSaveTier }) => {
   const [selectedTier, setSelectedTier] = useState<TierId>(member.currentTier);
   const [growthPct, setGrowthPct] = useState<number>(member.tierGrowthPct);
   const [baseStepsStr, setBaseStepsStr] = useState<string>(String(member.week1Capacity));
@@ -823,6 +825,8 @@ export const WeeklyTierModal: React.FC<{
       setAvatarUrl(res.dataUrl);
     } catch {
       // ignore
+    } finally {
+      if (avatarFileRef.current) avatarFileRef.current.value = '';
     }
   };
 
@@ -908,7 +912,7 @@ export const WeeklyTierModal: React.FC<{
           <button
             type="button"
             onClick={() => avatarFileRef.current?.click()}
-            className="min-h-[38px] px-3 rounded-lg bg-[#0F1115] border border-[#262A34] hover:border-[#00ADE3] text-xs text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-3 rounded-lg bg-[#0F1115] border border-[#262A34] hover:border-[#00ADE3] text-xs text-[#D5DCE8] cursor-pointer whitespace-nowrap"
           >
             Đổi Avatar
           </button>

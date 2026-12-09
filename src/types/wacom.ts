@@ -52,12 +52,7 @@ export interface WeatherData {
   locationName: string;
   isRain: boolean;
   isExtremeHeat: boolean;
-  isAdverse: boolean; // rain or >35C -> -30%
-  modifierPct: number; // -30 or +5
-  multiplier: number; // 0.70 or 1.05
   updatedAt: string;
-  isSimulated?: boolean;
-  simCondition?: 'live' | 'nice' | 'rain' | 'heat';
 }
 
 export interface ScoreBreakdown {

@@ -1,4 +1,5 @@
 import { OcrDateStatus, OcrDeviceType, OcrVerificationResult } from '../types/wacom';
+import { releaseCanvas } from './scoring';
 
 export const AI_DISCONNECTED_PREFIX = '⚠️ Mất kết nối AI';
 
@@ -141,45 +142,49 @@ function preprocessForLocalAppOcr(
       const h = Math.max(1, Math.round(img.height * scale));
 
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve({ canvasDataUrl: imageDataUrl, width: w, height: h });
-        return;
+      try {
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ canvasDataUrl: imageDataUrl, width: w, height: h });
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, w, h);
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const pixels = imageData.data;
+
+        let lumaSum = 0;
+        const sampleStep = 16; // sample every 4th pixel
+        let sampleCount = 0;
+        for (let i = 0; i < pixels.length; i += sampleStep) {
+          lumaSum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+          sampleCount += 1;
+        }
+        const avgLuma = sampleCount > 0 ? lumaSum / sampleCount : 128;
+        const isDarkTheme = avgLuma < 115;
+
+        // Convert to high-contrast grayscale (and invert dark-mode screenshots so text is dark on light)
+        for (let i = 0; i < pixels.length; i += 4) {
+          let gray = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+          if (isDarkTheme) gray = 255 - gray;
+          // Gentle contrast boost around midpoint
+          gray = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
+          pixels[i] = gray;
+          pixels[i + 1] = gray;
+          pixels[i + 2] = gray;
+        }
+        ctx.putImageData(imageData, 0, 0);
+
+        resolve({
+          canvasDataUrl: canvas.toDataURL('image/png'),
+          width: w,
+          height: h,
+        });
+      } finally {
+        releaseCanvas(canvas);
       }
-
-      ctx.drawImage(img, 0, 0, w, h);
-      const imageData = ctx.getImageData(0, 0, w, h);
-      const pixels = imageData.data;
-
-      let lumaSum = 0;
-      const sampleStep = 16; // sample every 4th pixel
-      let sampleCount = 0;
-      for (let i = 0; i < pixels.length; i += sampleStep) {
-        lumaSum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
-        sampleCount += 1;
-      }
-      const avgLuma = sampleCount > 0 ? lumaSum / sampleCount : 128;
-      const isDarkTheme = avgLuma < 115;
-
-      // Convert to high-contrast grayscale (and invert dark-mode screenshots so text is dark on light)
-      for (let i = 0; i < pixels.length; i += 4) {
-        let gray = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
-        if (isDarkTheme) gray = 255 - gray;
-        // Gentle contrast boost around midpoint
-        gray = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
-        pixels[i] = gray;
-        pixels[i + 1] = gray;
-        pixels[i + 2] = gray;
-      }
-      ctx.putImageData(imageData, 0, 0);
-
-      resolve({
-        canvasDataUrl: canvas.toDataURL('image/png'),
-        width: w,
-        height: h,
-      });
     };
     img.src = imageDataUrl;
   });

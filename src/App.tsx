@@ -87,6 +87,15 @@ import {
   markDeviceCreatedAccountId,
 } from './utils/deviceAuth';
 import {
+  AVATAR_PALETTE,
+  DEFAULT_BASE_FLEX_PCT,
+  DEFAULT_FREEZE_QUOTA,
+  MAX_DAILY_STEPS,
+  MAX_WEEKLY_EDITS,
+  MIN_BASE_STEPS,
+  TEAM_BONUS_THRESHOLD,
+} from './config/gameRules';
+import {
   BAC_NINH_LOCATION_NAME,
   BAC_NINH_TIMEZONE,
   buildWeatherData,
@@ -104,8 +113,6 @@ import { shareOneTapToZaloTeams } from './utils/shareOneTap';
 
 const PREFS_KEY = 'the_walking_wacom_ui_prefs_v3';
 const LANGUAGES: Language[] = ['VN', 'EN', 'ZH', 'JA'];
-const AVATAR_PALETTE = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
-const PAIR_ACCENTS = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
 
 interface UiPrefs {
   language: Language;
@@ -168,8 +175,6 @@ export default function App() {
       windSpeed: 8.2,
       timezone: BAC_NINH_TIMEZONE,
       locationName: BAC_NINH_LOCATION_NAME,
-      isSimulated: false,
-      simCondition: 'live',
     })
   );
   const [isRefreshingWeather, setIsRefreshingWeather] = useState(false);
@@ -268,11 +273,12 @@ export default function App() {
     refreshLiveWeather();
   }, [refreshLiveWeather]);
 
-  // Live 1-second timer for unified GPS local clock
+  // 30-second clock sync for HH:mm, Golden Hour & midnight dateKey rollover
+  // (1-second HH:mm:ss countdown is isolated inside <MidnightCountdown /> to prevent whole-app re-renders)
   useEffect(() => {
     const id = window.setInterval(() => {
       setClockTick((n) => n + 1);
-    }, 1000);
+    }, 30000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -282,6 +288,17 @@ export default function App() {
     [weather.timezone, clockTick]
   );
 
+  // Refs keep `syncMembersFromCloudSnapshots` referentially stable so Firestore onSnapshot
+  // listeners do NOT tear down & re-subscribe on auth/week metadata updates.
+  const firebaseUserRef = useRef<User | null>(firebaseUser);
+  const weekKeyRef = useRef<string>(localTime.weekKey);
+  useEffect(() => {
+    firebaseUserRef.current = firebaseUser;
+  }, [firebaseUser]);
+  useEffect(() => {
+    weekKeyRef.current = localTime.weekKey;
+  }, [localTime.weekKey]);
+
   // Recompute members directly from live Cloud Firestore `users` + today's `dailyLogs`
   const syncMembersFromCloudSnapshots = useCallback(() => {
     const users = cloudUsersRef.current;
@@ -289,6 +306,9 @@ export default function App() {
     cloudLogsRef.current.forEach(({ data }) => {
       if (data.userId) logByUser.set(data.userId, data);
     });
+
+    const currentAuthUser = firebaseUserRef.current;
+    const currentWeekKey = weekKeyRef.current;
 
     setMembers((prevMembers) => {
       const prevById = new Map(prevMembers.map((m) => [m.id, m]));
@@ -302,16 +322,16 @@ export default function App() {
           if (exists) return prevPrefs;
         }
         // Auto-unlock if Firebase Auth UID or linked Google UID/email matches an existing account
-        const uidMatch = firebaseUser
+        const uidMatch = currentAuthUser
           ? mapped.find(
               (m) =>
-                (m.id === firebaseUser.uid ||
-                  (firebaseUser.uid && m.googleUid === firebaseUser.uid) ||
-                  (firebaseUser.email &&
+                (m.id === currentAuthUser.uid ||
+                  (currentAuthUser.uid && m.googleUid === currentAuthUser.uid) ||
+                  (currentAuthUser.email &&
                     m.googleEmail &&
-                    m.googleEmail.toLowerCase() === firebaseUser.email.toLowerCase())) &&
+                    m.googleEmail.toLowerCase() === currentAuthUser.email.toLowerCase())) &&
                 m.name.trim().length >= 2 &&
-                m.week1Capacity >= 1000
+                m.week1Capacity >= MIN_BASE_STEPS
             )
           : undefined;
         if (uidMatch) {
@@ -319,7 +339,7 @@ export default function App() {
             ...prevPrefs,
             activeMemberId: uidMatch.id,
             onboardingCompleted: true,
-            acknowledgedWeekKey: prevPrefs.acknowledgedWeekKey || localTime.weekKey,
+            acknowledgedWeekKey: prevPrefs.acknowledgedWeekKey || currentWeekKey,
           };
         }
         if (!prevPrefs.onboardingCompleted && !prevPrefs.activeMemberId) {
@@ -334,7 +354,7 @@ export default function App() {
 
       return mapped;
     });
-  }, [firebaseUser, localTime.weekKey]);
+  }, []);
 
   // Real-time Cloud Firestore onSnapshot subscriptions (optimized queries + pagination)
   useEffect(() => {
@@ -420,7 +440,7 @@ export default function App() {
         memberAId: members[i].id,
         memberBId: members[i + 1].id,
         shieldUsedCount: 0,
-        accent: PAIR_ACCENTS[Math.floor(i / 2) % PAIR_ACCENTS.length],
+        accent: AVATAR_PALETTE[Math.floor(i / 2) % AVATAR_PALETTE.length],
       });
     }
     return pairs;
@@ -622,7 +642,7 @@ export default function App() {
             t.badges[newlyUnlocked[0]]?.name || newlyUnlocked[0]
           }`
         );
-      } else if (nextTeamPassRate >= 0.8 && teamPassRate < 0.8) {
+      } else if (nextTeamPassRate >= TEAM_BONUS_THRESHOLD && teamPassRate < TEAM_BONUS_THRESHOLD) {
         showToast(t.feed.teamBonusUnlocked);
       } else if (nowPassed) {
         const deltaStr =
@@ -688,7 +708,7 @@ export default function App() {
       avatarColor: color,
       initials,
       squad: data.squad,
-      week1Capacity: Math.max(1000, data.week1Capacity),
+      week1Capacity: Math.max(MIN_BASE_STEPS, data.week1Capacity),
       currentTier: data.tier,
       tierGrowthPct: data.tierGrowthPct ?? cfg.defaultPct,
       weeklyTierMap: { [localTime.isoWeek]: data.tier },
@@ -713,9 +733,9 @@ export default function App() {
       googleUid: !createdFromAdmin && firebaseUser?.email ? firebaseUser.uid : undefined,
       googleEmail: !createdFromAdmin && firebaseUser?.email ? firebaseUser.email : undefined,
       frozenDates: [],
-      customFreezeQuota: 3,
+      customFreezeQuota: DEFAULT_FREEZE_QUOTA,
       pendingFreezeRequests: [],
-      customBaseFlexPct: 15,
+      customBaseFlexPct: DEFAULT_BASE_FLEX_PCT,
       weeklyEditCount: 0,
     };
 
@@ -755,7 +775,7 @@ export default function App() {
         : 0;
     const updatedMember: Member = {
       ...activeMember,
-      week1Capacity: Math.max(1000, params.newBaseSteps),
+      week1Capacity: Math.max(MIN_BASE_STEPS, params.newBaseSteps),
       currentTier: params.tier,
       tierGrowthPct: params.growthPct,
       prevWeekAvgSteps: params.prevWeekAvgSteps ?? activeMember.prevWeekAvgSteps,
@@ -765,7 +785,7 @@ export default function App() {
         [localTime.isoWeek]: params.tier,
       },
       weeklyEditWeekKey: localTime.weekKey,
-      weeklyEditCount: Math.min(2, prevCount + 1),
+      weeklyEditCount: Math.min(MAX_WEEKLY_EDITS, prevCount + 1),
       adminUnlockedWeekKey: '',
     };
     const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate, localTime.dateKey);
@@ -968,7 +988,7 @@ export default function App() {
 
   // Admin Quick Step Correction: adjust today's steps for any member and recalculate % Target + daily PTS
   const handleAdminEditTodaySteps = async (targetMember: Member, newSteps: number) => {
-    const cleanSteps = Math.max(0, Math.min(200000, Math.round(newSteps)));
+    const cleanSteps = Math.max(0, Math.min(MAX_DAILY_STEPS, Math.round(newSteps)));
     const prevSteps = targetMember.todaySteps;
     const target = getTodayTargetSteps(targetMember, weather);
     const wasPassed = prevSteps >= target;
@@ -1155,7 +1175,7 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-dvh bg-[#0F1115] text-[#F2F4F8] flex flex-col">
+    <div className="min-h-dvh bg-[#0F1115] text-[#F2F4F8] flex flex-col overflow-x-hidden">
       {/* Compact Sticky Top Header (56px height) — NO `+` button! Replaced by Personal Profile Badge */}
       <header className="sticky top-0 z-30 h-14 bg-[#0F1115]/92 backdrop-blur-md border-b border-[#262A34]">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
@@ -1203,7 +1223,7 @@ export default function App() {
               type="button"
               onClick={refreshLiveWeather}
               disabled={isRefreshingWeather}
-              className="min-h-[38px] px-2 sm:px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[11px] font-mono tabular-nums text-[#D5DCE8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[11px] font-mono tabular-nums text-[#D5DCE8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               title="Thời tiết tham khảo tại TP. Bắc Ninh (GMT+7) — Bấm để làm mới"
             >
               {weather.isRain ? (
@@ -1239,7 +1259,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleCycleLanguage}
-              className="xl:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-mono font-bold text-[#00ADE3] cursor-pointer whitespace-nowrap"
+              className="xl:hidden min-h-[40px] min-w-[40px] px-2 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-mono font-bold text-[#00ADE3] cursor-pointer whitespace-nowrap"
               title="VN | EN | ZH | JA"
               aria-label="Switch language"
             >
@@ -1256,7 +1276,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setTierModalOpen(true)}
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
                   title={t.header.selectTier}
                   aria-label={t.header.selectTier}
                 >
@@ -1267,7 +1287,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setProfileModalOpen(true)}
-                  className="min-h-[38px] pl-1.5 pr-2.5 sm:pr-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] flex items-center gap-2 cursor-pointer max-w-[140px] sm:max-w-[180px]"
+                  className="min-h-[40px] pl-1.5 pr-2.5 sm:pr-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] flex items-center gap-2 cursor-pointer max-w-[140px] sm:max-w-[180px]"
                   title="Hồ sơ cá nhân, đổi Avatar, liên kết Google & Đăng xuất"
                 >
                   <MemberAvatar member={activeMember} size={26} />
@@ -1281,7 +1301,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setAdminModalOpen(true)}
-                    className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#E10E75]/45 text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#E10E75]/45 text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     title="Quản Trị Hội (Admin Panel)"
                   >
                     <Shield className="w-3.5 h-3.5 text-[#E10E75] shrink-0" />
@@ -1425,7 +1445,6 @@ export default function App() {
                 activeSeason={prefs.activeSeason}
                 activities={activities}
                 buddyPairs={buddyPairs}
-                countdownToMidnight={localTime.countdownToMidnight}
                 isoWeekLabel={localTime.isoWeekLabel}
                 onSelectSeason={(season: SeasonId) =>
                   setPrefs((prev) => ({ ...prev, activeSeason: season }))
@@ -1522,7 +1541,6 @@ export default function App() {
         <WeeklyTierModal
           t={t}
           member={activeMember}
-          weather={weather}
           localTime={localTime}
           onClose={() => setTierModalOpen(false)}
           onSaveTier={handleSaveTier}

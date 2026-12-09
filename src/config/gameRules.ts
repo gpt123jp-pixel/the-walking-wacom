@@ -1,0 +1,135 @@
+import { SeasonId, SquadId, TierConfig, TierId } from '../types/wacom';
+
+/**
+ * Fixed Geographic & Timezone Configuration — TP. Bắc Ninh (GMT+7)
+ * Used strictly for clock sync (00:00 reset, < 20:00 Golden Hour, 23:59 cutoff)
+ * and reference weather / local weekend meetup suggestions.
+ */
+export const BAC_NINH_COORDS = {
+  lat: 21.1861,
+  lon: 106.0763,
+} as const;
+
+export const BAC_NINH_LAT = BAC_NINH_COORDS.lat;
+export const BAC_NINH_LON = BAC_NINH_COORDS.lon;
+export const BAC_NINH_TIMEZONE = 'Asia/Ho_Chi_Minh';
+export const BAC_NINH_LOCATION_NAME = 'TP. Bắc Ninh';
+
+/**
+ * Core Step & Governance Rules
+ */
+export const MIN_BASE_STEPS = 1000;
+export const MAX_BASE_STEPS = 50000;
+export const MAX_DAILY_STEPS = 200000;
+
+export const ROOKIE_GRACE_DAYS = 3;
+export const GOLDEN_HOUR_CUTOFF = 20; // < 20:00 GMT+7 earns +2 PTS when PASS
+export const DEFAULT_FREEZE_QUOTA = 3; // days / month auto-approved
+export const DEFAULT_BASE_FLEX_PCT = 15; // ±15% vs previous week's daily average
+export const MAX_WEEKLY_EDITS = 2; // Monday edit window limit
+export const TEAM_BONUS_THRESHOLD = 0.8; // >= 80% non-frozen team PASS -> +3 PTS
+
+/**
+ * Gamification Points Breakdown Rules
+ */
+export const PTS_RULES = {
+  basePass: 10,
+  breakthroughStepRatio: 0.2, // every +20% above 100%
+  breakthroughPtsPerStep: 2,
+  breakthroughMaxPts: 6, // capped at 160%+
+  goldenHour: 2,
+  teamBonus: 3,
+  weeklyStreak7: 20,
+  badgeUnlock: 15,
+  consecutiveMissPenalty: -5,
+  consecutiveMissThreshold: 2,
+} as const;
+
+/**
+ * Anti-Cheat Mathematical Anomaly Guardrails
+ */
+export const ANOMALY_STEPS_THRESHOLD = 35000;
+export const ANOMALY_PCT_THRESHOLD = 400;
+
+/**
+ * 2-Tier Image Processing Limits (AI Vision OCR vs Cloud Firestore Storage)
+ */
+export const IMAGE_PIPELINE_LIMITS = {
+  avatarMaxSizePx: 240,
+  avatarInitialQuality: 0.7,
+  avatarMinQuality: 0.45,
+  avatarMaxKB: 26,
+  aiVisionMaxWidthPx: 1280,
+  aiVisionInitialQuality: 0.82,
+  aiVisionMinQuality: 0.62,
+  aiVisionMaxKB: 350,
+  firestoreProofMaxWidthPx: 600,
+  firestoreProofInitialQuality: 0.62,
+  firestoreProofMinQuality: 0.34,
+  firestoreProofTargetKB: 65,
+} as const;
+
+/**
+ * Weekly Competitive Modes (4 Tiers)
+ */
+export const WEEKLY_MODES: Record<TierId, TierConfig> = {
+  chill: {
+    id: 'chill',
+    minPct: 0,
+    maxPct: 2,
+    defaultPct: 1,
+    passBonus: 1,
+    accentColor: '#8FC341',
+  },
+  wellness: {
+    id: 'wellness',
+    minPct: 3,
+    maxPct: 4,
+    defaultPct: 3.5,
+    passBonus: 2,
+    accentColor: '#00ADE3',
+  },
+  standard: {
+    id: 'standard',
+    minPct: 5,
+    maxPct: 6,
+    defaultPct: 5.5,
+    passBonus: 3,
+    accentColor: '#F9D00E',
+  },
+  warrior: {
+    id: 'warrior',
+    minPct: 7,
+    maxPct: 10,
+    defaultPct: 8.5,
+    passBonus: 4,
+    accentColor: '#E10E75',
+  },
+};
+
+export const TIER_CONFIGS = WEEKLY_MODES;
+export const TIER_ORDER: TierId[] = ['chill', 'wellness', 'standard', 'warrior'];
+
+/**
+ * 3-Season Roadmap Metadata
+ */
+export const SEASON_ROADMAP: ReadonlyArray<{
+  id: SeasonId;
+  shortCode: string;
+  accent: string;
+}> = [
+  { id: 'season0', shortCode: 'S0', accent: '#00ADE3' },
+  { id: 'season1', shortCode: 'S1', accent: '#E10E75' },
+  { id: 'season2', shortCode: 'S2', accent: '#8FC341' },
+];
+
+/**
+ * Shared Brand Colors for Squads & Avatars
+ */
+export const SQUAD_COLORS: Record<SquadId, string> = {
+  cyan: '#00ADE3',
+  magenta: '#E10E75',
+  green: '#8FC341',
+};
+
+export const AVATAR_PALETTE = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'] as const;

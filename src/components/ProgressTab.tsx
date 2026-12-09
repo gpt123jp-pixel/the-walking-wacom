@@ -325,7 +325,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                     setMode(m);
                     setSelectedIndex(null);
                   }}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     mode === m
                       ? 'bg-[#00ADE3] text-[#0F1115] font-semibold'
                       : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
@@ -464,7 +464,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                             summary: `${copy.desc} · The Walking Wacom — "${t.slogan}"`,
                           })
                         }
-                        className="p-1.5 rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
                         title={t.feed.shareZalo}
                         aria-label={t.feed.shareZalo}
                       >

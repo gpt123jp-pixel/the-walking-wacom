@@ -33,10 +33,30 @@ import {
   TierId,
   WeeklyHistoryEntry,
 } from '../types/wacom';
-import { getISOWeekInfo, TIER_CONFIGS } from '../utils/scoring';
+import {
+  AVATAR_PALETTE,
+  DEFAULT_BASE_FLEX_PCT,
+  DEFAULT_FREEZE_QUOTA,
+  MAX_BASE_STEPS,
+  MAX_DAILY_STEPS,
+  MIN_BASE_STEPS,
+} from '../config/gameRules';
+import { calculateTodayTarget, getISOWeekInfo, TIER_CONFIGS } from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
 
-const AVATAR_PALETTE = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function sanitizeBoundedInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function sanitizeDateKey(val: unknown, fallback: string): string {
+  if (typeof val === 'string' && DATE_KEY_RE.test(val.trim())) {
+    return val.trim();
+  }
+  return fallback;
+}
 
 export interface FirestoreUserDoc {
   displayName: string;
@@ -719,40 +739,82 @@ export async function saveUserProfileToFirestore(
     ? 'admin'
     : member.accessRole || (member.isAdmin ? 'admin' : 'member');
 
+  const safeBaseSteps = sanitizeBoundedInt(
+    member.week1Capacity,
+    MIN_BASE_STEPS,
+    MAX_BASE_STEPS,
+    5000
+  );
+  const safeTotalPts = sanitizeBoundedInt(totalPts, 0, 10_000_000, 0);
+  const safeMonthlyPts = sanitizeBoundedInt(
+    member.monthlyPts ?? safeTotalPts,
+    0,
+    10_000_000,
+    safeTotalPts
+  );
+  const safeStreak = sanitizeBoundedInt(member.streakDays, 0, 3650, 0);
+  const safeMaxStreak = Math.max(
+    sanitizeBoundedInt(member.maxStreak ?? 0, 0, 3650, 0),
+    safeStreak
+  );
+
   const payload: FirestoreUserDoc = {
     displayName: canonicalName,
     avatarUrl: member.avatarUrl || '',
     role: computedRole,
     jobTitle: member.role,
-    baseSteps: Math.max(1000, member.week1Capacity),
+    baseSteps: safeBaseSteps,
     weeklyMode: member.currentTier,
-    tierGrowthPct: member.tierGrowthPct,
+    tierGrowthPct: sanitizeBoundedInt(member.tierGrowthPct, 0, 50, 10),
     squadColor: squadIdToFirestoreColor(member.squad),
-    totalPts,
-    monthlyPts: member.monthlyPts ?? totalPts,
-    currentStreak: member.streakDays,
-    maxStreak: Math.max(member.maxStreak ?? 0, member.streakDays),
-    weekPassDays: member.weekPassDays,
-    consecutiveMissedDays: member.consecutiveMissedDays,
-    shieldsCount: member.shieldsRemaining,
-    shieldActiveToday: member.shieldActiveToday,
-    bestSingleDayPct: member.bestSingleDayPct,
-    momentsLikesReceived: member.momentsLikesReceived,
-    unlockedBadgeIds: member.unlockedBadgeIds,
-    frozenDates: member.frozenDates || [],
-    customFreezeQuota: member.customFreezeQuota ?? 3,
-    pendingFreezeRequests: member.pendingFreezeRequests || [],
-    customBaseFlexPct: member.customBaseFlexPct ?? 15,
-    weeklyEditCount: member.weeklyEditCount ?? 0,
+    totalPts: safeTotalPts,
+    monthlyPts: safeMonthlyPts,
+    currentStreak: safeStreak,
+    maxStreak: safeMaxStreak,
+    weekPassDays: sanitizeBoundedInt(member.weekPassDays, 0, 7, 0),
+    consecutiveMissedDays: sanitizeBoundedInt(member.consecutiveMissedDays, 0, 365, 0),
+    shieldsCount: sanitizeBoundedInt(member.shieldsRemaining, 0, 99, 0),
+    shieldActiveToday: Boolean(member.shieldActiveToday),
+    bestSingleDayPct: sanitizeBoundedInt(member.bestSingleDayPct, 0, 10000, 0),
+    momentsLikesReceived: sanitizeBoundedInt(member.momentsLikesReceived, 0, 1_000_000, 0),
+    unlockedBadgeIds: Array.isArray(member.unlockedBadgeIds) ? member.unlockedBadgeIds : [],
+    frozenDates: Array.isArray(member.frozenDates)
+      ? member.frozenDates.filter((d) => DATE_KEY_RE.test(d))
+      : [],
+    customFreezeQuota: sanitizeBoundedInt(
+      member.customFreezeQuota ?? DEFAULT_FREEZE_QUOTA,
+      0,
+      31,
+      DEFAULT_FREEZE_QUOTA
+    ),
+    pendingFreezeRequests: Array.isArray(member.pendingFreezeRequests)
+      ? member.pendingFreezeRequests
+      : [],
+    customBaseFlexPct: sanitizeBoundedInt(
+      member.customBaseFlexPct ?? DEFAULT_BASE_FLEX_PCT,
+      5,
+      50,
+      DEFAULT_BASE_FLEX_PCT
+    ),
+    weeklyEditCount: sanitizeBoundedInt(member.weeklyEditCount ?? 0, 0, 20, 0),
     updatedAt: serverTimestamp(),
   };
 
-  if (member.joinedAtDate) payload.joinedAtDate = member.joinedAtDate;
+  if (member.joinedAtDate && DATE_KEY_RE.test(member.joinedAtDate)) {
+    payload.joinedAtDate = member.joinedAtDate;
+  }
   if (member.googleUid) payload.googleUid = member.googleUid;
   if (member.googleEmail) payload.googleEmail = member.googleEmail;
   if (member.pinHash) payload.pinHash = member.pinHash;
   if (member.createdByDeviceId) payload.createdByDeviceId = member.createdByDeviceId;
-  if (member.prevWeekAvgSteps) payload.prevWeekAvgSteps = member.prevWeekAvgSteps;
+  if (typeof member.prevWeekAvgSteps === 'number' && Number.isFinite(member.prevWeekAvgSteps)) {
+    payload.prevWeekAvgSteps = sanitizeBoundedInt(
+      member.prevWeekAvgSteps,
+      MIN_BASE_STEPS,
+      MAX_DAILY_STEPS,
+      safeBaseSteps
+    );
+  }
   if (member.weeklyEditWeekKey) payload.weeklyEditWeekKey = member.weeklyEditWeekKey;
   if (member.adminUnlockedWeekKey) payload.adminUnlockedWeekKey = member.adminUnlockedWeekKey;
   if (options?.isNewUser) {
@@ -792,11 +854,47 @@ export async function adminUpdateUserInFirestore(
 ): Promise<void> {
   if (!db) return;
   const path = `users/${userId}`;
+  const safePatch: Record<string, unknown> = { ...patch };
+  if (patch.baseSteps !== undefined) {
+    safePatch.baseSteps = sanitizeBoundedInt(patch.baseSteps, MIN_BASE_STEPS, MAX_BASE_STEPS, 5000);
+  }
+  if (patch.totalPts !== undefined) {
+    safePatch.totalPts = sanitizeBoundedInt(patch.totalPts, 0, 10_000_000, 0);
+  }
+  if (patch.currentStreak !== undefined) {
+    safePatch.currentStreak = sanitizeBoundedInt(patch.currentStreak, 0, 3650, 0);
+  }
+  if (patch.shieldsCount !== undefined) {
+    safePatch.shieldsCount = sanitizeBoundedInt(patch.shieldsCount, 0, 99, 0);
+  }
+  if (patch.customFreezeQuota !== undefined) {
+    safePatch.customFreezeQuota = sanitizeBoundedInt(
+      patch.customFreezeQuota,
+      0,
+      31,
+      DEFAULT_FREEZE_QUOTA
+    );
+  }
+  if (patch.customBaseFlexPct !== undefined) {
+    safePatch.customBaseFlexPct = sanitizeBoundedInt(
+      patch.customBaseFlexPct,
+      5,
+      50,
+      DEFAULT_BASE_FLEX_PCT
+    );
+  }
+  if (patch.weeklyEditCount !== undefined) {
+    safePatch.weeklyEditCount = sanitizeBoundedInt(patch.weeklyEditCount, 0, 20, 0);
+  }
+  if (patch.frozenDates !== undefined) {
+    safePatch.frozenDates = patch.frozenDates.filter((d) => DATE_KEY_RE.test(d));
+  }
+
   try {
     await setDoc(
       doc(db, 'users', userId),
       {
-        ...patch,
+        ...safePatch,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -822,9 +920,22 @@ export async function submitFreezeRequestInFirestore(params: {
 }): Promise<{ autoApproved: boolean; updatedFrozenDates: string[] }> {
   if (!db) return { autoApproved: false, updatedFrozenDates: params.member.frozenDates || [] };
 
+  const validDates = Array.from(new Set(params.dates.filter((d) => DATE_KEY_RE.test(d)))).sort();
+  const safeStartDate = sanitizeDateKey(params.startDate, validDates[0] || params.startDate);
+  const safeEndDate = sanitizeDateKey(
+    params.endDate,
+    validDates[validDates.length - 1] || safeStartDate
+  );
+  const safeReason = params.reason.trim().slice(0, 240);
+
   const existingFrozen = new Set(params.member.frozenDates || []);
-  const newDates = params.dates.filter((d) => !existingFrozen.has(d));
-  const quota = params.member.customFreezeQuota ?? 3;
+  const newDates = validDates.filter((d) => !existingFrozen.has(d));
+  const quota = sanitizeBoundedInt(
+    params.member.customFreezeQuota ?? DEFAULT_FREEZE_QUOTA,
+    0,
+    31,
+    DEFAULT_FREEZE_QUOTA
+  );
   const usedInMonth = (params.member.frozenDates || []).filter((d) =>
     d.startsWith(params.monthKey)
   ).length;
@@ -834,7 +945,9 @@ export async function submitFreezeRequestInFirestore(params: {
 
   try {
     if (autoApproved) {
-      const merged = Array.from(new Set([...(params.member.frozenDates || []), ...params.dates])).sort();
+      const merged = Array.from(
+        new Set([...(params.member.frozenDates || []), ...validDates])
+      ).sort();
       await setDoc(
         doc(db, 'users', params.member.id),
         {
@@ -847,19 +960,19 @@ export async function submitFreezeRequestInFirestore(params: {
         userId: params.member.id,
         userName: params.member.name,
         eventType: 'freeze_active',
-        message: `${params.member.name} bật chế độ Đóng băng ❄️ (${params.startDate}${
-          params.endDate !== params.startDate ? ` → ${params.endDate}` : ''
-        }): ${params.reason}`,
+        message: `${params.member.name} bật chế độ Đóng băng ❄️ (${safeStartDate}${
+          safeEndDate !== safeStartDate ? ` → ${safeEndDate}` : ''
+        }): ${safeReason}`,
         createdAt: serverTimestamp(),
       } satisfies FirestoreActivityDoc);
       return { autoApproved: true, updatedFrozenDates: merged };
     } else {
       const reqItem: FreezeRequest = {
         id: `fr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        startDate: params.startDate,
-        endDate: params.endDate,
-        dates: params.dates,
-        reason: params.reason,
+        startDate: safeStartDate,
+        endDate: safeEndDate,
+        dates: validDates,
+        reason: safeReason,
         createdAt: new Date().toISOString(),
         status: 'pending',
       };
@@ -928,8 +1041,16 @@ export async function submitStepsToFirestore(params: {
     nextUnlockedBadgeIds,
   } = params;
 
-  const logId = `${member.id}_${logDate}`;
-  const monthKey = logDate.slice(0, 7);
+  const safeLogDate = sanitizeDateKey(logDate, new Date().toISOString().slice(0, 10));
+  const safeIsoWeek = sanitizeBoundedInt(isoWeek, 1, 53, 1);
+  const safeSteps = sanitizeBoundedInt(steps, 0, MAX_DAILY_STEPS, 0);
+  const safeTargetSteps = sanitizeBoundedInt(targetSteps, MIN_BASE_STEPS, MAX_DAILY_STEPS, 5000);
+  const safePctAchieved = sanitizeBoundedInt(pctAchieved, 0, 10000, 0);
+  const safePtsEarned = sanitizeBoundedInt(ptsEarned, -50, 500, 0);
+  const safeSubmittedHour = sanitizeBoundedInt(submittedHour, 0, 23, 12);
+
+  const logId = `${member.id}_${safeLogDate}`;
+  const monthKey = safeLogDate.slice(0, 7);
   const logRef = doc(db, 'dailyLogs', logId);
   const userRef = doc(db, 'users', member.id);
 
@@ -944,10 +1065,10 @@ export async function submitStepsToFirestore(params: {
       const previousPtsEarnedToday = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
       const previousPctAchieved = existingLog ? Number(existingLog.pctAchieved) || 0 : 0;
       const previousWasPassed = previousPctAchieved >= 100;
-      const nowPassed = pctAchieved >= 100;
+      const nowPassed = safePctAchieved >= 100;
 
       // Exact idempotent delta — works for both upward updates and Admin downward corrections!
-      const ptsDelta = ptsEarned - previousPtsEarnedToday;
+      const ptsDelta = safePtsEarned - previousPtsEarnedToday;
 
       const currentTotalPts = existingUser ? Number(existingUser.totalPts) || 0 : member.baseCareerPts;
       const currentMonthlyPts = existingUser
@@ -979,23 +1100,25 @@ export async function submitStepsToFirestore(params: {
 
       // If Admin corrects down an erroneously inflated single-day % (like 49,149 -> 3,621), fix bestSingleDayPct too
       const nextBestPct =
-        isAdminCorrection && previousPctAchieved >= currentBestPct && pctAchieved < currentBestPct
-          ? pctAchieved
-          : Math.max(currentBestPct, pctAchieved);
+        isAdminCorrection && previousPctAchieved >= currentBestPct && safePctAchieved < currentBestPct
+          ? safePctAchieved
+          : Math.max(currentBestPct, safePctAchieved);
 
       const logPayload: FirestoreDailyLogDoc = {
         userId: member.id,
         userName: member.name,
-        logDate,
-        isoWeek,
+        logDate: safeLogDate,
+        isoWeek: safeIsoWeek,
         monthKey,
-        steps,
-        targetSteps,
-        pctAchieved,
-        ptsEarned,
-        submittedHour: isAdminCorrection ? existingLog?.submittedHour ?? submittedHour : submittedHour,
+        steps: safeSteps,
+        targetSteps: safeTargetSteps,
+        pctAchieved: safePctAchieved,
+        ptsEarned: safePtsEarned,
+        submittedHour: isAdminCorrection
+          ? existingLog?.submittedHour ?? safeSubmittedHour
+          : safeSubmittedHour,
         proofImageUrl: proofImageUrl ?? existingLog?.proofImageUrl ?? '',
-        proofSizeKB: proofSizeKB ?? existingLog?.proofSizeKB ?? 0,
+        proofSizeKB: sanitizeBoundedInt(proofSizeKB ?? existingLog?.proofSizeKB ?? 0, 0, 5000, 0),
         isDateVerified: isDateVerified ?? existingLog?.isDateVerified ?? true,
         ocrDateStatus: ocrDateStatus ?? existingLog?.ocrDateStatus,
         ocrDateText: ocrDateText ?? existingLog?.ocrDateText ?? '',
@@ -1012,7 +1135,7 @@ export async function submitStepsToFirestore(params: {
           currentStreak: nextStreak,
           maxStreak: Math.max(currentMaxStreak, nextStreak),
           weekPassDays: nextWeekPassDays,
-          consecutiveMissedDays: steps > 0 ? 0 : existingUser?.consecutiveMissedDays ?? 0,
+          consecutiveMissedDays: safeSteps > 0 ? 0 : existingUser?.consecutiveMissedDays ?? 0,
           bestSingleDayPct: nextBestPct,
           unlockedBadgeIds: nextUnlockedBadgeIds,
           updatedAt: serverTimestamp(),
@@ -1029,10 +1152,10 @@ export async function submitStepsToFirestore(params: {
       eventType: 'step_update',
       message:
         adminCorrectionMessage ||
-        `${member.name} logged ${steps.toLocaleString()} steps (${pctAchieved}%)`,
-      steps,
-      percent: pctAchieved,
-      pts: ptsEarned,
+        `${member.name} logged ${safeSteps.toLocaleString()} steps (${safePctAchieved}%)`,
+      steps: safeSteps,
+      percent: safePctAchieved,
+      pts: safePtsEarned,
       imageUrl: proofImageUrl || '',
       isDateVerified: isDateVerified ?? true,
       ocrDateStatus,
@@ -1073,29 +1196,34 @@ export async function createMomentInFirestore(params: {
   totalPtsAfter: number;
 }): Promise<void> {
   if (!db) return;
+  const safeStepsTag = sanitizeBoundedInt(params.stepsTag, 0, MAX_DAILY_STEPS, 0);
+  const safeImageSizeKB = sanitizeBoundedInt(params.imageSizeKB ?? 0, 0, 5000, 0);
+  const safeTotalPtsAfter = sanitizeBoundedInt(params.totalPtsAfter, 0, 10_000_000, 0);
+  const safeCaption = params.caption.trim().slice(0, 500);
+  const safeLocation = params.locationText.trim().slice(0, 120);
   try {
     await addDoc(collection(db, 'moments'), {
       userId: params.member.id,
       userName: params.member.name,
       userAvatar: params.member.avatarUrl || '',
-      caption: params.caption,
+      caption: safeCaption,
       imageUrl: params.imageUrl,
-      imageSizeKB: params.imageSizeKB ?? 0,
-      locationText: params.locationText,
-      stepsTag: params.stepsTag,
+      imageSizeKB: safeImageSizeKB,
+      locationText: safeLocation,
+      stepsTag: safeStepsTag,
       likesCount: 1,
       likedBy: [params.member.id],
       createdAt: serverTimestamp(),
     } satisfies FirestoreMomentDoc);
 
-    await saveUserProfileToFirestore(params.member.id, params.member, params.totalPtsAfter);
+    await saveUserProfileToFirestore(params.member.id, params.member, safeTotalPtsAfter);
 
     await addDoc(collection(db, 'activityFeed'), {
       userId: params.member.id,
       userName: params.member.name,
       eventType: 'moment_post',
-      message: `${params.member.name} shared a trail moment at ${params.locationText}`,
-      steps: params.stepsTag,
+      message: `${params.member.name} shared a trail moment at ${safeLocation}`,
+      steps: safeStepsTag,
       imageUrl: params.imageUrl,
       createdAt: serverTimestamp(),
     } satisfies FirestoreActivityDoc);
@@ -1302,7 +1430,7 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
     if (m.todaySteps > 0) {
       const logId = `${m.id}_${logDate}`;
       const logRef = doc(db!, 'dailyLogs', logId);
-      const target = Math.round(m.week1Capacity * (1 + m.tierGrowthPct / 100) * 1.05);
+      const target = calculateTodayTarget(m);
       const pct = Math.round((m.todaySteps / Math.max(1, target)) * 100);
       batch.set(
         logRef,

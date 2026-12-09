@@ -24,7 +24,7 @@ export default defineConfig(() => {
           name: 'The Walking Wacom',
           short_name: 'Walking Wacom',
           description:
-            'You Never Walk Alone — Ứng dụng thi đua bước chân nội bộ Wacom tích hợp thời tiết GPS, AI OCR và Cloud Firestore.',
+            'You Never Walk Alone — Ứng dụng thi đua bước chân nội bộ Wacom tại TP. Bắc Ninh, tích hợp AI Vision OCR và Cloud Firestore.',
           theme_color: '#111215',
           background_color: '#111215',
           display: 'standalone',

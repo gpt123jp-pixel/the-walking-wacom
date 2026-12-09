@@ -23,6 +23,7 @@ import {
   TierId,
   WeatherData,
 } from '../types/wacom';
+import { SEASON_ROADMAP, SQUAD_COLORS, TEAM_BONUS_THRESHOLD } from '../config/gameRules';
 import {
   calculateMemberTodayBreakdown,
   getMemberTotalPts,
@@ -33,6 +34,7 @@ import {
   TIER_ORDER,
 } from '../utils/scoring';
 import { buildTeamOverviewCanvas } from '../utils/shareOneTap';
+import { MidnightCountdown } from './MidnightCountdown';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
 interface FeedTabProps {
@@ -44,18 +46,11 @@ interface FeedTabProps {
   activeSeason: SeasonId;
   activities: ActivityEvent[];
   buddyPairs: BuddyPair[];
-  countdownToMidnight: string;
   isoWeekLabel: string;
   onSelectSeason: (season: SeasonId) => void;
   onDeployShield: (pairId: string, targetMemberId: string) => void;
   onShare: (payload: SharePayload) => void;
 }
-
-const SQUAD_COLORS: Record<SquadId, string> = {
-  cyan: '#00ADE3',
-  magenta: '#E10E75',
-  green: '#8FC341',
-};
 
 export const FeedTab: React.FC<FeedTabProps> = ({
   t,
@@ -66,7 +61,6 @@ export const FeedTab: React.FC<FeedTabProps> = ({
   activeSeason,
   activities,
   buddyPairs,
-  countdownToMidnight,
   isoWeekLabel,
   onSelectSeason,
   onDeployShield,
@@ -81,8 +75,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
     const passedCount = activeMembersToday.filter((m) => isMemberPassedToday(m, weather)).length;
     const totalCount = activeMembersToday.length;
     const passRate = totalCount > 0 ? passedCount / totalCount : 0;
-    const bonusActive = totalCount > 0 && passRate >= 0.8;
-    const neededFor80 = Math.max(0, Math.ceil(totalCount * 0.8) - passedCount);
+    const bonusActive = totalCount > 0 && passRate >= TEAM_BONUS_THRESHOLD;
+    const neededFor80 = Math.max(0, Math.ceil(totalCount * TEAM_BONUS_THRESHOLD) - passedCount);
     return { passedCount, totalCount, frozenCount, passRate, bonusActive, neededFor80 };
   }, [members, weather, todayDateKey]);
 
@@ -213,7 +207,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           <div>
             <h2 className="text-base font-semibold text-[#F2F4F8]">{t.feed.teamOverview}</h2>
             <p className="text-xs text-[#9AA3B5] mt-0.5 font-mono tabular-nums">
-              {t.feed.resetMidnightNote} · {t.weather.resetIn} {countdownToMidnight}
+              {t.feed.resetMidnightNote} · {t.weather.resetIn}{' '}
+              <MidnightCountdown timezone={weather.timezone} />
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -395,15 +390,15 @@ export const FeedTab: React.FC<FeedTabProps> = ({
         </div>
 
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {(['season0', 'season1', 'season2'] as SeasonId[]).map((sid, idx) => {
-            const sCopy = t.feed.seasons[sid];
-            const active = activeSeason === sid;
-            const accent = idx === 0 ? '#00ADE3' : idx === 1 ? '#E10E75' : '#8FC341';
+          {SEASON_ROADMAP.map((season) => {
+            const sCopy = t.feed.seasons[season.id];
+            const active = activeSeason === season.id;
+            const accent = season.accent;
             return (
               <button
-                key={sid}
+                key={season.id}
                 type="button"
-                onClick={() => onSelectSeason(sid)}
+                onClick={() => onSelectSeason(season.id)}
                 style={active ? { borderColor: accent } : undefined}
                 className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                   active
@@ -415,7 +410,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                   <span style={{ color: active ? accent : '#9AA3B5' }} className="font-semibold">
                     {sCopy.dateTag}
                   </span>
-                  <span className="text-[#6B7280]">S{idx}</span>
+                  <span className="text-[#6B7280]">{season.shortCode}</span>
                 </div>
                 <div className="mt-1 text-sm font-semibold text-[#F2F4F8] truncate">
                   {sCopy.title}
@@ -744,7 +739,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                           summary: `${t.tiers[member.currentTier].name} · Streak ${member.streakDays}d · "${t.slogan}"`,
                         })
                       }
-                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer"
                       aria-label={t.feed.shareZalo}
                     >
                       <Share2 className="w-3.5 h-3.5" />
@@ -847,7 +842,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                           fileName: `TheWalkingWacom_Activity_${actor.name.replace(/\s+/g, '')}.png`,
                         })
                       }
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
                       title={t.feed.shareZalo}
                       aria-label={t.feed.shareZalo}
                     >
@@ -895,7 +890,7 @@ const HonorCard: React.FC<{
       <button
         type="button"
         onClick={onShare}
-        className="p-1.5 rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
+        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
         aria-label="Share honor"
       >
         <Share2 className="w-3.5 h-3.5" />
@@ -922,7 +917,7 @@ const FilterBtn: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+    className={`min-h-[40px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
       active
         ? 'bg-[#00ADE3] text-[#0F1115] font-semibold'
         : 'bg-[#0F1115] text-[#9AA3B5] hover:text-[#F2F4F8] border border-[#262A34]'

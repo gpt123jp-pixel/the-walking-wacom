@@ -146,6 +146,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
       setAvatarKB(res.sizeKB);
     } catch {
       // ignore invalid image
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -468,7 +470,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         value={memberSearch}
                         onChange={(e) => setMemberSearch(e.target.value)}
                         placeholder="Tìm tên của bạn..."
-                        className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+                        className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
                       />
                     </div>
 
@@ -724,7 +726,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                           }}
                           placeholder={t.modals.displayNamePlaceholder}
                           required
-                          className="w-full min-h-[48px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
                         />
                       </div>
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -24,6 +24,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  ANOMALY_PCT_THRESHOLD,
+  ANOMALY_STEPS_THRESHOLD,
+  MAX_DAILY_STEPS,
+  MIN_BASE_STEPS,
+} from '../config/gameRules';
 import { Translations } from '../i18n/translations';
 import { isProtectedRootAlexMember } from '../lib/firestoreSync';
 import { AccessRole, FreezeRequest, Member, WeatherData } from '../types/wacom';
@@ -232,7 +238,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   const handleSaveStepEdit = async () => {
     if (!stepEditTarget) return;
-    const parsed = Math.max(0, Math.min(200000, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0));
+    const parsed = Math.max(
+      0,
+      Math.min(MAX_DAILY_STEPS, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0)
+    );
     setSavingStepEdit(true);
     try {
       await onAdminEditTodaySteps(stepEditTarget, parsed);
@@ -245,7 +254,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   const stepEditPreview = useMemo(() => {
     if (!stepEditTarget) return null;
-    const parsed = Math.max(0, Math.min(200000, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0));
+    const parsed = Math.max(
+      0,
+      Math.min(MAX_DAILY_STEPS, parseInt(stepEditValue.replace(/[^0-9]/g, ''), 10) || 0)
+    );
     const targetSteps = getTodayTargetSteps(stepEditTarget, weather);
     const activeMembers = members.filter((m) => !isMemberFrozenOnDate(m, todayDateKey));
     const passedCount = activeMembers.filter((m) => {
@@ -289,7 +301,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     try {
       await onAdminUpdateMember(editingMemberId, {
         accessRole: editingTargetIsRootAlex ? 'admin' : editRole,
-        week1Capacity: Math.max(1000, parseInt(editBaseSteps, 10) || 1000),
+        week1Capacity: Math.max(MIN_BASE_STEPS, parseInt(editBaseSteps, 10) || MIN_BASE_STEPS),
         baseCareerPts: Math.max(0, parseInt(editPts, 10) || 0),
         streakDays: Math.max(0, parseInt(editStreak, 10) || 0),
         shieldsRemaining: Math.max(0, parseInt(editShields, 10) || 0),
@@ -523,7 +535,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={() => setSection('members')}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'members'
                   ? 'bg-[#00ADE3] text-[#0F1115]'
                   : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
@@ -536,7 +548,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={() => setSection('freeze')}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'freeze'
                   ? 'bg-[#F9D00E] text-[#0F1115]'
                   : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
@@ -552,7 +564,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={() => setSection('season')}
-              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'season'
                   ? 'bg-[#E10E75] text-white'
                   : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
@@ -583,7 +595,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Tìm tên thành viên hoặc vai trò..."
-                    className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+                    className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
                   />
                 </div>
 
@@ -816,10 +828,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       <label className="text-[#9AA3B5] block mb-1">Base Steps (≥1000)</label>
                       <input
                         type="number"
-                        min={1000}
+                        min={MIN_BASE_STEPS}
                         value={editBaseSteps}
                         onChange={(e) => setEditBaseSteps(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                       />
                     </div>
                     <div>
@@ -829,7 +841,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         min={0}
                         value={editPts}
                         onChange={(e) => setEditPts(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                       />
                     </div>
                     <div>
@@ -839,7 +851,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         min={0}
                         value={editStreak}
                         onChange={(e) => setEditStreak(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                       />
                     </div>
                     <div>
@@ -849,7 +861,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         min={0}
                         value={editShields}
                         onChange={(e) => setEditShields(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                       />
                     </div>
                   </div>
@@ -957,14 +969,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onAdminReviewFreezeRequest(member, req, true)}
-                            className="min-h-[38px] px-3.5 rounded-lg bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs cursor-pointer"
                           >
                             Duyệt ❄️
                           </button>
                           <button
                             type="button"
                             onClick={() => onAdminReviewFreezeRequest(member, req, false)}
-                            className="min-h-[38px] px-3.5 rounded-lg bg-[#171A21] border border-[#E10E75]/50 text-[#E10E75] font-semibold text-xs cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-[#171A21] border border-[#E10E75]/50 text-[#E10E75] font-semibold text-xs cursor-pointer"
                           >
                             Từ chối
                           </button>
@@ -986,7 +998,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   <select
                     value={freezeTargetId}
                     onChange={(e) => setFreezeTargetId(e.target.value)}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-sm text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm text-[#F2F4F8]"
                   >
                     {members.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -1001,14 +1013,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       setFreezeStart(e.target.value);
                       if (e.target.value > freezeEnd) setFreezeEnd(e.target.value);
                     }}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-sm font-mono text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                   />
                   <input
                     type="date"
                     min={freezeStart}
                     value={freezeEnd}
                     onChange={(e) => setFreezeEnd(e.target.value)}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-sm font-mono text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
                   />
                 </div>
 
@@ -1128,7 +1140,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                 weeklyEditCount: 0,
                               })
                             }
-                            className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                            className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                               isUnlocked
                                 ? 'bg-[#8FC341]/15 border-[#8FC341] text-[#8FC341]'
                                 : 'bg-[#171A21] border-[#262A34] hover:border-[#F9D00E] text-[#F9E8C4]'
@@ -1235,7 +1247,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       value={resetKeyword}
                       onChange={(e) => setResetKeyword(e.target.value)}
                       placeholder="Nhập chữ RESET..."
-                      className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#E10E75] focus:outline-none text-sm font-mono uppercase tracking-wider text-[#F2F4F8]"
+                      className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#E10E75] focus:outline-none text-base sm:text-sm font-mono uppercase tracking-wider text-[#F2F4F8]"
                     />
                     <button
                       type="button"
@@ -1439,6 +1451,15 @@ const SwipeableMemberRow: React.FC<{
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isProtected || multiSelectMode) return;
     if ((e.target as HTMLElement).closest('button, input, a')) return;
@@ -1514,7 +1535,8 @@ const SwipeableMemberRow: React.FC<{
   const frozenToday = isMemberFrozenOnDate(member, todayDateKey);
   const todayTarget = getTodayTargetSteps(member, weather);
   const todayPct = todayTarget > 0 ? Math.round((member.todaySteps / todayTarget) * 100) : 0;
-  const hasAnomalousTodaySteps = member.todaySteps > 35000 || todayPct > 400;
+  const hasAnomalousTodaySteps =
+    member.todaySteps > ANOMALY_STEPS_THRESHOLD || todayPct > ANOMALY_PCT_THRESHOLD;
 
   return (
     <div className="relative rounded-2xl overflow-hidden bg-[#DC2626] select-none">
@@ -1559,7 +1581,7 @@ const SwipeableMemberRow: React.FC<{
               type="button"
               disabled={isProtected}
               onClick={onToggleSelect}
-              className={`min-h-[40px] min-w-[36px] flex items-center justify-center shrink-0 ${
+              className={`min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0 ${
                 isProtected ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
               }`}
               title={isProtected ? 'Tài khoản gốc Alex được bảo vệ' : 'Chọn thành viên'}
@@ -1647,7 +1669,7 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onEditTodaySteps}
-            className="min-h-[36px] px-2.5 rounded-xl bg-[#8FC341]/15 hover:bg-[#8FC341]/25 border border-[#8FC341]/55 text-xs font-semibold text-[#8FC341] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-[#8FC341]/15 hover:bg-[#8FC341]/25 border border-[#8FC341]/55 text-xs font-semibold text-[#8FC341] flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Sửa trực tiếp số bước hôm nay và tự động tính lại % Target + điểm PTS"
           >
             <Pencil className="w-3.5 h-3.5 shrink-0" />
@@ -1657,7 +1679,7 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onResetPin}
-            className="min-h-[36px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Đặt lại Mã PIN 4 số"
           >
             <KeyRound className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
@@ -1667,7 +1689,7 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onResetPoints}
-            className="min-h-[36px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#F9D00E]/40 text-xs font-semibold text-[#F9D00E] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#F9D00E]/40 text-xs font-semibold text-[#F9D00E] flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Reset điểm & đặt lại 3 ngày đầu tân binh cho riêng thành viên này"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
@@ -1677,7 +1699,7 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onEdit}
-            className="min-h-[36px] px-2.5 rounded-xl bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
           >
             Sửa
           </button>

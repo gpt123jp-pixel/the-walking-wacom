@@ -34,8 +34,8 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function createServer() {
   const app = express();
-  // Allow full-quality original photos (up to ~4MB raw -> ~6MB base64) for crisp AI Vision OCR
-  app.use(express.json({ limit: '10mb' }));
+  // Client compresses AI Vision uploads to <= 350KB; cap body safely at 6mb
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, ocrReady: Boolean(getGeminiClient()) });
@@ -54,8 +54,8 @@ async function createServer() {
         return;
       }
 
-      if (body.imageDataUrl.length > 9_000_000) {
-        res.status(413).json({ error: 'Image payload too large' });
+      if (body.imageDataUrl.length > 4_500_000) {
+        res.status(413).json({ error: 'Ảnh vượt giới hạn dung lượng', code: 'PAYLOAD_TOO_LARGE' });
         return;
       }
 
@@ -413,7 +413,7 @@ async function createServer() {
         return;
       }
       res.status(500).json({
-        error: msg.slice(0, 140),
+        error: 'Máy chủ AI gặp sự cố tạm thời, vui lòng thử lại',
         code: 'OCR_SERVER_ERROR',
       });
     }

@@ -249,7 +249,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t.moments.captionPlaceholder}
             required
-            className="w-full px-4 py-3 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+            className="w-full px-4 py-3 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -258,7 +258,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               value={location}
               onChange={(e) => setLocation(e.target.value)}
               placeholder={t.moments.locationPlaceholder}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm text-[#F2F4F8]"
+              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
             />
             <input
               type="number"
@@ -266,7 +266,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               value={stepsTag}
               onChange={(e) => setStepsTag(e.target.value)}
               placeholder={t.moments.stepsTagLabel}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-sm font-mono tabular-nums text-[#F2F4F8]"
+              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm font-mono tabular-nums text-[#F2F4F8]"
             />
           </div>
 

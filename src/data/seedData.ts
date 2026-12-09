@@ -103,9 +103,9 @@ export function createInitialAppState(): AppState {
   }> = [
     {
       id: 'm1',
-      name: 'Alex Truong',
+      name: 'Alex',
       role: 'Team Lead · Admin',
-      initials: 'AT',
+      initials: 'AX',
       avatarColor: '#00ADE3',
       squad: 'cyan',
       week1Capacity: 6500,

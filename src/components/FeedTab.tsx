@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Flame,
   Heart,
   Share2,
   Shield,
   ShieldCheck,
+  Snowflake,
   TrendingUp,
   Trophy,
   Users,
@@ -25,10 +27,12 @@ import {
   calculateMemberTodayBreakdown,
   getMemberTotalPts,
   getTodayTargetSteps,
+  isMemberFrozenOnDate,
   isMemberPassedToday,
   TIER_CONFIGS,
   TIER_ORDER,
 } from '../utils/scoring';
+import { buildTeamOverviewCanvas } from '../utils/shareOneTap';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
 interface FeedTabProps {
@@ -36,6 +40,7 @@ interface FeedTabProps {
   members: Member[];
   activeMember: Member;
   weather: WeatherData;
+  todayDateKey: string;
   activeSeason: SeasonId;
   activities: ActivityEvent[];
   buddyPairs: BuddyPair[];
@@ -57,6 +62,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
   members,
   activeMember,
   weather,
+  todayDateKey,
   activeSeason,
   activities,
   buddyPairs,
@@ -68,28 +74,41 @@ export const FeedTab: React.FC<FeedTabProps> = ({
 }) => {
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | TierId | SquadId>('all');
 
+  // Exclude frozen members from Team Bonus (>=80%) denominator!
   const teamStats = useMemo(() => {
-    const passedCount = members.filter((m) => isMemberPassedToday(m, weather)).length;
-    const totalCount = members.length;
+    const activeMembersToday = members.filter((m) => !isMemberFrozenOnDate(m, todayDateKey));
+    const frozenCount = members.length - activeMembersToday.length;
+    const passedCount = activeMembersToday.filter((m) => isMemberPassedToday(m, weather)).length;
+    const totalCount = activeMembersToday.length;
     const passRate = totalCount > 0 ? passedCount / totalCount : 0;
-    const bonusActive = passRate >= 0.8;
+    const bonusActive = totalCount > 0 && passRate >= 0.8;
     const neededFor80 = Math.max(0, Math.ceil(totalCount * 0.8) - passedCount);
-    return { passedCount, totalCount, passRate, bonusActive, neededFor80 };
-  }, [members, weather]);
+    return { passedCount, totalCount, frozenCount, passRate, bonusActive, neededFor80 };
+  }, [members, weather, todayDateKey]);
 
   const enrichedMembers = useMemo(() => {
     return members.map((m) => {
       const target = getTodayTargetSteps(m, weather);
-      const breakdown = calculateMemberTodayBreakdown(m, weather, teamStats.passRate);
-      const totalPts = getMemberTotalPts(m, weather, teamStats.passRate);
+      const isFrozen = isMemberFrozenOnDate(m, todayDateKey);
+      const breakdown = calculateMemberTodayBreakdown(
+        m,
+        weather,
+        teamStats.passRate,
+        undefined,
+        undefined,
+        0,
+        todayDateKey
+      );
+      const totalPts = getMemberTotalPts(m, weather, teamStats.passRate, todayDateKey);
       return {
         member: m,
         target,
+        isFrozen,
         breakdown,
         totalPts,
       };
     });
-  }, [members, weather, teamStats.passRate]);
+  }, [members, weather, teamStats.passRate, todayDateKey]);
 
   // Squad standings for Season 1
   const squadStandings = useMemo(() => {
@@ -97,11 +116,14 @@ export const FeedTab: React.FC<FeedTabProps> = ({
     return squads
       .map((sq) => {
         const list = enrichedMembers.filter((e) => e.member.squad === sq);
+        const activeList = list.filter((e) => !e.isFrozen);
         const totalPts = list.reduce((acc, e) => acc + e.totalPts, 0);
-        const passCount = list.filter((e) => e.breakdown.passed).length;
+        const passCount = activeList.filter((e) => e.breakdown.passed).length;
         const avgPct =
-          list.length > 0
-            ? Math.round(list.reduce((acc, e) => acc + e.breakdown.percent, 0) / list.length)
+          activeList.length > 0
+            ? Math.round(
+                activeList.reduce((acc, e) => acc + e.breakdown.percent, 0) / activeList.length
+              )
             : 0;
         return {
           id: sq,
@@ -112,7 +134,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
               : sq === 'magenta'
               ? t.feed.squadMagenta
               : t.feed.squadGreen,
-          count: list.length,
+          count: activeList.length,
           passCount,
           totalPts,
           avgPct,
@@ -143,7 +165,11 @@ export const FeedTab: React.FC<FeedTabProps> = ({
   const sortedLeaderboard = useMemo(() => {
     const filtered = enrichedMembers.filter((e) => {
       if (leaderboardFilter === 'all') return true;
-      if (leaderboardFilter === 'cyan' || leaderboardFilter === 'magenta' || leaderboardFilter === 'green') {
+      if (
+        leaderboardFilter === 'cyan' ||
+        leaderboardFilter === 'magenta' ||
+        leaderboardFilter === 'green'
+      ) {
         return e.member.squad === leaderboardFilter;
       }
       return e.member.currentTier === leaderboardFilter;
@@ -193,17 +219,34 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                const canvas = buildTeamOverviewCanvas({
+                  members: chartMembers.map((item) => ({
+                    member: item.member,
+                    percent: item.breakdown.percent,
+                    passed: item.breakdown.passed,
+                    isFrozen: item.isFrozen,
+                  })),
+                  passedCount: teamStats.passedCount,
+                  totalCount: teamStats.totalCount,
+                  frozenCount: teamStats.frozenCount,
+                  passRate: teamStats.passRate,
+                  isoWeekLabel,
+                  dateKey: todayDateKey,
+                  temperature: weather.temperature,
+                });
                 onShare({
                   title: `${t.feed.teamOverview} · ${isoWeekLabel}`,
                   highlight: `${teamStats.passedCount}/${teamStats.totalCount} PASS (${Math.round(
                     teamStats.passRate * 100
-                  )}%) · ${teamStats.bonusActive ? '+3 PTS Team Bonus!' : ''}`,
-                  summary: `The Walking Wacom — "${t.slogan}" · ${weather.locationName} (${weather.temperature.toFixed(
+                  )}%)${teamStats.bonusActive ? ' · +3 PTS Team Bonus!' : ''}`,
+                  summary: `The Walking Wacom — "${t.slogan}" · TP. Bắc Ninh (${weather.temperature.toFixed(
                     1
                   )}°C)`,
-                })
-              }
+                  canvas,
+                  fileName: `TheWalkingWacom_Team_${todayDateKey}.png`,
+                });
+              }}
               className="min-h-[42px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Share2 className="w-3.5 h-3.5 text-[#00ADE3]" />
@@ -212,25 +255,32 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
         </div>
 
-        {/* Team Bonus 80% Progress Strip */}
+        {/* Team Bonus 80% Progress Strip (Frozen members excluded from denominator) */}
         <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 font-medium">
-            <Users className={`w-4 h-4 ${teamStats.bonusActive ? 'text-[#8FC341]' : 'text-[#00ADE3]'}`} />
+            <Users
+              className={`w-4 h-4 ${teamStats.bonusActive ? 'text-[#8FC341]' : 'text-[#00ADE3]'}`}
+            />
             <span className={teamStats.bonusActive ? 'text-[#8FC341]' : 'text-[#F2F4F8]'}>
               {teamStats.bonusActive
                 ? t.feed.teamBonusUnlocked
                 : `${t.feed.teamBonusNeeded} (+${teamStats.neededFor80})`}
             </span>
           </div>
-          <div className="font-mono tabular-nums text-[#F9E8C4] font-semibold">
-            {teamStats.passedCount} / {teamStats.totalCount} PASS ({Math.round(teamStats.passRate * 100)}%)
+          <div className="font-mono tabular-nums text-[#F9E8C4] font-semibold flex items-center gap-2">
+            <span>
+              {teamStats.passedCount} / {teamStats.totalCount} PASS (
+              {Math.round(teamStats.passRate * 100)}%)
+            </span>
+            {teamStats.frozenCount > 0 && (
+              <span className="text-[#00ADE3]">· ❄️ {teamStats.frozenCount} đóng băng</span>
+            )}
           </div>
         </div>
 
-        {/* Horizontal Scrollable Mobile / Full Desktop Ascending Bar Chart (Low -> High, Left -> Right) */}
+        {/* Horizontal Scrollable Mobile / Full Desktop Bar Chart */}
         <div className="overflow-x-auto pb-2">
           <div className="min-w-[560px] pt-2">
-            {/* Bar Plot Area with exact 100% PASS reference line */}
             <div className="relative h-52 flex items-end gap-2">
               <div
                 style={{ bottom: `${(100 / effectiveMaxPct) * 100}%` }}
@@ -241,11 +291,13 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                 </span>
               </div>
 
-              {chartMembers.map(({ member, breakdown }) => {
+              {chartMembers.map(({ member, breakdown, isFrozen }) => {
                 const rawBarH = (breakdown.percent / effectiveMaxPct) * 100;
                 const barH = breakdown.percent > 0 ? Math.max(4, Math.min(88, rawBarH)) : 2.5;
                 const isMe = member.id === activeMember.id;
-                const barColor = isMe
+                const barColor = isFrozen
+                  ? '#00ADE3'
+                  : isMe
                   ? breakdown.passed
                     ? SQUAD_COLORS[member.squad]
                     : '#F9D00E'
@@ -264,10 +316,14 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                   >
                     <span
                       className={`text-[10px] font-mono tabular-nums mb-1 leading-none ${
-                        isMe ? 'text-[#F9D00E] font-bold' : 'text-[#9AA3B5]'
+                        isFrozen
+                          ? 'text-[#00ADE3] font-bold'
+                          : isMe
+                          ? 'text-[#F9D00E] font-bold'
+                          : 'text-[#9AA3B5]'
                       }`}
                     >
-                      {breakdown.percent}%
+                      {isFrozen ? '❄️' : `${breakdown.percent}%`}
                     </span>
                     <div
                       style={{
@@ -277,6 +333,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                       className={`w-full max-w-[30px] rounded-t-md transition-all duration-300 ${
                         isMe
                           ? 'ring-2 ring-[#F9E8C4] shadow-[0_0_14px_rgba(249,208,14,0.35)]'
+                          : isFrozen
+                          ? 'opacity-50'
                           : 'opacity-90'
                       }`}
                     />
@@ -285,7 +343,6 @@ export const FeedTab: React.FC<FeedTabProps> = ({
               })}
             </div>
 
-            {/* Aligned Name Labels Row */}
             <div className="mt-2 flex items-start gap-2">
               {chartMembers.map(({ member }) => {
                 const isMe = member.id === activeMember.id;
@@ -317,7 +374,9 @@ export const FeedTab: React.FC<FeedTabProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#262A34]">
           <div>
             <h2 className="text-base font-semibold text-[#F2F4F8]">{t.feed.seasonRoadmap}</h2>
-            <p className="text-xs text-[#9AA3B5] mt-0.5">{t.feed.seasons[activeSeason].subtitle}</p>
+            <p className="text-xs text-[#9AA3B5] mt-0.5">
+              {t.feed.seasons[activeSeason].subtitle}
+            </p>
           </div>
           <button
             type="button"
@@ -335,7 +394,6 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </button>
         </div>
 
-        {/* 3-Season Interactive Tabs */}
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {(['season0', 'season1', 'season2'] as SeasonId[]).map((sid, idx) => {
             const sCopy = t.feed.seasons[sid];
@@ -368,7 +426,6 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           })}
         </div>
 
-        {/* Dynamic Season Panel */}
         <div className="mt-5 pt-4 border-t border-[#262A34]">
           {activeSeason === 'season0' && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -380,7 +437,9 @@ export const FeedTab: React.FC<FeedTabProps> = ({
               </div>
               <div className="text-left sm:text-right font-mono tabular-nums shrink-0">
                 <div className="text-xs text-[#9AA3B5]">{t.progress.isoWeekLabel}</div>
-                <div className="text-xl font-bold text-[#00ADE3]">{isoWeekLabel} · 12+ Walkers</div>
+                <div className="text-xl font-bold text-[#00ADE3]">
+                  {isoWeekLabel} · {members.length} Walkers
+                </div>
               </div>
             </div>
           )}
@@ -403,7 +462,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                       </span>
                     </div>
                     <div className="text-2xl font-bold font-mono tabular-nums text-[#F2F4F8]">
-                      {sq.totalPts.toLocaleString()} <span className="text-xs text-[#9AA3B5]">PTS</span>
+                      {sq.totalPts.toLocaleString()}{' '}
+                      <span className="text-xs text-[#9AA3B5]">PTS</span>
                     </div>
                     <div className="h-2 w-full bg-[#171A21] rounded-full overflow-hidden">
                       <div
@@ -426,9 +486,11 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           {activeSeason === 'season2' && (
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-[#F2F4F8]">{t.feed.buddyPairsTitle}</span>
+                <span className="text-sm font-semibold text-[#F2F4F8]">
+                  {t.feed.buddyPairsTitle}
+                </span>
                 <span className="text-xs text-[#9AA3B5] font-mono tabular-nums">
-                  6 Pairs · Shield waives -5 PTS
+                  {buddyPairs.length} Pairs · Shield waives -5 PTS
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -450,9 +512,13 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                           {pair.name}
                         </div>
                         <div className="mt-1 flex items-center gap-2 text-sm text-[#F2F4F8] truncate">
-                          <span className={aPassed ? 'text-[#8FC341]' : 'text-[#D5DCE8]'}>{mA.name}</span>
+                          <span className={aPassed ? 'text-[#8FC341]' : 'text-[#D5DCE8]'}>
+                            {mA.name}
+                          </span>
                           <span className="text-[#6B7280]">&amp;</span>
-                          <span className={bPassed ? 'text-[#8FC341]' : 'text-[#E10E75]'}>{mB.name}</span>
+                          <span className={bPassed ? 'text-[#8FC341]' : 'text-[#E10E75]'}>
+                            {mB.name}
+                          </span>
                         </div>
                         <div className="mt-0.5 text-xs text-[#9AA3B5] font-mono tabular-nums">
                           {mA.shieldsRemaining + mB.shieldsRemaining} {t.feed.shieldsLeft}
@@ -531,12 +597,18 @@ export const FeedTab: React.FC<FeedTabProps> = ({
               title={t.feed.honors.comeback.title}
               subtitle={t.feed.honors.comeback.subtitle}
               member={honors.comeback.member}
-              metric={`${Math.max(honors.comeback.member.bestSingleDayPct, honors.comeback.breakdown.percent)}%`}
+              metric={`${Math.max(
+                honors.comeback.member.bestSingleDayPct,
+                honors.comeback.breakdown.percent
+              )}%`}
               accent="#8FC341"
               onShare={() =>
                 onShare({
                   title: `${t.feed.honors.comeback.title} · ${honors.comeback.member.name}`,
-                  highlight: `${Math.max(honors.comeback.member.bestSingleDayPct, honors.comeback.breakdown.percent)}% Peak Target`,
+                  highlight: `${Math.max(
+                    honors.comeback.member.bestSingleDayPct,
+                    honors.comeback.breakdown.percent
+                  )}% Peak Target`,
                   summary: `The Walking Wacom ${isoWeekLabel} — "${t.slogan}"`,
                 })
               }
@@ -572,7 +644,6 @@ export const FeedTab: React.FC<FeedTabProps> = ({
               </span>
             </div>
 
-            {/* Interactive Filter Controls */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               <FilterBtn
                 active={leaderboardFilter === 'all'}
@@ -599,7 +670,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
 
           <div className="divide-y divide-[#262A34]">
-            {sortedLeaderboard.map(({ member, breakdown, totalPts }, idx) => {
+            {sortedLeaderboard.map(({ member, breakdown, totalPts, isFrozen }, idx) => {
               const tierCfg = TIER_CONFIGS[member.currentTier];
               const isMe = member.id === activeMember.id;
               return (
@@ -625,12 +696,19 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                     </span>
                     <MemberAvatar member={member} size={36} />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-sm font-semibold text-[#F2F4F8] truncate">
                           {member.name}
                         </span>
-                        {member.isAdmin && (
-                          <span className="text-[11px] font-mono text-[#00ADE3] shrink-0">Admin</span>
+                        {member.accessRole === 'admin' && (
+                          <span className="text-[11px] font-mono text-[#00ADE3] shrink-0">
+                            Admin
+                          </span>
+                        )}
+                        {isFrozen && (
+                          <span className="text-[11px] font-mono text-[#00ADE3] inline-flex items-center gap-0.5 shrink-0">
+                            <Snowflake className="w-3 h-3" /> Đóng băng
+                          </span>
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-xs text-[#9AA3B5] font-mono tabular-nums">
@@ -638,7 +716,9 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                           {t.tiers[member.currentTier].name}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{member.todaySteps.toLocaleString()} ({breakdown.percent}%)</span>
+                        <span>
+                          {member.todaySteps.toLocaleString()} ({breakdown.percent}%)
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{member.streakDays}d</span>
                       </div>
@@ -649,7 +729,10 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                     <div className="text-right font-mono tabular-nums">
                       <div className="text-sm font-bold text-[#F9E8C4]">{totalPts}</div>
                       <div className="text-[11px] text-[#9AA3B5]">
-                        {breakdown.totalTodayPts >= 0 ? `+${breakdown.totalTodayPts}` : breakdown.totalTodayPts} today
+                        {breakdown.totalTodayPts >= 0
+                          ? `+${breakdown.totalTodayPts}`
+                          : breakdown.totalTodayPts}{' '}
+                        today
                       </div>
                     </div>
                     <button
@@ -673,7 +756,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
         </section>
 
-        {/* Live Activity Stream */}
+        {/* Live Activity Stream (limit 25 from Firestore) */}
         <section className="lg:col-span-5 bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
           <div className="flex items-center justify-between pb-4 border-b border-[#262A34]">
             <h2 className="text-base font-semibold text-[#F2F4F8]">{t.feed.liveActivityTitle}</h2>
@@ -681,10 +764,12 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
 
           <div className="divide-y divide-[#262A34]">
-            {activities.slice(0, 10).map((act) => {
+            {activities.slice(0, 15).map((act) => {
               const actor = memberMap.get(act.memberId);
               if (!actor) return null;
-              const targetMember = act.targetMemberId ? memberMap.get(act.targetMemberId) : undefined;
+              const targetMember = act.targetMemberId
+                ? memberMap.get(act.targetMemberId)
+                : undefined;
               const badgeTitle = act.badgeId ? t.badges[act.badgeId]?.name || act.badgeId : '';
 
               let sentence = '';
@@ -696,6 +781,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                 sentence = t.feed.momentPostedText;
               } else if (act.type === 'shield_save') {
                 sentence = `${t.feed.shieldSavedText} ${targetMember?.name || ''}`;
+              } else if (act.type === 'freeze_active') {
+                sentence = act.message || 'đã kích hoạt chế độ ❄️ Đóng băng thành tích';
               } else {
                 sentence = t.feed.memberJoinedText;
               }
@@ -707,8 +794,10 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                       <MemberAvatar member={actor} size={34} />
                       <div className="min-w-0 text-sm">
                         <span className="font-semibold text-[#F2F4F8]">{actor.name}</span>{' '}
-                        <span className="text-[#D5DCE8]">{sentence}</span>
-                        <div className="mt-0.5 flex items-center gap-2 text-xs text-[#9AA3B5] font-mono tabular-nums">
+                        <span className="text-[#D5DCE8]">
+                          {act.type === 'freeze_active' ? sentence.replace(actor.name, '').trim() : sentence}
+                        </span>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#9AA3B5] font-mono tabular-nums">
                           <span>{formatRelativeTime(act.timestamp)}</span>
                           {act.pts !== undefined && act.pts > 0 && (
                             <>
@@ -722,6 +811,27 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                               <Award className="w-3 h-3 text-[#F9D00E]" />
                             </>
                           )}
+                          {act.type === 'freeze_active' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#00ADE3]">❄️ Đang đóng băng</span>
+                            </>
+                          )}
+                          {act.type === 'step_submit' && act.isDateVerified === false && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#E10E75] inline-flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3" />
+                                Ảnh khác ngày ({act.ocrDateText || 'chưa xác thực'})
+                              </span>
+                            </>
+                          )}
+                          {act.type === 'step_submit' && act.isManualEdited && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[#F9D00E]">Đã chỉnh tay</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -733,6 +843,8 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                           title: `The Walking Wacom · ${actor.name}`,
                           highlight: `${actor.name} ${sentence}`,
                           summary: `${act.pts ? `+${act.pts} PTS · ` : ''}"${t.slogan}"`,
+                          imageDataUrl: act.imageUrl,
+                          fileName: `TheWalkingWacom_Activity_${actor.name.replace(/\s+/g, '')}.png`,
                         })
                       }
                       className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"

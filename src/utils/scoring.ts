@@ -6,6 +6,11 @@ import {
   WeatherData,
 } from '../types/wacom';
 
+export const BAC_NINH_LAT = 21.1861;
+export const BAC_NINH_LON = 106.0763;
+export const BAC_NINH_TIMEZONE = 'Asia/Ho_Chi_Minh';
+export const BAC_NINH_LOCATION_NAME = 'TP. Bắc Ninh';
+
 export const TIER_CONFIGS: Record<TierId, TierConfig> = {
   chill: {
     id: 'chill',
@@ -65,18 +70,30 @@ export function getISOWeekInfo(date: Date = new Date()): {
   };
 }
 
+export interface LocalTimeInfo {
+  dateKey: string; // YYYY-MM-DD in GPS timezone
+  displayDateDM: string; // DD/MM
+  hour: number; // 0-23
+  minute: number; // 0-59
+  dayOfWeek: number; // 1 = Monday ... 7 = Sunday
+  isGoldenHour: boolean; // hour < 20
+  isBeforeCutoff: boolean; // before 23:59:59
+  formattedTime: string; // HH:mm
+  countdownToMidnight: string; // HH:mm:ss
+  isoWeek: number;
+  isoYear: number;
+  isoWeekLabel: string; // W1..W52
+  weekKey: string; // YYYY-WXX
+  monthKey: string; // YYYY-MM
+}
+
 /**
- * Get YYYY-MM-DD and local hour/minute/seconds in a target IANA timezone
+ * Single unified source of truth for GPS timezone date, < 20:00 Golden Hour,
+ * 23:59 cutoff, Monday detection, ISO week, and 00:00 reset countdown.
  */
-export function getLocalTimeInTimezone(timezone: string): {
-  dateKey: string;
-  hour: number;
-  minute: number;
-  formattedTime: string;
-  countdownToMidnight: string;
-} {
+export function getLocalTimeInfo(gpsTimezone: string): LocalTimeInfo {
   const now = new Date();
-  let tz = timezone;
+  let tz = gpsTimezone;
   try {
     new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
   } catch {
@@ -102,6 +119,10 @@ export function getLocalTimeInTimezone(timezone: string): {
   const minute = parseInt(get('minute'), 10);
   const second = parseInt(get('second'), 10);
 
+  const localUtcDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  const dayOfWeek = localUtcDate.getUTCDay() || 7; // 1 = Mon .. 7 = Sun
+  const isoInfo = getISOWeekInfo(new Date(Number(year), Number(month) - 1, Number(day)));
+
   const secondsElapsed = hour * 3600 + minute * 60 + second;
   const secondsLeft = Math.max(0, 86400 - secondsElapsed);
   const hLeft = String(Math.floor(secondsLeft / 3600)).padStart(2, '0');
@@ -110,34 +131,51 @@ export function getLocalTimeInTimezone(timezone: string): {
 
   return {
     dateKey: `${year}-${month}-${day}`,
+    displayDateDM: `${day}/${month}`,
     hour,
     minute,
+    dayOfWeek,
+    isGoldenHour: hour < 20,
+    isBeforeCutoff: hour < 24,
     formattedTime: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
     countdownToMidnight: `${hLeft}:${mLeft}:${sLeft}`,
+    isoWeek: isoInfo.isoWeek,
+    isoYear: isoInfo.isoYear,
+    isoWeekLabel: isoInfo.label,
+    weekKey: `${isoInfo.isoYear}-${isoInfo.label}`,
+    monthKey: `${year}-${month}`,
   };
 }
 
 /**
- * Calculate a member's base daily target for the current week (before weather adjustment)
+ * Backward-compatible alias for getLocalTimeInfo
+ */
+export function getLocalTimeInTimezone(timezone: string): LocalTimeInfo {
+  return getLocalTimeInfo(timezone);
+}
+
+/**
+ * Calculate a member's daily target for the current week:
+ * Mục Tiêu Hôm Nay = Step Base × (1 + %Hệ đầu tuần)
  */
 export function getMemberWeeklyBaseTarget(member: Member): number {
   const tierCfg = TIER_CONFIGS[member.currentTier];
   const growthPct = member.tierGrowthPct ?? tierCfg.defaultPct;
-  return Math.round(member.week1Capacity * (1 + growthPct / 100));
+  return Math.max(1000, Math.round(member.week1Capacity * (1 + growthPct / 100)));
 }
 
 /**
- * Calculate Today's Step Target after GPS weather adjustment (-30% rain or >35C, +5% nice)
+ * Today's Step Target is 100% transparent and decoupled from weather:
+ * Mục Tiêu Hôm Nay = Step Base × (1 + %Hệ đầu tuần)
  */
-export function getTodayTargetSteps(member: Member, weather: WeatherData): number {
-  const base = getMemberWeeklyBaseTarget(member);
-  return Math.max(500, Math.round(base * weather.multiplier));
+export function getTodayTargetSteps(member: Member, _weather?: WeatherData): number {
+  return getMemberWeeklyBaseTarget(member);
 }
 
 /**
  * Check if a member passes today's target
  */
-export function isMemberPassedToday(member: Member, weather: WeatherData): boolean {
+export function isMemberPassedToday(member: Member, weather?: WeatherData): boolean {
   const target = getTodayTargetSteps(member, weather);
   return member.todaySteps >= target;
 }
@@ -186,6 +224,137 @@ export function formatJoinedDateDDMMYYYY(joinedAtDate?: string): string {
 }
 
 /**
+ * Freeze Mode Helpers (❄️ Freeze / Medical & Special Leave)
+ */
+export function isMemberFrozenOnDate(member: Member, dateKey?: string): boolean {
+  if (!dateKey || !Array.isArray(member.frozenDates) || member.frozenDates.length === 0) {
+    return false;
+  }
+  return member.frozenDates.includes(dateKey);
+}
+
+export function getMonthlyFrozenCount(member: Member, monthKey: string): number {
+  if (!Array.isArray(member.frozenDates)) return 0;
+  return member.frozenDates.filter((d) => d.startsWith(monthKey)).length;
+}
+
+export function expandDateRange(
+  startDate: string,
+  endDate: string,
+  maxDays: number = 31
+): string[] {
+  const parse = (s: string): number | null => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.trim());
+    if (!m) return null;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  };
+  const sUtc = parse(startDate);
+  const eUtc = parse(endDate || startDate);
+  if (sUtc === null) return [];
+  const endFinal = eUtc !== null && eUtc >= sUtc ? eUtc : sUtc;
+  const dates: string[] = [];
+  for (let cur = sUtc; cur <= endFinal && dates.length < maxDays; cur += 86400000) {
+    const d = new Date(cur);
+    const y = d.getUTCFullYear();
+    const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const da = String(d.getUTCDate()).padStart(2, '0');
+    dates.push(`${y}-${mo}-${da}`);
+  }
+  return dates;
+}
+
+/**
+ * Weekly Step Base ±15% (or Admin customBaseFlexPct) allowed range relative to previous week's actual daily average.
+ */
+export function getStepBaseFlexRange(
+  member: Member,
+  prevWeekAvgOverride?: number
+): {
+  prevWeekAvg: number;
+  flexPct: number;
+  minAllowed: number;
+  maxAllowed: number;
+  isUnlimited: boolean;
+} {
+  const flexPct =
+    typeof member.customBaseFlexPct === 'number' && member.customBaseFlexPct > 0
+      ? member.customBaseFlexPct
+      : 15;
+  const isUnlimited = flexPct >= 100;
+  const prevWeekAvg = Math.max(
+    1000,
+    Math.round(prevWeekAvgOverride || member.prevWeekAvgSteps || member.week1Capacity || 1000)
+  );
+  if (isUnlimited) {
+    return {
+      prevWeekAvg,
+      flexPct: 100,
+      minAllowed: 1000,
+      maxAllowed: 50000,
+      isUnlimited: true,
+    };
+  }
+  const minAllowed = Math.max(1000, Math.round(prevWeekAvg * (1 - flexPct / 100)));
+  const maxAllowed = Math.max(minAllowed, Math.round(prevWeekAvg * (1 + flexPct / 100)));
+  return {
+    prevWeekAvg,
+    flexPct,
+    minAllowed,
+    maxAllowed,
+    isUnlimited: false,
+  };
+}
+
+/**
+ * Monday Edit Window (00:00-23:59) + Max 2 Edits/Week rule.
+ * Rookies in their first 3 days or members explicitly unlocked by Admin Alex can also edit up to 2 times.
+ */
+export function getWeeklyEditStatus(
+  member: Member,
+  localTime: Pick<LocalTimeInfo, 'dateKey' | 'dayOfWeek' | 'weekKey'>
+): {
+  canEdit: boolean;
+  usedEdits: number;
+  remainingEdits: number;
+  reason: 'monday' | 'rookie' | 'admin_unlocked' | 'locked_day' | 'locked_limit';
+} {
+  const usedEdits =
+    member.weeklyEditWeekKey === localTime.weekKey ? Math.max(0, member.weeklyEditCount || 0) : 0;
+  const adminUnlocked = member.adminUnlockedWeekKey === localTime.weekKey;
+  const isMonday = localTime.dayOfWeek === 1;
+  const isRookie = isRookieGracePeriod(member.joinedAtDate, localTime.dateKey);
+
+  if (adminUnlocked) {
+    const remaining = Math.max(1, 2 - usedEdits);
+    return { canEdit: true, usedEdits, remainingEdits: remaining, reason: 'admin_unlocked' };
+  }
+
+  if (usedEdits >= 2) {
+    return { canEdit: false, usedEdits, remainingEdits: 0, reason: 'locked_limit' };
+  }
+
+  if (isMonday) {
+    return {
+      canEdit: true,
+      usedEdits,
+      remainingEdits: Math.max(0, 2 - usedEdits),
+      reason: 'monday',
+    };
+  }
+
+  if (isRookie) {
+    return {
+      canEdit: true,
+      usedEdits,
+      remainingEdits: Math.max(0, 2 - usedEdits),
+      reason: 'rookie',
+    };
+  }
+
+  return { canEdit: false, usedEdits, remainingEdits: 0, reason: 'locked_day' };
+}
+
+/**
  * Compute full gamification PTS breakdown for a member today
  */
 export function calculateMemberTodayBreakdown(
@@ -231,10 +400,21 @@ export function calculateMemberTodayBreakdown(
   const badgeBonusPts = newlyUnlockedBadgesCount * 15;
 
   // 2-day consecutive miss penalty: -5 PTS
-  // Waived if Season 2 Shield is active, if member logged steps today, or during 3-Day Rookie Grace Period (Days 1-3)
+  // Waived if Season 2 Shield is active, member is Frozen today, logged steps today, or during 3-Day Rookie Grace Period (Days 1-3)
   const rookieGrace = isRookieGracePeriod(member.joinedAtDate, currentDateKey);
+  const frozenToday = isMemberFrozenOnDate(
+    member,
+    currentDateKey ||
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: weather.timezone || 'Asia/Ho_Chi_Minh',
+      }).format(new Date())
+  );
   const penaltyPts =
-    steps === 0 && member.consecutiveMissedDays >= 2 && !member.shieldActiveToday && !rookieGrace
+    steps === 0 &&
+    member.consecutiveMissedDays >= 2 &&
+    !member.shieldActiveToday &&
+    !rookieGrace &&
+    !frozenToday
       ? -5
       : 0;
 
@@ -261,6 +441,7 @@ export function calculateMemberTodayBreakdown(
     badgeBonusPts,
     penaltyPts,
     isRookieGrace: rookieGrace,
+    isFrozenToday: frozenToday,
     totalTodayPts,
   };
 }
@@ -318,15 +499,15 @@ export function evaluateEarnedBadgeIds(
 }
 
 /**
- * Build weather data object from temperature / weatherCode / precipitation
+ * Build weather data object for TP. Bắc Ninh (informational only — multiplier is strictly 1.0 / 0%)
  */
 export function buildWeatherData(params: {
   temperature: number;
   weatherCode: number;
   precipitation: number;
   windSpeed: number;
-  timezone: string;
-  locationName: string;
+  timezone?: string;
+  locationName?: string;
   isSimulated?: boolean;
   simCondition?: 'live' | 'nice' | 'rain' | 'heat';
 }): WeatherData {
@@ -335,92 +516,121 @@ export function buildWeatherData(params: {
   const isAdverse = isRain || isExtremeHeat;
   return {
     ...params,
+    timezone: BAC_NINH_TIMEZONE,
+    locationName: BAC_NINH_LOCATION_NAME,
     isRain,
     isExtremeHeat,
     isAdverse,
-    modifierPct: isAdverse ? -30 : 5,
-    multiplier: isAdverse ? 0.7 : 1.05,
+    modifierPct: 0,
+    multiplier: 1,
     updatedAt: new Date().toISOString(),
   };
 }
 
 /**
- * Fetch real weather from Open-Meteo API using device GPS (graceful fallback to Ho Chi Minh City)
+ * Fetch live weather from Open-Meteo API fixed to TP. Bắc Ninh (21.1861° N, 106.0763° E, GMT+7).
+ * Never requests browser GPS permission.
  */
-export async function fetchGPSWeather(): Promise<WeatherData> {
-  const defaultLat = 10.7769;
-  const defaultLon = 106.7009;
-  let lat = defaultLat;
-  let lon = defaultLon;
-  let locationName = 'Ho Chi Minh City';
-
-  const getPosition = (): Promise<GeolocationPosition> =>
-    new Promise((resolve, reject) => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) {
-        reject(new Error('No geolocation'));
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(resolve, reject, {
-        enableHighAccuracy: false,
-        timeout: 4500,
-        maximumAge: 300000,
-      });
-    });
-
+export async function fetchBacNinhWeather(): Promise<WeatherData> {
   try {
-    const pos = await getPosition();
-    lat = pos.coords.latitude;
-    lon = pos.coords.longitude;
-    locationName = `GPS (${lat.toFixed(2)}°, ${lon.toFixed(2)}°)`;
-  } catch {
-    // Fallback gracefully when GPS permission is denied or unavailable in preview
-  }
-
-  try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,precipitation,wind_speed_10m&timezone=auto`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${BAC_NINH_LAT}&longitude=${BAC_NINH_LON}&current=temperature_2m,weather_code,precipitation,wind_speed_10m&timezone=${encodeURIComponent(
+      BAC_NINH_TIMEZONE
+    )}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error('Open-Meteo HTTP error');
     const data = await res.json();
     const current = data.current || {};
-    const tz = data.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh';
-    if (locationName.startsWith('GPS') && typeof tz === 'string' && tz.includes('/')) {
-      const cityPart = tz.split('/').pop()?.replace(/_/g, ' ');
-      if (cityPart) locationName = cityPart;
-    }
 
     return buildWeatherData({
-      temperature: Number(current.temperature_2m ?? 29.5),
+      temperature: Number(current.temperature_2m ?? 26.5),
       weatherCode: Number(current.weather_code ?? 1),
       precipitation: Number(current.precipitation ?? 0),
-      windSpeed: Number(current.wind_speed_10m ?? 8.2),
-      timezone: tz,
-      locationName,
+      windSpeed: Number(current.wind_speed_10m ?? 7.5),
+      timezone: BAC_NINH_TIMEZONE,
+      locationName: BAC_NINH_LOCATION_NAME,
       isSimulated: false,
       simCondition: 'live',
     });
   } catch {
-    const fallbackTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh';
     return buildWeatherData({
-      temperature: 29.4,
+      temperature: 26.5,
       weatherCode: 1,
       precipitation: 0,
-      windSpeed: 9.0,
-      timezone: fallbackTz,
-      locationName,
+      windSpeed: 7.5,
+      timezone: BAC_NINH_TIMEZONE,
+      locationName: BAC_NINH_LOCATION_NAME,
       isSimulated: false,
       simCondition: 'live',
     });
   }
 }
 
+/** Backward-compatible alias */
+export const fetchGPSWeather = fetchBacNinhWeather;
+
 /**
- * Compress any uploaded image via HTML5 <canvas> (maxWidth: 640px, quality: 0.65, image/jpeg)
- * creating a Data URL (~50KB - 80KB) safe to store directly inside a Firestore document (<1MB limit).
+ * Tier 1 Image Compression (Avatar): 240x240px square cover crop, JPEG quality 0.7 (~14KB - 22KB)
+ */
+export function compressAvatarFile(
+  file: File
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read avatar'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid avatar image'));
+      img.onload = () => {
+        const size = 240;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        // Center square cover crop
+        const side = Math.min(img.width, img.height);
+        const sx = Math.floor((img.width - side) / 2);
+        const sy = Math.floor((img.height - side) / 2);
+        ctx.fillStyle = '#0F1115';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+
+        let quality = 0.7;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+        while (sizeKB > 26 && quality > 0.45) {
+          quality = Number((quality - 0.06).toFixed(2));
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+        }
+        resolve({ dataUrl, sizeKB, width: size, height: size });
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Tier 2 Image Compression (Proof & Moment photos): maxWidth 600px, JPEG quality 0.62 (~45KB - 65KB)
+ */
+export function compressProofOrMomentFile(
+  file: File
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
+  return compressImageFile(file, 600, 65, 0.62);
+}
+
+/**
+ * General HTML5 <canvas> compressor safe for 4G & Cloud Firestore (<1MB doc limit).
  */
 export function compressImageFile(
   file: File,
-  maxWidth: number = 640,
-  targetKB: number = 78
+  maxWidth: number = 600,
+  targetKB: number = 65,
+  initialQuality: number = 0.62
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -446,13 +656,12 @@ export function compressImageFile(
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.drawImage(img, 0, 0, targetW, targetH);
 
-        // Start at 0.65 JPEG quality and step down if needed to guarantee <80KB
-        let quality = 0.65;
+        let quality = initialQuality;
         let dataUrl = canvas.toDataURL('image/jpeg', quality);
         let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
 
-        while (sizeKB > targetKB && quality > 0.32) {
-          quality = Math.max(0.32, Number((quality - 0.07).toFixed(2)));
+        while (sizeKB > targetKB && quality > 0.34) {
+          quality = Math.max(0.34, Number((quality - 0.06).toFixed(2)));
           dataUrl = canvas.toDataURL('image/jpeg', quality);
           sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
         }
@@ -639,12 +848,11 @@ export function generateAchievementCardPNG(params: {
   ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
   ctx.fill();
 
-  // Weather line
+  // Location & formula line (TP. Bắc Ninh GMT+7, transparent target formula)
   ctx.fillStyle = '#D5DCE8';
   ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  const weatherModStr = weather.modifierPct > 0 ? `+${weather.modifierPct}%` : `${weather.modifierPct}%`;
   ctx.fillText(
-    `GPS Weather: ${weather.locationName}  ·  ${weather.temperature.toFixed(1)}°C  ·  Target Factor ${weatherModStr}`,
+    `TP. Bắc Ninh (GMT+7)  ·  ${weather.temperature.toFixed(1)}°C  ·  Base ${member.week1Capacity.toLocaleString()} × (+${(member.tierGrowthPct ?? 0).toFixed(1)}%)`,
     96,
     676
   );

@@ -5,15 +5,20 @@ import {
   BarChart3,
   Camera,
   Cloud,
+  CloudRain,
+  Flame,
   Footprints,
+  MapPin,
   Newspaper,
-  Plus,
   RefreshCw,
   Shield,
+  Sun,
   Zap,
 } from 'lucide-react';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
 import {
+  FreezeRequestModal,
+  ProfileModal,
   QuickRegisterModal,
   ShareModal,
   WeeklyTierModal,
@@ -22,8 +27,13 @@ import { FeedTab } from './components/FeedTab';
 import { MomentsTab } from './components/MomentsTab';
 import { OnboardingGate } from './components/OnboardingGate';
 import { ProgressTab } from './components/ProgressTab';
-import { TodayTab } from './components/TodayTab';
-import { WacomFiveConesLogo } from './components/WacomLogo';
+import {
+  OfflineIndicator,
+  PWAInstallButton,
+  useOnlineStatus,
+} from './components/PWAInstallButton';
+import { StepSubmissionPayload, TodayTab } from './components/TodayTab';
+import { MemberAvatar, WacomFiveConesLogo } from './components/WacomLogo';
 import { createInitialAppState } from './data/seedData';
 import { TRANSLATIONS } from './i18n/translations';
 import {
@@ -35,18 +45,22 @@ import {
 } from './lib/firebase';
 import {
   adminUpdateUserInFirestore,
+  cleanupLegacyAlexNguyenInFirestore,
   createMomentInFirestore,
   deleteMembersWithLogsInFirestore,
   deployShieldInFirestore,
+  exportFullFirestoreBackupJson,
   FirestoreDailyLogDoc,
   FirestoreUserDoc,
   isAlexAdminName,
+  isProtectedRootAlexMember,
   mapFirestoreUserToMember,
   publishMemberJoinEvent,
   resetGlobalSeasonInFirestore,
   resetSingleMemberInFirestore,
   saveUserProfileToFirestore,
   seedSampleTeamToFirestore,
+  submitFreezeRequestInFirestore,
   submitStepsToFirestore,
   subscribeRealtimeCollections,
   toggleMomentLikeInFirestore,
@@ -55,6 +69,7 @@ import {
   AccessRole,
   ActivityEvent,
   BuddyPair,
+  FreezeRequest,
   Language,
   Member,
   MomentPost,
@@ -66,17 +81,26 @@ import {
   WeatherData,
 } from './types/wacom';
 import {
+  getOrCreateDeviceId,
+  hashPin,
+  isValidPinFormat,
+  markDeviceCreatedAccountId,
+} from './utils/deviceAuth';
+import {
+  BAC_NINH_LOCATION_NAME,
+  BAC_NINH_TIMEZONE,
   buildWeatherData,
   calculateMemberTodayBreakdown,
   evaluateEarnedBadgeIds,
-  fetchGPSWeather,
-  getISOWeekInfo,
-  getLocalTimeInTimezone,
+  fetchBacNinhWeather,
+  getLocalTimeInfo,
   getMemberTotalPts,
   getTodayTargetSteps,
+  isMemberFrozenOnDate,
   isMemberPassedToday,
   TIER_CONFIGS,
 } from './utils/scoring';
+import { shareOneTapToZaloTeams } from './utils/shareOneTap';
 
 const PREFS_KEY = 'the_walking_wacom_ui_prefs_v3';
 const LANGUAGES: Language[] = ['VN', 'EN', 'ZH', 'JA'];
@@ -113,15 +137,17 @@ function loadUiPrefs(): UiPrefs {
 }
 
 export default function App() {
-  // Lightweight UI preferences only — zero member/log/moment/feed data in localStorage
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
+  const isOnline = useOnlineStatus();
+  const prevOnlineRef = useRef(isOnline);
 
-  // 100% Cloud Firestore live state (no local demo data fallback)
+  // 100% Cloud Firestore live state
   const [members, setMembers] = useState<Member[]>([]);
   const [moments, setMoments] = useState<MomentPost[]>([]);
+  const [momentsLimit, setMomentsLimit] = useState<number>(30);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
 
-  // Firebase Auth & Real-time Sync telemetry
+  // Firebase Auth & Real-time Sync
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'connecting' | 'live' | 'error'>('connecting');
@@ -131,16 +157,17 @@ export default function App() {
 
   const cloudUsersRef = useRef<Array<{ id: string; data: FirestoreUserDoc }>>([]);
   const cloudLogsRef = useRef<Array<{ id: string; data: FirestoreDailyLogDoc }>>([]);
+  const legacyCleanedRef = useRef(false);
 
-  // GPS Weather & live local clock
+  // Fixed TP. Bắc Ninh reference weather & GMT+7 live clock (never affects step target)
   const [weather, setWeather] = useState<WeatherData>(() =>
     buildWeatherData({
-      temperature: 29.4,
+      temperature: 26.8,
       weatherCode: 1,
       precipitation: 0,
-      windSpeed: 8.5,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh',
-      locationName: 'Ho Chi Minh City',
+      windSpeed: 8.2,
+      timezone: BAC_NINH_TIMEZONE,
+      locationName: BAC_NINH_LOCATION_NAME,
       isSimulated: false,
       simCondition: 'live',
     })
@@ -148,8 +175,10 @@ export default function App() {
   const [isRefreshingWeather, setIsRefreshingWeather] = useState(false);
   const [clockTick, setClockTick] = useState(0);
 
-  // Modals
-  const [registerOpen, setRegisterOpen] = useState(false);
+  // Modals (note: QuickRegisterModal is opened ONLY from inside Admin Console)
+  const [adminAddMemberOpen, setAdminAddMemberOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [freezeModalOpen, setFreezeModalOpen] = useState(false);
   const [tierModalOpen, setTierModalOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
@@ -159,10 +188,18 @@ export default function App() {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 3400);
+    }, 3600);
   }, []);
 
-  // Save lightweight UI preferences only (language, tab, season, sticky memberId on device)
+  // Re-sync toast when connectivity returns
+  useEffect(() => {
+    if (!prevOnlineRef.current && isOnline) {
+      showToast('Đã có mạng trở lại — Đang tự đồng bộ Cloud Firestore...');
+      setRetryNonce((n) => n + 1);
+    }
+    prevOnlineRef.current = isOnline;
+  }, [isOnline, showToast]);
+
   useEffect(() => {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
@@ -171,7 +208,7 @@ export default function App() {
     }
   }, [prefs]);
 
-  // Boot Firebase Auth directly (Anonymous Auth + persistence) & verify Cloud Firestore reachability
+  // Boot Firebase Auth (browserLocalPersistence) & verify Cloud Firestore reachability
   useEffect(() => {
     let cancelled = false;
 
@@ -195,8 +232,6 @@ export default function App() {
             setAuthReady(true);
           }
         } catch (err) {
-          // Even if Anonymous Auth is not yet enabled in Firebase Console, mark authReady
-          // so Firestore listener attempts direct connection and surfaces any exact rule/auth message.
           console.warn('[Firebase Auth] Anonymous sign-in error:', err);
           if (!cancelled) {
             setAuthReady(true);
@@ -211,11 +246,18 @@ export default function App() {
     };
   }, [retryNonce]);
 
-  // Fetch live GPS weather via Open-Meteo on startup
+  // Auto-clean legacy "Alex Nguyen" records once upon connecting
+  useEffect(() => {
+    if (!authReady || syncStatus !== 'live' || legacyCleanedRef.current) return;
+    legacyCleanedRef.current = true;
+    cleanupLegacyAlexNguyenInFirestore().catch(() => {});
+  }, [authReady, syncStatus]);
+
+  // Fetch live TP. Bắc Ninh weather via Open-Meteo (reference only, zero GPS prompt)
   const refreshLiveWeather = useCallback(async () => {
     setIsRefreshingWeather(true);
     try {
-      const live = await fetchGPSWeather();
+      const live = await fetchBacNinhWeather();
       setWeather(live);
     } finally {
       setIsRefreshingWeather(false);
@@ -226,7 +268,7 @@ export default function App() {
     refreshLiveWeather();
   }, [refreshLiveWeather]);
 
-  // Live 1-second timer for GPS local clock & 00:00 midnight reset countdown
+  // Live 1-second timer for unified GPS local clock
   useEffect(() => {
     const id = window.setInterval(() => {
       setClockTick((n) => n + 1);
@@ -235,12 +277,10 @@ export default function App() {
   }, []);
 
   const localTime = useMemo(
-    () => getLocalTimeInTimezone(weather.timezone),
+    () => getLocalTimeInfo(weather.timezone),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [weather.timezone, clockTick]
   );
-
-  const isoWeekInfo = useMemo(() => getISOWeekInfo(new Date()), [localTime.dateKey]);
 
   // Recompute members directly from live Cloud Firestore `users` + today's `dailyLogs`
   const syncMembersFromCloudSnapshots = useCallback(() => {
@@ -257,16 +297,19 @@ export default function App() {
       );
 
       setPrefs((prevPrefs) => {
-        // Keep explicitly onboarded member if still present in Cloud Firestore
         if (prevPrefs.onboardingCompleted && prevPrefs.activeMemberId) {
           const exists = mapped.some((m) => m.id === prevPrefs.activeMemberId);
           if (exists) return prevPrefs;
         }
-        // Auto-unlock only if this browser's authenticated Firebase UID already completed onboarding in Firestore
-        const uidMatch = firebaseUser?.uid
+        // Auto-unlock if Firebase Auth UID or linked Google UID/email matches an existing account
+        const uidMatch = firebaseUser
           ? mapped.find(
               (m) =>
-                m.id === firebaseUser.uid &&
+                (m.id === firebaseUser.uid ||
+                  (firebaseUser.uid && m.googleUid === firebaseUser.uid) ||
+                  (firebaseUser.email &&
+                    m.googleEmail &&
+                    m.googleEmail.toLowerCase() === firebaseUser.email.toLowerCase())) &&
                 m.name.trim().length >= 2 &&
                 m.week1Capacity >= 1000
             )
@@ -276,12 +319,9 @@ export default function App() {
             ...prevPrefs,
             activeMemberId: uidMatch.id,
             onboardingCompleted: true,
-            acknowledgedWeekKey:
-              prevPrefs.acknowledgedWeekKey ||
-              `${isoWeekInfo.isoYear}-${isoWeekInfo.label}`,
+            acknowledgedWeekKey: prevPrefs.acknowledgedWeekKey || localTime.weekKey,
           };
         }
-        // Otherwise stay strictly on OnboardingGate (never auto-enter another user's profile)
         if (!prevPrefs.onboardingCompleted && !prevPrefs.activeMemberId) {
           return prevPrefs;
         }
@@ -294,9 +334,9 @@ export default function App() {
 
       return mapped;
     });
-  }, [firebaseUser?.uid, isoWeekInfo.isoYear, isoWeekInfo.label]);
+  }, [firebaseUser, localTime.weekKey]);
 
-  // Real-time Cloud Firestore onSnapshot subscriptions (100% live, zero local demo fallback)
+  // Real-time Cloud Firestore onSnapshot subscriptions (optimized queries + pagination)
   useEffect(() => {
     if (!authReady) return;
     setSyncStatus('connecting');
@@ -304,6 +344,7 @@ export default function App() {
 
     const unsubscribe = subscribeRealtimeCollections({
       logDate: localTime.dateKey,
+      momentsLimit,
       onUsers: (rows) => {
         cloudUsersRef.current = rows;
         syncMembersFromCloudSnapshots();
@@ -331,7 +372,7 @@ export default function App() {
     });
 
     return unsubscribe;
-  }, [authReady, localTime.dateKey, retryNonce, syncMembersFromCloudSnapshots]);
+  }, [authReady, localTime.dateKey, momentsLimit, retryNonce, syncMembersFromCloudSnapshots]);
 
   const t = TRANSLATIONS[prefs.language];
   const activeMember: Member | null = useMemo(() => {
@@ -340,35 +381,36 @@ export default function App() {
   }, [members, prefs.activeMemberId, prefs.onboardingCompleted]);
 
   const isOnboarded = Boolean(
-    activeMember &&
-      activeMember.name.trim().length >= 2 &&
-      activeMember.week1Capacity >= 1000
+    activeMember && activeMember.name.trim().length >= 2 && activeMember.week1Capacity >= 1000
   );
 
+  // Strictly show 🛡️ Admin Panel only for canonical Root Admin Alex (role === 'admin' or Alex)
   const canAccessAdmin = Boolean(
-    activeMember &&
-      (activeMember.accessRole === 'admin' ||
-        activeMember.accessRole === 'co_admin' ||
-        activeMember.isAdmin ||
-        isAlexAdminName(activeMember.name))
+    activeMember && (activeMember.accessRole === 'admin' || isAlexAdminName(activeMember.name))
   );
 
-  const currentWeekKey = `${isoWeekInfo.isoYear}-${isoWeekInfo.label}`;
   const showNewWeekBanner = Boolean(
     isOnboarded &&
       activeMember &&
       prefs.acknowledgedWeekKey &&
-      prefs.acknowledgedWeekKey !== currentWeekKey
+      prefs.acknowledgedWeekKey !== localTime.weekKey
   );
 
-  const teamPassedCount = useMemo(
-    () => members.filter((m) => isMemberPassedToday(m, weather)).length,
-    [members, weather]
-  );
-  const teamTotalCount = members.length;
-  const teamPassRate = teamTotalCount > 0 ? teamPassedCount / teamTotalCount : 0;
+  // Team Bonus (>=80%) excludes members who are Frozen today!
+  const { teamPassedCount, teamTotalCount, teamFrozenCount, teamPassRate } = useMemo(() => {
+    const activeToday = members.filter((m) => !isMemberFrozenOnDate(m, localTime.dateKey));
+    const frozenCount = members.length - activeToday.length;
+    const passed = activeToday.filter((m) => isMemberPassedToday(m, weather)).length;
+    const total = activeToday.length;
+    return {
+      teamPassedCount: passed,
+      teamTotalCount: total,
+      teamFrozenCount: frozenCount,
+      teamPassRate: total > 0 ? passed / total : 0,
+    };
+  }, [members, weather, localTime.dateKey]);
 
-  // Dynamic Season 2 Buddy Pairs generated directly from live Cloud Firestore members
+  // Dynamic Season 2 Buddy Pairs
   const buddyPairs: BuddyPair[] = useMemo(() => {
     const pairs: BuddyPair[] = [];
     for (let i = 0; i + 1 < members.length; i += 2) {
@@ -395,32 +437,52 @@ export default function App() {
     const user = await signInWithGoogleOptional();
     setFirebaseUser(user);
     const matched = members.find(
-      (m) => m.id === user.uid && m.name.trim().length >= 2 && m.week1Capacity >= 1000
+      (m) =>
+        (m.id === user.uid ||
+          m.googleUid === user.uid ||
+          (user.email && m.googleEmail && m.googleEmail.toLowerCase() === user.email.toLowerCase())) &&
+        m.name.trim().length >= 2 &&
+        m.week1Capacity >= 1000
     );
     if (matched) {
       setPrefs((prev) => ({
         ...prev,
         activeMemberId: matched.id,
         onboardingCompleted: true,
-        acknowledgedWeekKey: prev.acknowledgedWeekKey || currentWeekKey,
+        acknowledgedWeekKey: prev.acknowledgedWeekKey || localTime.weekKey,
         activeTab: 'today',
       }));
+      showToast(`Chào mừng trở lại, ${matched.name}!`);
+    } else {
+      showToast(`Đã xác thực Google: ${user.displayName || user.email || 'Google'}`);
     }
-    showToast(`Signed in: ${user.displayName || user.email || 'Google'}`);
-    return { displayName: user.displayName, photoURL: user.photoURL };
+    return {
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      photoURL: user.photoURL,
+      matchedMemberId: matched?.id,
+    };
   };
 
-  const handleSelectExistingMember = (memberId: string) => {
+  const handleLoginExistingMember = async (memberId: string, newPinHashIfLegacy?: string) => {
+    if (newPinHashIfLegacy) {
+      await adminUpdateUserInFirestore(memberId, { pinHash: newPinHashIfLegacy });
+    }
     setPrefs((prev) => ({
       ...prev,
       activeMemberId: memberId,
       onboardingCompleted: true,
-      acknowledgedWeekKey: prev.acknowledgedWeekKey || currentWeekKey,
+      acknowledgedWeekKey: prev.acknowledgedWeekKey || localTime.weekKey,
       activeTab: 'today',
     }));
+    const target = members.find((m) => m.id === memberId);
+    if (target) {
+      showToast(`Đã đăng nhập vào hồ sơ ${target.name}`);
+    }
   };
 
-  const handleResetToOnboarding = async () => {
+  const handleSignOut = async () => {
     setPrefs((prev) => ({
       ...prev,
       activeMemberId: '',
@@ -431,16 +493,51 @@ export default function App() {
     try {
       await signOutCurrentUser();
     } catch {
-      // ignore sign-out error
+      // ignore
     }
   };
 
-  const handleSubmitSteps = async (
-    steps: number,
-    proofImage?: string,
-    proofSizeKB?: number
-  ) => {
+  // Profile Modal handlers
+  const handleUpdateProfileAvatar = async (avatarUrl: string) => {
     if (!activeMember) return;
+    const updated: Member = { ...activeMember, avatarUrl };
+    const totalPts = getMemberTotalPts(updated, weather, teamPassRate, localTime.dateKey);
+    await saveUserProfileToFirestore(updated.id, updated, totalPts);
+    showToast('Đã cập nhật ảnh đại diện (240×240px) lên Cloud');
+  };
+
+  const handleLinkGoogleToProfile = async () => {
+    if (!activeMember) return;
+    const user = await signInWithGoogleOptional();
+    setFirebaseUser(user);
+    const updated: Member = {
+      ...activeMember,
+      googleUid: user.uid,
+      googleEmail: user.email || undefined,
+    };
+    const totalPts = getMemberTotalPts(updated, weather, teamPassRate, localTime.dateKey);
+    await saveUserProfileToFirestore(updated.id, updated, totalPts);
+    showToast(`Đã liên kết Google (${user.email || user.displayName}) với ${activeMember.name}`);
+  };
+
+  const handleUpdateProfilePin = async (newPinHash: string) => {
+    if (!activeMember) return;
+    await adminUpdateUserInFirestore(activeMember.id, { pinHash: newPinHash });
+    showToast('Đã lưu Mã PIN 4 số mới lên Cloud');
+  };
+
+  // Idempotent Step Submission via Firestore runTransaction
+  const handleSubmitSteps = async (payload: StepSubmissionPayload) => {
+    if (!activeMember) return;
+    const {
+      steps,
+      proofImage,
+      proofSizeKB,
+      isDateVerified,
+      ocrDateStatus,
+      ocrDateText,
+      isManualEdited,
+    } = payload;
     const submittedHour = localTime.hour;
     const nowIso = new Date().toISOString();
 
@@ -448,11 +545,11 @@ export default function App() {
     const wasPassed = activeMember.todaySteps >= target;
     const nowPassed = steps >= target;
     const percent = target > 0 ? Math.round((steps / target) * 100) : 0;
+    const isFrozen = isMemberFrozenOnDate(activeMember, localTime.dateKey);
 
     const nextPassedCount =
-      members.filter((m) => isMemberPassedToday(m, weather)).length +
-      (nowPassed && !wasPassed ? 1 : !nowPassed && wasPassed ? -1 : 0);
-    const nextTeamPassRate = members.length > 0 ? nextPassedCount / members.length : 0;
+      teamPassedCount + (!isFrozen ? (nowPassed && !wasPassed ? 1 : !nowPassed && wasPassed ? -1 : 0) : 0);
+    const nextTeamPassRate = teamTotalCount > 0 ? nextPassedCount / teamTotalCount : 0;
 
     const nextStreak =
       nowPassed && !wasPassed ? activeMember.streakDays + 1 : activeMember.streakDays;
@@ -464,6 +561,10 @@ export default function App() {
       todaySubmittedHour: submittedHour,
       todayProofImage: proofImage ?? activeMember.todayProofImage,
       todayProofSizeKB: proofSizeKB ?? activeMember.todayProofSizeKB,
+      todayIsDateVerified: isDateVerified,
+      todayOcrDateStatus: ocrDateStatus,
+      todayOcrDateText: ocrDateText,
+      todayIsManualEdited: isManualEdited,
       consecutiveMissedDays: steps > 0 ? 0 : activeMember.consecutiveMissedDays,
       streakDays: nextStreak,
       maxStreak: Math.max(activeMember.maxStreak ?? 0, nextStreak),
@@ -485,14 +586,8 @@ export default function App() {
       (id) => !activeMember.unlockedBadgeIds.includes(id)
     );
 
-    const finalMember: Member = {
-      ...updatedDraft,
-      unlockedBadgeIds: nextBadgeIds,
-      baseCareerPts: updatedDraft.baseCareerPts + newlyUnlocked.length * 15,
-    };
-
     const breakdown = calculateMemberTodayBreakdown(
-      finalMember,
+      { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
       weather,
       nextTeamPassRate,
       steps,
@@ -500,32 +595,43 @@ export default function App() {
       newlyUnlocked.length,
       localTime.dateKey
     );
-    const totalPtsAfter = Math.max(0, finalMember.baseCareerPts + breakdown.totalTodayPts);
 
     try {
-      await submitStepsToFirestore({
-        member: finalMember,
+      const txRes = await submitStepsToFirestore({
+        member: { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
         logDate: localTime.dateKey,
-        isoWeek: isoWeekInfo.isoWeek,
+        isoWeek: localTime.isoWeek,
         steps,
         targetSteps: target,
         pctAchieved: percent,
         ptsEarned: breakdown.totalTodayPts,
-        totalPtsAfter,
         submittedHour,
-        proofImageUrl: finalMember.todayProofImage,
-        proofSizeKB: finalMember.todayProofSizeKB,
+        proofImageUrl: updatedDraft.todayProofImage,
+        proofSizeKB: updatedDraft.todayProofSizeKB,
+        isDateVerified,
+        ocrDateStatus,
+        ocrDateText,
+        isManualEdited,
         newlyUnlockedBadges: newlyUnlocked,
+        nextUnlockedBadgeIds: nextBadgeIds,
       });
 
       if (newlyUnlocked.length > 0) {
         showToast(
-          `+${newlyUnlocked.length * 15} PTS · ${t.badges[newlyUnlocked[0]]?.name || newlyUnlocked[0]}`
+          `+${newlyUnlocked.length * 15} PTS · ${
+            t.badges[newlyUnlocked[0]]?.name || newlyUnlocked[0]
+          }`
         );
       } else if (nextTeamPassRate >= 0.8 && teamPassRate < 0.8) {
         showToast(t.feed.teamBonusUnlocked);
       } else if (nowPassed) {
-        showToast(`PASS ${percent}% · +${breakdown.totalTodayPts} PTS`);
+        const deltaStr =
+          txRes.ptsDelta > 0
+            ? ` (+${txRes.ptsDelta} PTS mới)`
+            : txRes.ptsDelta === 0
+            ? ' (Đã chống cộng trùng điểm)'
+            : '';
+        showToast(`PASS ${percent}% · ${breakdown.totalTodayPts} PTS hôm nay${deltaStr}`);
       } else {
         showToast(`Đã đồng bộ ${steps.toLocaleString()} ${t.weather.stepsUnit} lên Cloud`);
       }
@@ -536,6 +642,7 @@ export default function App() {
     }
   };
 
+  // Registration (either from Auth Gate with 1-Device lock, or from Admin Panel)
   const handleCreateMember = async (data: {
     name: string;
     avatarUrl?: string;
@@ -543,6 +650,9 @@ export default function App() {
     tier: TierId;
     tierGrowthPct?: number;
     squad: SquadId;
+    pinHash?: string; // raw 4-digit PIN from OnboardingGate, hashed below with final userId
+    pin?: string; // optional raw 4-digit PIN from Admin QuickRegisterModal
+    deviceId?: string;
   }) => {
     const createdFromAdmin = adminModalOpen;
     const authUid = firebaseUser?.uid;
@@ -552,19 +662,25 @@ export default function App() {
         ? authUid
         : `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    const words = data.name.trim().split(/\s+/);
-    const initials =
-      words.length >= 2
-        ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
-        : data.name.slice(0, 2).toUpperCase();
+    const rawPin = data.pinHash || data.pin || '';
+    const finalPinHash = isValidPinFormat(rawPin) ? await hashPin(rawPin, id) : undefined;
+
+    const isAlex = isAlexAdminName(data.name);
+    const canonicalName = isAlex ? 'Alex' : data.name.trim();
+    const words = canonicalName.split(/\s+/);
+    const initials = isAlex
+      ? 'AX'
+      : words.length >= 2
+      ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
+      : canonicalName.slice(0, 2).toUpperCase();
     const color = AVATAR_PALETTE[members.length % AVATAR_PALETTE.length];
     const cfg = TIER_CONFIGS[data.tier];
-    const isAlex = isAlexAdminName(data.name);
     const accessRole: AccessRole = isAlex ? 'admin' : 'member';
+    const deviceId = createdFromAdmin ? undefined : data.deviceId || getOrCreateDeviceId();
 
     const newMember: Member = {
       id,
-      name: data.name,
+      name: canonicalName,
       role: isAlex ? 'Admin · Wacom' : 'Wacom Walker',
       accessRole,
       isAdmin: isAlex,
@@ -575,7 +691,7 @@ export default function App() {
       week1Capacity: Math.max(1000, data.week1Capacity),
       currentTier: data.tier,
       tierGrowthPct: data.tierGrowthPct ?? cfg.defaultPct,
-      weeklyTierMap: { [isoWeekInfo.isoWeek]: data.tier },
+      weeklyTierMap: { [localTime.isoWeek]: data.tier },
       todaySteps: 0,
       streakDays: 0,
       maxStreak: 0,
@@ -592,45 +708,98 @@ export default function App() {
       monthlyHistory: [],
       joinedAtDate: localTime.dateKey,
       joinedAtTimestamp: new Date().toISOString(),
+      pinHash: finalPinHash,
+      createdByDeviceId: deviceId,
+      googleUid: !createdFromAdmin && firebaseUser?.email ? firebaseUser.uid : undefined,
+      googleEmail: !createdFromAdmin && firebaseUser?.email ? firebaseUser.email : undefined,
+      frozenDates: [],
+      customFreezeQuota: 3,
+      pendingFreezeRequests: [],
+      customBaseFlexPct: 15,
+      weeklyEditCount: 0,
     };
 
     await saveUserProfileToFirestore(id, newMember, 0, { isNewUser: true });
     await publishMemberJoinEvent(newMember);
     setMembers((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, newMember]));
+
     if (!createdFromAdmin) {
+      markDeviceCreatedAccountId(id);
       setPrefs((prev) => ({
         ...prev,
         activeMemberId: id,
         onboardingCompleted: true,
-        acknowledgedWeekKey: currentWeekKey,
+        acknowledgedWeekKey: localTime.weekKey,
         activeTab: 'today',
       }));
-      showToast(`${data.name}${isAlex ? ' (Admin)' : ''} · Đã lưu & bật miễn trừ 3 ngày đầu`);
+      showToast(
+        `${canonicalName}${isAlex ? ' (Admin)' : ''} · Đã tạo tài khoản & bật miễn trừ 3 ngày đầu!`
+      );
     } else {
-      showToast(`Đã thêm thành viên ${data.name} lên Cloud Firestore (Miễn trừ 3 ngày đầu)`);
+      showToast(`Admin đã thêm thành viên ${canonicalName} lên Cloud Firestore`);
     }
   };
 
-  const handleSaveTier = async (tier: TierId, growthPct: number, newAvatarUrl?: string) => {
+  // Weekly Tier & Step Base ±15% + Monday 2-Edit Window save
+  const handleSaveTier = async (params: {
+    tier: TierId;
+    growthPct: number;
+    newBaseSteps: number;
+    prevWeekAvgSteps?: number;
+    newAvatarUrl?: string;
+  }) => {
     if (!activeMember) return;
+    const prevCount =
+      activeMember.weeklyEditWeekKey === localTime.weekKey
+        ? Math.max(0, activeMember.weeklyEditCount || 0)
+        : 0;
     const updatedMember: Member = {
       ...activeMember,
-      currentTier: tier,
-      tierGrowthPct: growthPct,
-      avatarUrl: newAvatarUrl !== undefined ? newAvatarUrl : activeMember.avatarUrl,
+      week1Capacity: Math.max(1000, params.newBaseSteps),
+      currentTier: params.tier,
+      tierGrowthPct: params.growthPct,
+      prevWeekAvgSteps: params.prevWeekAvgSteps ?? activeMember.prevWeekAvgSteps,
+      avatarUrl: params.newAvatarUrl !== undefined ? params.newAvatarUrl : activeMember.avatarUrl,
       weeklyTierMap: {
         ...activeMember.weeklyTierMap,
-        [isoWeekInfo.isoWeek]: tier,
+        [localTime.isoWeek]: params.tier,
       },
+      weeklyEditWeekKey: localTime.weekKey,
+      weeklyEditCount: Math.min(2, prevCount + 1),
+      adminUnlockedWeekKey: '',
     };
     const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate, localTime.dateKey);
-    try {
-      await saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts);
-      setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: currentWeekKey }));
-      showToast(`${isoWeekInfo.label}: ${t.tiers[tier].name} (+${growthPct.toFixed(1)}%)`);
-    } catch {
-      showToast('Không thể cập nhật Hệ tuần lên Cloud Firestore');
+    await saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts);
+    setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }));
+    showToast(
+      `${localTime.isoWeekLabel}: Base ${updatedMember.week1Capacity.toLocaleString()} · ${
+        t.tiers[params.tier].name
+      } (+${params.growthPct.toFixed(1)}%)`
+    );
+  };
+
+  // Player Freeze Request handler
+  const handleSubmitFreeze = async (params: {
+    startDate: string;
+    endDate: string;
+    dates: string[];
+    reason: string;
+  }) => {
+    if (!activeMember) return { autoApproved: false };
+    const res = await submitFreezeRequestInFirestore({
+      member: activeMember,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      dates: params.dates,
+      reason: params.reason,
+      monthKey: localTime.monthKey,
+    });
+    if (res.autoApproved) {
+      showToast(`❄️ Đã kích hoạt Đóng Băng ${params.dates.length} ngày thành công!`);
+    } else {
+      showToast('❄️ Yêu cầu vượt hạn mức tháng — Đã gửi tới Admin Alex phê duyệt!');
     }
+    return { autoApproved: res.autoApproved };
   };
 
   const handleDeployShield = async (_pairId: string, targetMemberId: string) => {
@@ -647,10 +816,7 @@ export default function App() {
         : [...activeMember.unlockedBadgeIds, 'buddy_guardian'],
       baseCareerPts: alreadyHasBadge ? activeMember.baseCareerPts : activeMember.baseCareerPts + 15,
     };
-    const updatedTarget: Member = {
-      ...target,
-      shieldActiveToday: true,
-    };
+    const updatedTarget: Member = { ...target, shieldActiveToday: true };
 
     try {
       const actorPts = getMemberTotalPts(updatedActor, weather, teamPassRate, localTime.dateKey);
@@ -729,6 +895,7 @@ export default function App() {
     });
   };
 
+  // Admin Console Handlers
   const handleAdminUpdateMember = async (
     memberId: string,
     patch: {
@@ -739,21 +906,87 @@ export default function App() {
       shieldsRemaining: number;
     }
   ) => {
+    const target = members.find((m) => m.id === memberId);
+    const safeRole: AccessRole =
+      target && isProtectedRootAlexMember(target) ? 'admin' : patch.accessRole;
     await adminUpdateUserInFirestore(memberId, {
-      role: patch.accessRole,
+      role: safeRole,
       baseSteps: patch.week1Capacity,
       totalPts: patch.baseCareerPts,
       currentStreak: patch.streakDays,
       shieldsCount: patch.shieldsRemaining,
     });
-    showToast(`Đã lưu vai trò (${patch.accessRole}) lên Cloud Firestore`);
+    showToast(`Đã lưu vai trò (${safeRole}) & chỉ số lên Cloud Firestore`);
+  };
+
+  const handleAdminResetPin = async (memberId: string, newPinHash: string) => {
+    await adminUpdateUserInFirestore(memberId, { pinHash: newPinHash });
+    showToast(
+      newPinHash
+        ? 'Đã cập nhật Mã PIN 4 số mới cho thành viên'
+        : 'Đã xóa PIN cũ — thành viên sẽ đặt PIN mới ở lần đăng nhập kế tiếp'
+    );
+  };
+
+  const handleAdminSaveSpecialLimits = async (
+    memberId: string,
+    patch: {
+      customFreezeQuota?: number;
+      customBaseFlexPct?: number;
+      adminUnlockedWeekKey?: string;
+      weeklyEditCount?: number;
+    }
+  ) => {
+    await adminUpdateUserInFirestore(memberId, patch);
+    showToast('Đã cập nhật giới hạn đặc biệt lên Cloud Firestore');
+  };
+
+  const handleAdminSetFreezeDates = async (memberId: string, nextFrozenDates: string[]) => {
+    await adminUpdateUserInFirestore(memberId, { frozenDates: nextFrozenDates });
+    showToast('Đã cập nhật lịch Đóng Băng ❄️ lên Cloud Firestore');
+  };
+
+  const handleAdminReviewFreezeRequest = async (
+    member: Member,
+    request: FreezeRequest,
+    approve: boolean
+  ) => {
+    const nextPending = (member.pendingFreezeRequests || []).filter((r) => r.id !== request.id);
+    const nextFrozen = approve
+      ? Array.from(new Set([...(member.frozenDates || []), ...request.dates])).sort()
+      : member.frozenDates || [];
+    await adminUpdateUserInFirestore(member.id, {
+      frozenDates: nextFrozen,
+      pendingFreezeRequests: nextPending,
+    });
+    showToast(
+      approve
+        ? `❄️ Đã duyệt Đóng Băng ${request.dates.length} ngày cho ${member.name}`
+        : `Đã từ chối yêu cầu đóng băng của ${member.name}`
+    );
+  };
+
+  const handleExportBackupJson = async () => {
+    const backup = await exportFullFirestoreBackupJson();
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `TheWalkingWacom_Backup_${localTime.dateKey}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(
+      `Đã tải Backup (.JSON): ${backup.counts.users} users, ${backup.counts.dailyLogs} logs`
+    );
   };
 
   const handleSeedCloud = async () => {
     try {
       const seed = createInitialAppState();
       await seedSampleTeamToFirestore(seed, localTime.dateKey);
-      showToast('Đã khởi tạo 12 thành viên lên Cloud Firestore thành công!');
+      showToast('Đã khởi tạo danh sách thành viên mẫu lên Cloud Firestore!');
     } catch (err) {
       showToast(
         err instanceof Error
@@ -769,10 +1002,12 @@ export default function App() {
         todayDateKey: localTime.dateKey,
         deleteMoments: options.deleteMoments,
       });
-      showToast('Đã Reset toàn bộ mùa giải & kích hoạt lại 3 ngày miễn trừ trên Cloud Firestore!');
+      showToast('Đã Reset toàn bộ mùa giải & kích hoạt lại 3 ngày miễn trừ trên Cloud!');
     } catch (err) {
       showToast(
-        err instanceof Error ? `Lỗi Reset Toàn Hội: ${err.message}` : 'Không thể Reset dữ liệu toàn hội'
+        err instanceof Error
+          ? `Lỗi Reset Toàn Hội: ${err.message}`
+          : 'Không thể Reset dữ liệu toàn hội'
       );
       throw err;
     }
@@ -794,9 +1029,7 @@ export default function App() {
   };
 
   const handleDeleteMembers = async (membersToDelete: Member[]) => {
-    const safeTargets = membersToDelete.filter(
-      (m) => !(isAlexAdminName(m.name) && (m.accessRole === 'admin' || Boolean(m.isAdmin)))
-    );
+    const safeTargets = membersToDelete.filter((m) => !isProtectedRootAlexMember(m));
     if (safeTargets.length === 0) {
       showToast('Tài khoản gốc Alex được bảo vệ, không thể xóa.');
       return;
@@ -812,54 +1045,22 @@ export default function App() {
     }
   };
 
-  const handleSimulateWeather = (mode: 'live' | 'nice' | 'rain' | 'heat') => {
-    if (mode === 'live') {
-      refreshLiveWeather();
-      return;
-    }
-    const tz = weather.timezone;
-    const loc = weather.locationName;
-    if (mode === 'nice') {
-      setWeather(
-        buildWeatherData({
-          temperature: 26.5,
-          weatherCode: 1,
-          precipitation: 0,
-          windSpeed: 7.5,
-          timezone: tz,
-          locationName: loc,
-          isSimulated: true,
-          simCondition: 'nice',
-        })
-      );
-    } else if (mode === 'rain') {
-      setWeather(
-        buildWeatherData({
-          temperature: 24.8,
-          weatherCode: 63,
-          precipitation: 4.6,
-          windSpeed: 15.2,
-          timezone: tz,
-          locationName: loc,
-          isSimulated: true,
-          simCondition: 'rain',
-        })
-      );
-    } else {
-      setWeather(
-        buildWeatherData({
-          temperature: 37.4,
-          weatherCode: 0,
-          precipitation: 0,
-          windSpeed: 6.1,
-          timezone: tz,
-          locationName: loc,
-          isSimulated: true,
-          simCondition: 'heat',
-        })
-      );
-    }
-  };
+  // 1-Tap Share simultaneously sending .PNG image + text to Zalo / Microsoft Teams
+  const handleOneTapShare = useCallback(
+    async (payload: SharePayload) => {
+      try {
+        const result = await shareOneTapToZaloTeams({
+          payload,
+          canvas: payload.canvas,
+          fileName: payload.fileName,
+        });
+        showToast(result.message);
+      } catch {
+        setSharePayload(payload);
+      }
+    },
+    [showToast]
+  );
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'today', label: t.tabs.today, icon: <Footprints className="w-5 h-5" /> },
@@ -870,10 +1071,10 @@ export default function App() {
 
   return (
     <div className="min-h-dvh bg-[#0F1115] text-[#F2F4F8] flex flex-col">
-      {/* Compact Sticky Top Header (56px height) with real Live Sync indicator */}
+      {/* Compact Sticky Top Header (56px height) — NO `+` button! Replaced by Personal Profile Badge */}
       <header className="sticky top-0 z-30 h-14 bg-[#0F1115]/92 backdrop-blur-md border-b border-[#262A34]">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
-          {/* Brand Zone: Official 5-Cone Parchment Logo + Caveat Handwritten Title + Live Sync Badge */}
+          {/* Brand Zone */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <button
               type="button"
@@ -881,48 +1082,13 @@ export default function App() {
               className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0"
             >
               <WacomFiveConesLogo size={36} />
-              <span className="font-handwritten text-[22px] sm:text-[27px] leading-none font-bold text-[#F9E8C4] whitespace-nowrap tracking-wide">
+              <span className="font-handwritten text-[21px] sm:text-[26px] leading-none font-bold text-[#F9E8C4] whitespace-nowrap tracking-wide">
                 The Walking Wacom
-              </span>
-            </button>
-
-            {/* Real-time Cloud Firestore Live Sync Badge */}
-            <button
-              type="button"
-              onClick={() => {
-                if (isOnboarded && canAccessAdmin) setAdminModalOpen(true);
-              }}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                isOnboarded && canAccessAdmin ? 'cursor-pointer' : 'cursor-default'
-              } ${
-                syncStatus === 'live'
-                  ? 'bg-[#8FC341]/12 border-[#8FC341]/40 text-[#8FC341]'
-                  : syncStatus === 'error'
-                  ? 'bg-[#E10E75]/15 border-[#E10E75]/45 text-[#E10E75]'
-                  : 'bg-[#F9D00E]/12 border-[#F9D00E]/35 text-[#F9D00E]'
-              }`}
-              title={syncError || 'Cloud Firestore Real-time Sync (the-walking-wacom)'}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  syncStatus === 'live'
-                    ? 'bg-[#8FC341]'
-                    : syncStatus === 'error'
-                    ? 'bg-[#E10E75]'
-                    : 'bg-[#F9D00E]'
-                }`}
-              />
-              <span>
-                {syncStatus === 'live'
-                  ? 'Live Sync'
-                  : syncStatus === 'error'
-                  ? 'Sync Error'
-                  : 'Syncing...'}
               </span>
             </button>
           </div>
 
-          {/* Desktop Center Nav Links (Unlocked only after completing initial onboarding) */}
+          {/* Desktop Center Nav Links (Unlocked only after login/onboarding) */}
           {isOnboarded && (
             <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-[#9AA3B5]">
               {navItems.map((item) => {
@@ -945,35 +1111,28 @@ export default function App() {
             </nav>
           )}
 
-          {/* Right Action Controls: Mobile Live dot | 4-Language Switcher | (Home Controls unlocked post-onboarding) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {/* Compact Mobile Live Sync Indicator */}
+          {/* Right Action Controls: Bac Ninh Weather Badge | Language | Weekly Tier (⚡) | Profile Badge | Admin (Alex only) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Subtle compact TP. Bắc Ninh weather badge (reference only) */}
             <button
               type="button"
-              onClick={() => {
-                if (isOnboarded && canAccessAdmin) setAdminModalOpen(true);
-              }}
-              className={`sm:hidden inline-flex items-center gap-1 px-2 h-8 rounded-full border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${
-                isOnboarded && canAccessAdmin ? 'cursor-pointer' : 'cursor-default'
-              } ${
-                syncStatus === 'live'
-                  ? 'bg-[#8FC341]/12 border-[#8FC341]/40 text-[#8FC341]'
-                  : syncStatus === 'error'
-                  ? 'bg-[#E10E75]/15 border-[#E10E75]/45 text-[#E10E75]'
-                  : 'bg-[#F9D00E]/12 border-[#F9D00E]/35 text-[#F9D00E]'
-              }`}
-              title="Cloud Firestore Live Sync"
+              onClick={refreshLiveWeather}
+              disabled={isRefreshingWeather}
+              className="min-h-[38px] px-2 sm:px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[11px] font-mono tabular-nums text-[#D5DCE8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="Thời tiết tham khảo tại TP. Bắc Ninh (GMT+7) — Bấm để làm mới"
             >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  syncStatus === 'live'
-                    ? 'bg-[#8FC341]'
-                    : syncStatus === 'error'
-                    ? 'bg-[#E10E75]'
-                    : 'bg-[#F9D00E]'
-                }`}
-              />
-              <span>{syncStatus === 'live' ? 'Live' : syncStatus === 'error' ? 'Err' : '...'}</span>
+              {weather.isRain ? (
+                <CloudRain className="w-3.5 h-3.5 text-[#00ADE3] shrink-0" />
+              ) : weather.isExtremeHeat ? (
+                <Flame className="w-3.5 h-3.5 text-[#E10E75] shrink-0" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
+              )}
+              <MapPin className="hidden sm:inline w-3 h-3 text-[#E10E75] shrink-0" />
+              <span className="hidden sm:inline text-[#9AA3B5]">Bắc Ninh</span>
+              <span className="font-semibold text-[#F9E8C4]">
+                {isRefreshingWeather ? '...' : `${Math.round(weather.temperature)}°C`}
+              </span>
             </button>
 
             <div className="hidden xl:inline-flex items-center p-0.5 rounded-lg bg-[#171A21] border border-[#262A34]">
@@ -995,47 +1154,53 @@ export default function App() {
             <button
               type="button"
               onClick={handleCycleLanguage}
-              className="xl:hidden min-h-[40px] min-w-[40px] px-2 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-mono font-bold text-[#00ADE3] cursor-pointer whitespace-nowrap"
+              className="xl:hidden min-h-[38px] min-w-[38px] px-2 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-mono font-bold text-[#00ADE3] cursor-pointer whitespace-nowrap"
               title="VN | EN | ZH | JA"
               aria-label="Switch language"
             >
               {prefs.language}
             </button>
 
-            {isOnboarded && (
+            {isOnboarded && activeMember && (
               <>
-                {/* Add Member (+) */}
-                <button
-                  type="button"
-                  onClick={() => setRegisterOpen(true)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#8FC341] cursor-pointer"
-                  title={t.header.addMember}
-                  aria-label={t.header.addMember}
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
+                <div className="hidden md:block">
+                  <PWAInstallButton compact />
+                </div>
 
-                {/* Weekly Tier (⚡) */}
+                {/* Weekly Tier & Step Base (⚡) */}
                 <button
                   type="button"
                   onClick={() => setTierModalOpen(true)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
                   title={t.header.selectTier}
                   aria-label={t.header.selectTier}
                 >
                   <Zap className="w-4 h-4" />
                 </button>
 
-                {/* Admin Console (Strictly visible to Alex & Co-Admin only) */}
+                {/* Personal Profile Badge (Replaces `+` button on Home Header) */}
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(true)}
+                  className="min-h-[38px] pl-1.5 pr-2.5 sm:pr-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] flex items-center gap-2 cursor-pointer max-w-[140px] sm:max-w-[180px]"
+                  title="Hồ sơ cá nhân, đổi Avatar, liên kết Google & Đăng xuất"
+                >
+                  <MemberAvatar member={activeMember} size={26} />
+                  <span className="text-xs font-semibold text-[#F2F4F8] truncate">
+                    {activeMember.name}
+                  </span>
+                </button>
+
+                {/* Admin Console (Strictly visible to root Admin Alex only) */}
                 {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => setAdminModalOpen(true)}
-                    className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#E10E75]/45 text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    title="Quản Trị Hội (Admin Console)"
+                    className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#E10E75]/45 text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    title="Quản Trị Hội (Admin Panel)"
                   >
                     <Shield className="w-3.5 h-3.5 text-[#E10E75] shrink-0" />
-                    <span>Admin</span>
+                    <span className="hidden sm:inline">Admin</span>
                   </button>
                 )}
               </>
@@ -1044,10 +1209,12 @@ export default function App() {
         </div>
       </header>
 
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator isOnline={isOnline} />
+
       {/* Main Content Workspace */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-12">
-        {/* Cloud Firestore Connection Error Diagnostic Banner (Zero silent demo fallback) */}
-        {syncStatus === 'error' && (
+        {syncStatus === 'error' && isOnline && (
           <div className="mb-5 p-4 rounded-2xl bg-[#171A21] border border-[#E10E75]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
               <AlertTriangle className="w-5 h-5 text-[#E10E75] shrink-0 mt-0.5" />
@@ -1056,9 +1223,6 @@ export default function App() {
                   Chưa thể đồng bộ Cloud Firestore (project: the-walking-wacom)
                 </div>
                 <p className="text-[#9AA3B5] font-mono break-words">{syncError}</p>
-                <p className="text-[#D5DCE8]">
-                  Kiểm tra lại Cloud Firestore Rules và bật Anonymous Auth trong Firebase Console.
-                </p>
               </div>
             </div>
             <button
@@ -1072,39 +1236,36 @@ export default function App() {
           </div>
         )}
 
-        {/* Loading State while waiting for initial Cloud Firestore snapshot */}
         {!initialCloudLoaded ? (
           <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-10 text-center space-y-3">
             <Cloud className="w-8 h-8 text-[#00ADE3] mx-auto" />
             <div className="text-base font-semibold text-[#F2F4F8]">
-              Đang kết nối trực tiếp Cloud Firestore...
+              Đang kết nối Cloud Firestore...
             </div>
             <p className="text-xs font-mono text-[#9AA3B5]">
-              Project: the-walking-wacom · Live Sync (onSnapshot)
+              The Walking Wacom · Real-time Sync
             </p>
           </div>
         ) : !isOnboarded || !activeMember ? (
-          /* Mandatory Initial Account, Baseline Capacity & Week 1 Target Gate */
           <OnboardingGate
             t={t}
             weather={weather}
-            isoWeekLabel={isoWeekInfo.label}
+            isoWeekLabel={localTime.isoWeekLabel}
             existingMembers={members}
             googleEmail={firebaseUser?.email}
             onGoogleSignIn={handleGoogleSignIn}
             onCompleteOnboarding={handleCreateMember}
-            onSelectExistingMember={handleSelectExistingMember}
+            onLoginExistingMember={handleLoginExistingMember}
           />
         ) : (
           <>
-            {/* Gentle New ISO Week Reminder Banner (keeps previous tier active automatically) */}
             {showNewWeekBanner && (
               <div className="mb-5 p-4 rounded-2xl bg-[#171A21] border border-[#F9D00E]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
                   <Zap className="w-5 h-5 text-[#F9D00E] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-[#F9E8C4]">
-                      {t.newWeekBanner.title} {isoWeekInfo.label}
+                      {t.newWeekBanner.title} {localTime.isoWeekLabel}
                     </div>
                     <p className="text-xs text-[#9AA3B5] mt-0.5">
                       {t.newWeekBanner.keptPrefix}{' '}
@@ -1119,7 +1280,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: currentWeekKey }));
+                      setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }));
                       setTierModalOpen(true);
                     }}
                     className="min-h-[44px] px-4 rounded-xl bg-[#F9D00E] hover:bg-[#FFE047] text-[#0F1115] text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -1129,7 +1290,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: currentWeekKey }))
+                      setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }))
                     }
                     className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
                   >
@@ -1144,15 +1305,15 @@ export default function App() {
                 t={t}
                 member={activeMember}
                 weather={weather}
-                isoWeekLabel={isoWeekInfo.label}
+                isoWeekLabel={localTime.isoWeekLabel}
                 localTime={localTime}
                 teamPassedCount={teamPassedCount}
                 teamTotalCount={teamTotalCount}
-                isRefreshingWeather={isRefreshingWeather}
-                onRefreshWeather={refreshLiveWeather}
+                teamFrozenCount={teamFrozenCount}
                 onSubmitSteps={handleSubmitSteps}
                 onOpenTierModal={() => setTierModalOpen(true)}
-                onShare={(payload) => setSharePayload(payload)}
+                onOpenFreezeModal={() => setFreezeModalOpen(true)}
+                onShare={handleOneTapShare}
               />
             )}
 
@@ -1161,11 +1322,11 @@ export default function App() {
                 t={t}
                 member={activeMember}
                 weather={weather}
-                isoWeek={isoWeekInfo.isoWeek}
-                isoYear={isoWeekInfo.isoYear}
+                isoWeek={localTime.isoWeek}
+                isoYear={localTime.isoYear}
                 todayDateKey={localTime.dateKey}
                 teamPassRate={teamPassRate}
-                onShare={(payload) => setSharePayload(payload)}
+                onShare={handleOneTapShare}
               />
             )}
 
@@ -1175,16 +1336,17 @@ export default function App() {
                 members={members}
                 activeMember={activeMember}
                 weather={weather}
+                todayDateKey={localTime.dateKey}
                 activeSeason={prefs.activeSeason}
                 activities={activities}
                 buddyPairs={buddyPairs}
                 countdownToMidnight={localTime.countdownToMidnight}
-                isoWeekLabel={isoWeekInfo.label}
+                isoWeekLabel={localTime.isoWeekLabel}
                 onSelectSeason={(season: SeasonId) =>
                   setPrefs((prev) => ({ ...prev, activeSeason: season }))
                 }
                 onDeployShield={handleDeployShield}
-                onShare={(payload) => setSharePayload(payload)}
+                onShare={handleOneTapShare}
               />
             )}
 
@@ -1196,17 +1358,19 @@ export default function App() {
                 activeMember={activeMember}
                 weather={weather}
                 rsvpMeetupIds={prefs.rsvpMeetupIds}
+                hasMoreMoments={moments.length >= momentsLimit}
+                onLoadMoreMoments={() => setMomentsLimit((n) => n + 30)}
                 onCreateMoment={handleCreateMoment}
                 onToggleLike={handleToggleLike}
                 onToggleRsvp={handleToggleRsvp}
-                onShare={(payload) => setSharePayload(payload)}
+                onShare={handleOneTapShare}
               />
             )}
           </>
         )}
       </main>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (Unlocked only after completing onboarding) */}
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
       {isOnboarded && (
         <nav
           aria-label="Primary"
@@ -1246,13 +1410,26 @@ export default function App() {
       )}
 
       {/* Modals */}
-      {registerOpen && (
-        <QuickRegisterModal
+      {profileModalOpen && activeMember && (
+        <ProfileModal
           t={t}
-          googleEmail={firebaseUser?.email}
-          onGoogleSignIn={handleGoogleSignIn}
-          onClose={() => setRegisterOpen(false)}
-          onCreateMember={handleCreateMember}
+          member={activeMember}
+          todayDateKey={localTime.dateKey}
+          onClose={() => setProfileModalOpen(false)}
+          onUpdateAvatar={handleUpdateProfileAvatar}
+          onLinkGoogle={handleLinkGoogleToProfile}
+          onUpdatePin={handleUpdateProfilePin}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      {freezeModalOpen && activeMember && (
+        <FreezeRequestModal
+          member={activeMember}
+          todayDateKey={localTime.dateKey}
+          monthKey={localTime.monthKey}
+          onClose={() => setFreezeModalOpen(false)}
+          onSubmitFreeze={handleSubmitFreeze}
         />
       )}
 
@@ -1261,10 +1438,9 @@ export default function App() {
           t={t}
           member={activeMember}
           weather={weather}
-          isoWeekLabel={isoWeekInfo.label}
+          localTime={localTime}
           onClose={() => setTierModalOpen(false)}
           onSaveTier={handleSaveTier}
-          onResetToOnboarding={handleResetToOnboarding}
         />
       )}
 
@@ -1275,31 +1451,44 @@ export default function App() {
           activeMember={activeMember}
           weather={weather}
           todayDateKey={localTime.dateKey}
+          currentWeekKey={localTime.weekKey}
           syncStatus={syncStatus}
           syncError={syncError}
-          googleEmail={firebaseUser?.email}
           onClose={() => setAdminModalOpen(false)}
-          onOpenAddMember={() => setRegisterOpen(true)}
-          onGoogleSignIn={handleGoogleSignIn}
+          onOpenAddMember={() => setAdminAddMemberOpen(true)}
           onSeedCloud={handleSeedCloud}
-          onSwitchMember={(memberId) =>
-            setPrefs((prev) => ({ ...prev, activeMemberId: memberId, onboardingCompleted: true }))
-          }
-          onSimulateWeather={handleSimulateWeather}
+          onSwitchMember={(memberId) => {
+            setPrefs((prev) => ({
+              ...prev,
+              activeMemberId: memberId,
+              onboardingCompleted: true,
+              activeTab: 'today',
+            }));
+          }}
           onAdminUpdateMember={handleAdminUpdateMember}
+          onAdminResetPin={handleAdminResetPin}
+          onAdminSaveSpecialLimits={handleAdminSaveSpecialLimits}
+          onAdminSetFreezeDates={handleAdminSetFreezeDates}
+          onAdminReviewFreezeRequest={handleAdminReviewFreezeRequest}
+          onExportBackupJson={handleExportBackupJson}
           onResetSingleMember={handleResetSingleMember}
           onResetGlobalSeason={handleResetGlobalSeason}
           onDeleteMembers={handleDeleteMembers}
-          onResetToOnboarding={handleResetToOnboarding}
+          onResetToOnboarding={handleSignOut}
+        />
+      )}
+
+      {/* Admin-Only Add Member Modal (never accessible from Home Header) */}
+      {adminAddMemberOpen && canAccessAdmin && (
+        <QuickRegisterModal
+          t={t}
+          onClose={() => setAdminAddMemberOpen(false)}
+          onCreateMember={handleCreateMember}
         />
       )}
 
       {sharePayload && (
-        <ShareModal
-          t={t}
-          payload={sharePayload}
-          onClose={() => setSharePayload(null)}
-        />
+        <ShareModal t={t} payload={sharePayload} onClose={() => setSharePayload(null)} />
       )}
     </div>
   );

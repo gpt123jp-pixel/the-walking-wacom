@@ -11,6 +11,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -23,10 +24,14 @@ import {
   AccessRole,
   ActivityEvent,
   AppState,
+  FreezeRequest,
   Member,
   MomentPost,
+  MonthlyHistoryEntry,
+  OcrDateStatus,
   SquadId,
   TierId,
+  WeeklyHistoryEntry,
 } from '../types/wacom';
 import { getISOWeekInfo, TIER_CONFIGS } from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
@@ -55,6 +60,21 @@ export interface FirestoreUserDoc {
   unlockedBadgeIds?: string[];
   joinedAt?: unknown;
   joinedAtDate?: string; // YYYY-MM-DD in device GPS timezone
+  // Multi-device Auth & 1-Device-1-Acc
+  googleUid?: string;
+  googleEmail?: string;
+  pinHash?: string;
+  createdByDeviceId?: string;
+  // Freeze Mode & Admin Special Limits
+  frozenDates?: string[];
+  customFreezeQuota?: number;
+  pendingFreezeRequests?: FreezeRequest[];
+  // Step Base ±15% & Monday 2-Edit Window
+  customBaseFlexPct?: number;
+  prevWeekAvgSteps?: number;
+  weeklyEditWeekKey?: string;
+  weeklyEditCount?: number;
+  adminUnlockedWeekKey?: string;
   updatedAt?: unknown;
 }
 
@@ -71,6 +91,10 @@ export interface FirestoreDailyLogDoc {
   submittedHour?: number;
   proofImageUrl?: string;
   proofSizeKB?: number;
+  isDateVerified?: boolean;
+  ocrDateStatus?: OcrDateStatus;
+  ocrDateText?: string;
+  isManualEdited?: boolean;
   createdAt?: unknown;
 }
 
@@ -92,19 +116,48 @@ export interface FirestoreActivityDoc {
   userId: string;
   userName: string;
   targetUserId?: string;
-  eventType: 'step_update' | 'moment_post' | 'badge_unlock' | 'shield_gift' | 'member_join';
+  eventType:
+    | 'step_update'
+    | 'moment_post'
+    | 'badge_unlock'
+    | 'shield_gift'
+    | 'member_join'
+    | 'freeze_active';
   message: string;
   steps?: number;
   percent?: number;
   pts?: number;
   badgeId?: string;
   imageUrl?: string;
+  isDateVerified?: boolean;
+  ocrDateStatus?: OcrDateStatus;
+  ocrDateText?: string;
+  isManualEdited?: boolean;
   createdAt?: unknown;
 }
 
+/**
+ * Canonical Root Admin Alex detection.
+ * Legacy "Alex Nguyen" is explicitly excluded and cleaned up automatically.
+ */
+export function isLegacyAlexNguyenName(name: string): boolean {
+  const clean = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  return clean === 'alex nguyen' || clean === 'alex nguyễn';
+}
+
 export function isAlexAdminName(name: string): boolean {
-  const clean = name.trim().toLowerCase();
-  return clean === 'alex' || clean.startsWith('alex ') || clean.includes(' alex');
+  const clean = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (isLegacyAlexNguyenName(clean)) return false;
+  return clean === 'alex' || clean === 'alex truong' || clean === 'alex trương';
+}
+
+export function isProtectedRootAlexMember(m: {
+  name?: string;
+  accessRole?: AccessRole;
+  isAdmin?: boolean;
+}): boolean {
+  if (!m.name) return false;
+  return isAlexAdminName(m.name) && (m.accessRole === 'admin' || Boolean(m.isAdmin));
 }
 
 export function squadIdToFirestoreColor(squad: SquadId): 'Cyan' | 'Magenta' | 'Green' {
@@ -124,7 +177,11 @@ function toIsoString(val: unknown): string {
   if (!val) return new Date().toISOString();
   if (typeof val === 'string') return val;
   if (val instanceof Timestamp) return val.toDate().toISOString();
-  if (typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   return new Date().toISOString();
@@ -218,8 +275,11 @@ export function mapFirestoreUserToMember(
   const tier: TierId =
     userDoc.weeklyMode && TIER_CONFIGS[userDoc.weeklyMode] ? userDoc.weeklyMode : 'standard';
   const baseSteps = Math.max(1000, Number(userDoc.baseSteps) || 5000);
-  const displayName = userDoc.displayName || 'Wacom Walker';
-  const role: AccessRole = isAlexAdminName(displayName)
+  const rawName = (userDoc.displayName || 'Wacom Walker').trim();
+  // Normalize canonical root Admin display name to "Alex" if it was Alex Truong/Alex
+  const isRootAlex = isAlexAdminName(rawName);
+  const displayName = isRootAlex ? 'Alex' : rawName;
+  const role: AccessRole = isRootAlex
     ? 'admin'
     : userDoc.role === 'admin' || userDoc.role === 'co_admin'
     ? userDoc.role
@@ -229,12 +289,13 @@ export function mapFirestoreUserToMember(
   const totalPts = Number(userDoc.totalPts) || 0;
   const baseCareerPts = Math.max(0, totalPts - todayPts);
 
-  const joinedAtTimestamp = userDoc.joinedAt ? toIsoString(userDoc.joinedAt) : existingLocal?.joinedAtTimestamp;
+  const joinedAtTimestamp = userDoc.joinedAt
+    ? toIsoString(userDoc.joinedAt)
+    : existingLocal?.joinedAtTimestamp;
   const joinedAtDate =
     userDoc.joinedAtDate ||
     (joinedAtTimestamp ? joinedAtTimestamp.slice(0, 10) : existingLocal?.joinedAtDate);
 
-  // Recompute baseline history if joinedAtDate changed or no existing history
   const shouldRebuildHistory =
     !existingLocal ||
     existingLocal.joinedAtDate !== joinedAtDate ||
@@ -248,12 +309,14 @@ export function mapFirestoreUserToMember(
   return {
     id: userId,
     name: displayName,
-    role: userDoc.jobTitle || (role === 'admin' ? 'Admin · Wacom' : role === 'co_admin' ? 'Co-Admin' : 'Wacom Walker'),
+    role:
+      userDoc.jobTitle ||
+      (role === 'admin' ? 'Admin · Wacom' : role === 'co_admin' ? 'Co-Admin' : 'Wacom Walker'),
     accessRole: role,
     isAdmin: role === 'admin' || role === 'co_admin',
     avatarUrl: userDoc.avatarUrl || undefined,
     avatarColor: existingLocal?.avatarColor || colorForId(userId),
-    initials: getInitials(displayName),
+    initials: isRootAlex ? 'AX' : getInitials(displayName),
     squad: firestoreColorToSquadId(userDoc.squadColor),
     week1Capacity: baseSteps,
     currentTier: tier,
@@ -267,6 +330,10 @@ export function mapFirestoreUserToMember(
     todaySubmittedHour: todayLog?.submittedHour ?? (todayLog ? 18 : undefined),
     todayProofImage: todayLog?.proofImageUrl || undefined,
     todayProofSizeKB: todayLog?.proofSizeKB,
+    todayIsDateVerified: todayLog?.isDateVerified,
+    todayOcrDateStatus: todayLog?.ocrDateStatus,
+    todayOcrDateText: todayLog?.ocrDateText,
+    todayIsManualEdited: todayLog?.isManualEdited,
     streakDays: Number(userDoc.currentStreak) || 0,
     maxStreak: Math.max(Number(userDoc.maxStreak) || 0, Number(userDoc.currentStreak) || 0),
     monthlyPts: Number(userDoc.monthlyPts) || totalPts,
@@ -285,6 +352,29 @@ export function mapFirestoreUserToMember(
     monthlyHistory: history.monthlyHistory,
     joinedAtDate,
     joinedAtTimestamp,
+    googleUid: userDoc.googleUid || undefined,
+    googleEmail: userDoc.googleEmail || undefined,
+    pinHash: userDoc.pinHash || undefined,
+    createdByDeviceId: userDoc.createdByDeviceId || undefined,
+    frozenDates: Array.isArray(userDoc.frozenDates) ? userDoc.frozenDates : [],
+    customFreezeQuota:
+      typeof userDoc.customFreezeQuota === 'number' && userDoc.customFreezeQuota >= 0
+        ? userDoc.customFreezeQuota
+        : 3,
+    pendingFreezeRequests: Array.isArray(userDoc.pendingFreezeRequests)
+      ? userDoc.pendingFreezeRequests
+      : [],
+    customBaseFlexPct:
+      typeof userDoc.customBaseFlexPct === 'number' && userDoc.customBaseFlexPct > 0
+        ? userDoc.customBaseFlexPct
+        : 15,
+    prevWeekAvgSteps:
+      typeof userDoc.prevWeekAvgSteps === 'number' && userDoc.prevWeekAvgSteps >= 1000
+        ? userDoc.prevWeekAvgSteps
+        : undefined,
+    weeklyEditWeekKey: userDoc.weeklyEditWeekKey || undefined,
+    weeklyEditCount: Number(userDoc.weeklyEditCount) || 0,
+    adminUnlockedWeekKey: userDoc.adminUnlockedWeekKey || undefined,
   };
 }
 
@@ -309,6 +399,7 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     badge_unlock: 'badge_unlock',
     shield_gift: 'shield_save',
     member_join: 'member_join',
+    freeze_active: 'freeze_active',
   };
 
   return {
@@ -323,15 +414,22 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     badgeId: data.badgeId,
     imageUrl: data.imageUrl,
     message: data.message,
+    isDateVerified: data.isDateVerified,
+    ocrDateStatus: data.ocrDateStatus,
+    ocrDateText: data.ocrDateText,
+    isManualEdited: data.isManualEdited,
   };
 }
 
 /**
- * Subscribe in real time (onSnapshot) to all 4 collections for a given GPS logDate.
- * Automatically calls onError so App can fall back to localStorage cleanly if rules/network fail.
+ * Subscribe in real time (onSnapshot) with optimized Firestore limits:
+ * - dailyLogs: ONLY today's logDate == params.logDate
+ * - activityFeed: orderBy('createdAt', 'desc'), limit(25)
+ * - moments: orderBy('createdAt', 'desc'), limit(momentsLimit default 30)
  */
 export function subscribeRealtimeCollections(params: {
   logDate: string;
+  momentsLimit?: number;
   onUsers: (users: Array<{ id: string; data: FirestoreUserDoc }>) => void;
   onDailyLogs: (logs: Array<{ id: string; data: FirestoreDailyLogDoc }>) => void;
   onMoments: (moments: MomentPost[]) => void;
@@ -341,16 +439,18 @@ export function subscribeRealtimeCollections(params: {
   if (!db) return () => {};
   const unsubs: Unsubscribe[] = [];
 
-  // 1. users collection
-  const usersQ = query(collection(db, 'users'), limit(100));
+  // 1. users collection (filtered to exclude any legacy Alex Nguyen records while cleanup runs)
+  const usersQ = query(collection(db, 'users'), limit(120));
   unsubs.push(
     onSnapshot(
       usersQ,
       (snap) => {
-        const rows = snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as FirestoreUserDoc,
-        }));
+        const rows = snap.docs
+          .map((d) => ({
+            id: d.id,
+            data: d.data() as FirestoreUserDoc,
+          }))
+          .filter((row) => !isLegacyAlexNguyenName(row.data.displayName || ''));
         params.onUsers(rows);
       },
       (err) => {
@@ -360,11 +460,11 @@ export function subscribeRealtimeCollections(params: {
     )
   );
 
-  // 2. dailyLogs for current GPS date (YYYY-MM-DD)
+  // 2. dailyLogs ONLY for current GPS date (YYYY-MM-DD)
   const logsQ = query(
     collection(db, 'dailyLogs'),
     where('logDate', '==', params.logDate),
-    limit(100)
+    limit(120)
   );
   unsubs.push(
     onSnapshot(
@@ -383,11 +483,11 @@ export function subscribeRealtimeCollections(params: {
     )
   );
 
-  // 3. moments collection
+  // 3. moments collection (paginated limit 30 + "Xem thêm")
   const momentsQ = query(
     collection(db, 'moments'),
     orderBy('createdAt', 'desc'),
-    limit(40)
+    limit(params.momentsLimit ?? 30)
   );
   unsubs.push(
     onSnapshot(
@@ -405,11 +505,11 @@ export function subscribeRealtimeCollections(params: {
     )
   );
 
-  // 4. activityFeed collection
+  // 4. activityFeed collection (strictly limit 25)
   const feedQ = query(
     collection(db, 'activityFeed'),
     orderBy('createdAt', 'desc'),
-    limit(40)
+    limit(25)
   );
   unsubs.push(
     onSnapshot(
@@ -433,6 +533,176 @@ export function subscribeRealtimeCollections(params: {
 }
 
 /**
+ * Automatically detect and delete any legacy "Alex Nguyen" documents from Firestore `users`
+ * and ensure the remaining canonical root "Alex" has `displayName: "Alex"` and `role: "admin"`.
+ */
+export async function cleanupLegacyAlexNguyenInFirestore(): Promise<number> {
+  if (!db) return 0;
+  try {
+    const snap = await getDocs(collection(db, 'users'));
+    const ops: BatchOp[] = [];
+    let removed = 0;
+
+    let canonicalAlexFound = false;
+    snap.docs.forEach((d) => {
+      const data = d.data() as FirestoreUserDoc;
+      const name = (data.displayName || '').trim();
+      if (isLegacyAlexNguyenName(name)) {
+        ops.push({ type: 'delete', ref: d.ref });
+        removed += 1;
+      } else if (isAlexAdminName(name)) {
+        if (canonicalAlexFound) {
+          // Keep only a single canonical root Alex if duplicates exist
+          ops.push({ type: 'delete', ref: d.ref });
+          removed += 1;
+        } else {
+          canonicalAlexFound = true;
+          if (name !== 'Alex' || data.role !== 'admin') {
+            ops.push({
+              type: 'set',
+              ref: d.ref,
+              data: {
+                displayName: 'Alex',
+                role: 'admin',
+                updatedAt: serverTimestamp(),
+              },
+            });
+          }
+        }
+      }
+    });
+
+    if (ops.length > 0) {
+      await commitBatchOpsChunked(ops);
+    }
+    return removed;
+  } catch (err) {
+    console.warn('[Firestore] Cleanup legacy Alex Nguyen skipped:', err);
+    return 0;
+  }
+}
+
+/**
+ * On-demand historical dailyLogs loader for a single member (called ONLY when opening ProgressTab or WeeklyTierModal).
+ * Calculates real weeklyHistory, monthlyHistory, and prevWeekAvgSteps (excluding frozen dates).
+ */
+export async function fetchMemberDailyLogsHistory(params: {
+  userId: string;
+  baseSteps: number;
+  currentIsoWeek: number;
+  currentIsoYear: number;
+  frozenDates?: string[];
+  joinedAtDate?: string;
+}): Promise<{
+  logs: FirestoreDailyLogDoc[];
+  weeklyHistory: WeeklyHistoryEntry[];
+  monthlyHistory: MonthlyHistoryEntry[];
+  prevWeekAvgSteps: number | null;
+}> {
+  if (!db) {
+    return { logs: [], weeklyHistory: [], monthlyHistory: [], prevWeekAvgSteps: null };
+  }
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(180))
+    );
+    const logs = snap.docs
+      .map((d) => d.data() as FirestoreDailyLogDoc)
+      .filter((log) => !params.joinedAtDate || log.logDate >= params.joinedAtDate);
+
+    const frozenSet = new Set(params.frozenDates || []);
+
+    // Group by ISO week
+    const weekMap = new Map<
+      number,
+      { steps: number; target: number; pts: number; passDays: number; year: number }
+    >();
+    const monthMap = new Map<
+      number,
+      { steps: number; target: number; pts: number; year: number }
+    >();
+
+    // Previous ISO week average calculation (excluding frozen dates)
+    const prevWeek = params.currentIsoWeek > 1 ? params.currentIsoWeek - 1 : 52;
+    const prevWeekActiveLogs: number[] = [];
+
+    for (const log of logs) {
+      const y = Number(log.logDate?.slice(0, 4)) || params.currentIsoYear;
+      const m = Number(log.logDate?.slice(5, 7)) || 1;
+      const w = Number(log.isoWeek) || params.currentIsoWeek;
+      const steps = Number(log.steps) || 0;
+      const target = Number(log.targetSteps) || params.baseSteps;
+      const pts = Number(log.ptsEarned) || 0;
+      const passed = (Number(log.pctAchieved) || 0) >= 100;
+
+      if (y === params.currentIsoYear) {
+        const wEntry = weekMap.get(w) || {
+          steps: 0,
+          target: params.baseSteps * 7,
+          pts: 0,
+          passDays: 0,
+          year: y,
+        };
+        wEntry.steps += steps;
+        wEntry.pts += pts;
+        if (passed) wEntry.passDays = Math.min(7, wEntry.passDays + 1);
+        weekMap.set(w, wEntry);
+
+        const mEntry = monthMap.get(m) || {
+          steps: 0,
+          target: params.baseSteps * 30,
+          pts: 0,
+          year: y,
+        };
+        mEntry.steps += steps;
+        mEntry.pts += pts;
+        monthMap.set(m, mEntry);
+      }
+
+      if (w === prevWeek && !frozenSet.has(log.logDate) && steps > 0) {
+        prevWeekActiveLogs.push(steps);
+      }
+    }
+
+    const weeklyHistory: WeeklyHistoryEntry[] = Array.from(weekMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([isoWeek, v]) => ({
+        isoWeek,
+        year: v.year,
+        steps: v.steps,
+        target: v.target,
+        pts: v.pts,
+        passDays: v.passDays,
+      }));
+
+    const monthlyHistory: MonthlyHistoryEntry[] = Array.from(monthMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([month, v]) => ({
+        month,
+        year: v.year,
+        steps: v.steps,
+        target: v.target,
+        pts: v.pts,
+      }));
+
+    const prevWeekAvgSteps =
+      prevWeekActiveLogs.length > 0
+        ? Math.max(
+            1000,
+            Math.round(
+              prevWeekActiveLogs.reduce((sum, s) => sum + s, 0) / prevWeekActiveLogs.length
+            )
+          )
+        : null;
+
+    return { logs, weeklyHistory, monthlyHistory, prevWeekAvgSteps };
+  } catch (err) {
+    logFirestoreError(err, OperationType.LIST, `dailyLogs/${params.userId}`);
+    return { logs: [], weeklyHistory: [], monthlyHistory: [], prevWeekAvgSteps: null };
+  }
+}
+
+/**
  * Create or update a user profile in `users/{userId}`
  */
 export async function saveUserProfileToFirestore(
@@ -443,12 +713,14 @@ export async function saveUserProfileToFirestore(
 ): Promise<void> {
   if (!db) return;
   const path = `users/${userId}`;
-  const computedRole: AccessRole = isAlexAdminName(member.name)
+  const isRootAlex = isAlexAdminName(member.name);
+  const canonicalName = isRootAlex ? 'Alex' : member.name.trim();
+  const computedRole: AccessRole = isRootAlex
     ? 'admin'
     : member.accessRole || (member.isAdmin ? 'admin' : 'member');
 
   const payload: FirestoreUserDoc = {
-    displayName: member.name,
+    displayName: canonicalName,
     avatarUrl: member.avatarUrl || '',
     role: computedRole,
     jobTitle: member.role,
@@ -467,12 +739,22 @@ export async function saveUserProfileToFirestore(
     bestSingleDayPct: member.bestSingleDayPct,
     momentsLikesReceived: member.momentsLikesReceived,
     unlockedBadgeIds: member.unlockedBadgeIds,
+    frozenDates: member.frozenDates || [],
+    customFreezeQuota: member.customFreezeQuota ?? 3,
+    pendingFreezeRequests: member.pendingFreezeRequests || [],
+    customBaseFlexPct: member.customBaseFlexPct ?? 15,
+    weeklyEditCount: member.weeklyEditCount ?? 0,
     updatedAt: serverTimestamp(),
   };
 
-  if (member.joinedAtDate) {
-    payload.joinedAtDate = member.joinedAtDate;
-  }
+  if (member.joinedAtDate) payload.joinedAtDate = member.joinedAtDate;
+  if (member.googleUid) payload.googleUid = member.googleUid;
+  if (member.googleEmail) payload.googleEmail = member.googleEmail;
+  if (member.pinHash) payload.pinHash = member.pinHash;
+  if (member.createdByDeviceId) payload.createdByDeviceId = member.createdByDeviceId;
+  if (member.prevWeekAvgSteps) payload.prevWeekAvgSteps = member.prevWeekAvgSteps;
+  if (member.weeklyEditWeekKey) payload.weeklyEditWeekKey = member.weeklyEditWeekKey;
+  if (member.adminUnlockedWeekKey) payload.adminUnlockedWeekKey = member.adminUnlockedWeekKey;
   if (options?.isNewUser) {
     payload.joinedAt = serverTimestamp();
   }
@@ -486,7 +768,7 @@ export async function saveUserProfileToFirestore(
 }
 
 /**
- * Admin / Co-Admin update for a member's role or stats in `users/{userId}`
+ * Admin update for a member's role, stats, freeze dates, quotas, or flex limits in `users/{userId}`
  */
 export async function adminUpdateUserInFirestore(
   userId: string,
@@ -498,6 +780,14 @@ export async function adminUpdateUserInFirestore(
     shieldsCount: number;
     squadColor: 'Cyan' | 'Magenta' | 'Green';
     weeklyMode: TierId;
+    frozenDates: string[];
+    customFreezeQuota: number;
+    customBaseFlexPct: number;
+    pendingFreezeRequests: FreezeRequest[];
+    adminUnlockedWeekKey: string;
+    weeklyEditCount: number;
+    weeklyEditWeekKey: string;
+    pinHash: string;
   }>
 ): Promise<void> {
   if (!db) return;
@@ -518,8 +808,83 @@ export async function adminUpdateUserInFirestore(
 }
 
 /**
- * Submit or update today's steps in `dailyLogs/{userId}_{logDate}`, update `users/{userId}`,
- * and publish real-time `activityFeed` event(s).
+ * Submit a member's Freeze Request (❄️ Nghỉ phép / Sự cố):
+ * - Auto-approves immediately into `frozenDates` if within `customFreezeQuota` (default 3 days/month)
+ * - Otherwise queues into `pendingFreezeRequests` for Admin Alex to review & approve.
+ */
+export async function submitFreezeRequestInFirestore(params: {
+  member: Member;
+  startDate: string;
+  endDate: string;
+  dates: string[];
+  reason: string;
+  monthKey: string;
+}): Promise<{ autoApproved: boolean; updatedFrozenDates: string[] }> {
+  if (!db) return { autoApproved: false, updatedFrozenDates: params.member.frozenDates || [] };
+
+  const existingFrozen = new Set(params.member.frozenDates || []);
+  const newDates = params.dates.filter((d) => !existingFrozen.has(d));
+  const quota = params.member.customFreezeQuota ?? 3;
+  const usedInMonth = (params.member.frozenDates || []).filter((d) =>
+    d.startsWith(params.monthKey)
+  ).length;
+  const newInMonth = newDates.filter((d) => d.startsWith(params.monthKey)).length;
+
+  const autoApproved = usedInMonth + newInMonth <= quota;
+
+  try {
+    if (autoApproved) {
+      const merged = Array.from(new Set([...(params.member.frozenDates || []), ...params.dates])).sort();
+      await setDoc(
+        doc(db, 'users', params.member.id),
+        {
+          frozenDates: merged,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      await addDoc(collection(db, 'activityFeed'), {
+        userId: params.member.id,
+        userName: params.member.name,
+        eventType: 'freeze_active',
+        message: `${params.member.name} bật chế độ Đóng băng ❄️ (${params.startDate}${
+          params.endDate !== params.startDate ? ` → ${params.endDate}` : ''
+        }): ${params.reason}`,
+        createdAt: serverTimestamp(),
+      } satisfies FirestoreActivityDoc);
+      return { autoApproved: true, updatedFrozenDates: merged };
+    } else {
+      const reqItem: FreezeRequest = {
+        id: `fr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        dates: params.dates,
+        reason: params.reason,
+        createdAt: new Date().toISOString(),
+        status: 'pending',
+      };
+      const nextRequests = [...(params.member.pendingFreezeRequests || []), reqItem];
+      await setDoc(
+        doc(db, 'users', params.member.id),
+        {
+          pendingFreezeRequests: nextRequests,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return { autoApproved: false, updatedFrozenDates: params.member.frozenDates || [] };
+    }
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `users/${params.member.id}/freeze`);
+    throw err;
+  }
+}
+
+/**
+ * Idempotent Anti-Double-Count Transaction for Daily Step Submission!
+ * Stores daily log at unique key `dailyLogs/${userId}_${logDate}`.
+ * On 2nd/3rd updates in the same day, calculates `ptsDelta = newPtsEarned - previousPtsEarnedToday`
+ * and updates `totalPts = totalPts + ptsDelta` atomically via `runTransaction`.
  */
 export async function submitStepsToFirestore(params: {
   member: Member;
@@ -529,13 +894,17 @@ export async function submitStepsToFirestore(params: {
   targetSteps: number;
   pctAchieved: number;
   ptsEarned: number;
-  totalPtsAfter: number;
   submittedHour: number;
   proofImageUrl?: string;
   proofSizeKB?: number;
+  isDateVerified?: boolean;
+  ocrDateStatus?: OcrDateStatus;
+  ocrDateText?: string;
+  isManualEdited?: boolean;
   newlyUnlockedBadges: string[];
-}): Promise<void> {
-  if (!db) return;
+  nextUnlockedBadgeIds: string[];
+}): Promise<{ ptsDelta: number; totalPtsAfter: number }> {
+  if (!db) return { ptsDelta: 0, totalPtsAfter: 0 };
   const {
     member,
     logDate,
@@ -544,35 +913,100 @@ export async function submitStepsToFirestore(params: {
     targetSteps,
     pctAchieved,
     ptsEarned,
-    totalPtsAfter,
     submittedHour,
     proofImageUrl,
     proofSizeKB,
+    isDateVerified,
+    ocrDateStatus,
+    ocrDateText,
+    isManualEdited,
     newlyUnlockedBadges,
+    nextUnlockedBadgeIds,
   } = params;
 
   const logId = `${member.id}_${logDate}`;
   const monthKey = logDate.slice(0, 7);
-
-  const logPayload: FirestoreDailyLogDoc = {
-    userId: member.id,
-    userName: member.name,
-    logDate,
-    isoWeek,
-    monthKey,
-    steps,
-    targetSteps,
-    pctAchieved,
-    ptsEarned,
-    submittedHour,
-    proofImageUrl: proofImageUrl || '',
-    proofSizeKB: proofSizeKB ?? 0,
-    createdAt: serverTimestamp(),
-  };
+  const logRef = doc(db, 'dailyLogs', logId);
+  const userRef = doc(db, 'users', member.id);
 
   try {
-    await setDoc(doc(db, 'dailyLogs', logId), logPayload, { merge: true });
-    await saveUserProfileToFirestore(member.id, member, totalPtsAfter);
+    const txResult = await runTransaction(db, async (tx) => {
+      const [existingLogSnap, userSnap] = await Promise.all([tx.get(logRef), tx.get(userRef)]);
+      const existingLog = existingLogSnap.exists()
+        ? (existingLogSnap.data() as FirestoreDailyLogDoc)
+        : null;
+      const existingUser = userSnap.exists() ? (userSnap.data() as FirestoreUserDoc) : null;
+
+      const previousPtsEarnedToday = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
+      const previousWasPassed = existingLog ? (Number(existingLog.pctAchieved) || 0) >= 100 : false;
+      const nowPassed = pctAchieved >= 100;
+
+      // Exact idempotent delta — never double-counts +10 PTS or bonuses on same-day updates!
+      const ptsDelta = ptsEarned - previousPtsEarnedToday;
+
+      const currentTotalPts = existingUser ? Number(existingUser.totalPts) || 0 : member.baseCareerPts;
+      const currentMonthlyPts = existingUser
+        ? Number(existingUser.monthlyPts) || currentTotalPts
+        : member.monthlyPts ?? member.baseCareerPts;
+      const nextTotalPts = Math.max(0, currentTotalPts + ptsDelta);
+      const nextMonthlyPts = Math.max(0, currentMonthlyPts + ptsDelta);
+
+      const currentStreak = existingUser ? Number(existingUser.currentStreak) || 0 : member.streakDays;
+      const currentMaxStreak = existingUser
+        ? Number(existingUser.maxStreak) || currentStreak
+        : member.maxStreak ?? currentStreak;
+      const currentWeekPassDays = existingUser
+        ? Number(existingUser.weekPassDays) || 0
+        : member.weekPassDays;
+      const currentBestPct = existingUser
+        ? Number(existingUser.bestSingleDayPct) || 0
+        : member.bestSingleDayPct;
+
+      const nextStreak = nowPassed && !previousWasPassed ? currentStreak + 1 : currentStreak;
+      const nextWeekPassDays =
+        nowPassed && !previousWasPassed
+          ? Math.min(7, currentWeekPassDays + 1)
+          : currentWeekPassDays;
+
+      const logPayload: FirestoreDailyLogDoc = {
+        userId: member.id,
+        userName: member.name,
+        logDate,
+        isoWeek,
+        monthKey,
+        steps,
+        targetSteps,
+        pctAchieved,
+        ptsEarned,
+        submittedHour,
+        proofImageUrl: proofImageUrl ?? existingLog?.proofImageUrl ?? '',
+        proofSizeKB: proofSizeKB ?? existingLog?.proofSizeKB ?? 0,
+        isDateVerified: isDateVerified ?? existingLog?.isDateVerified ?? true,
+        ocrDateStatus: ocrDateStatus ?? existingLog?.ocrDateStatus,
+        ocrDateText: ocrDateText ?? existingLog?.ocrDateText ?? '',
+        isManualEdited: Boolean(isManualEdited),
+        createdAt: serverTimestamp(),
+      };
+
+      tx.set(logRef, logPayload, { merge: true });
+      tx.set(
+        userRef,
+        {
+          totalPts: nextTotalPts,
+          monthlyPts: nextMonthlyPts,
+          currentStreak: nextStreak,
+          maxStreak: Math.max(currentMaxStreak, nextStreak),
+          weekPassDays: nextWeekPassDays,
+          consecutiveMissedDays: steps > 0 ? 0 : existingUser?.consecutiveMissedDays ?? 0,
+          bestSingleDayPct: Math.max(currentBestPct, pctAchieved),
+          unlockedBadgeIds: nextUnlockedBadgeIds,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      return { ptsDelta, totalPtsAfter: nextTotalPts };
+    });
 
     await addDoc(collection(db, 'activityFeed'), {
       userId: member.id,
@@ -583,6 +1017,10 @@ export async function submitStepsToFirestore(params: {
       percent: pctAchieved,
       pts: ptsEarned,
       imageUrl: proofImageUrl || '',
+      isDateVerified: isDateVerified ?? true,
+      ocrDateStatus,
+      ocrDateText: ocrDateText || '',
+      isManualEdited: Boolean(isManualEdited),
       createdAt: serverTimestamp(),
     } satisfies FirestoreActivityDoc);
 
@@ -597,6 +1035,8 @@ export async function submitStepsToFirestore(params: {
         createdAt: serverTimestamp(),
       } satisfies FirestoreActivityDoc);
     }
+
+    return txResult;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `dailyLogs/${logId}`);
     throw err;
@@ -730,8 +1170,75 @@ export async function publishMemberJoinEvent(member: Member): Promise<void> {
 }
 
 /**
- * Optional 1-click admin action to seed the 12 demo members & logs into Firestore
- * (Only ever invoked explicitly by Admin Alex, never automatically on mount!)
+ * Admin Permission 5: Export Full Cloud Firestore Backup (.JSON)
+ */
+export async function exportFullFirestoreBackupJson(): Promise<{
+  exportedAt: string;
+  projectId: string;
+  counts: { users: number; dailyLogs: number; activityFeed: number; moments: number };
+  data: {
+    users: Array<Record<string, unknown>>;
+    dailyLogs: Array<Record<string, unknown>>;
+    activityFeed: Array<Record<string, unknown>>;
+    moments: Array<Record<string, unknown>>;
+  };
+}> {
+  const exportedAt = new Date().toISOString();
+  if (!db) {
+    return {
+      exportedAt,
+      projectId: 'the-walking-wacom',
+      counts: { users: 0, dailyLogs: 0, activityFeed: 0, moments: 0 },
+      data: { users: [], dailyLogs: [], activityFeed: [], moments: [] },
+    };
+  }
+
+  const normalizeDoc = (id: string, raw: Record<string, unknown>) => {
+    const out: Record<string, unknown> = { id };
+    for (const [k, v] of Object.entries(raw)) {
+      if (v instanceof Timestamp) {
+        out[k] = v.toDate().toISOString();
+      } else if (
+        v &&
+        typeof v === 'object' &&
+        'toDate' in v &&
+        typeof (v as { toDate: () => Date }).toDate === 'function'
+      ) {
+        out[k] = (v as { toDate: () => Date }).toDate().toISOString();
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
+
+  const [usersSnap, logsSnap, feedSnap, momentsSnap] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'dailyLogs')),
+    getDocs(collection(db, 'activityFeed')),
+    getDocs(collection(db, 'moments')),
+  ]);
+
+  const users = usersSnap.docs.map((d) => normalizeDoc(d.id, d.data()));
+  const dailyLogs = logsSnap.docs.map((d) => normalizeDoc(d.id, d.data()));
+  const activityFeed = feedSnap.docs.map((d) => normalizeDoc(d.id, d.data()));
+  const moments = momentsSnap.docs.map((d) => normalizeDoc(d.id, d.data()));
+
+  return {
+    exportedAt,
+    projectId: 'the-walking-wacom',
+    counts: {
+      users: users.length,
+      dailyLogs: dailyLogs.length,
+      activityFeed: activityFeed.length,
+      moments: moments.length,
+    },
+    data: { users, dailyLogs, activityFeed, moments },
+  };
+}
+
+/**
+ * Optional 1-click admin action to seed the 12 sample members & logs into Firestore
  */
 export async function seedSampleTeamToFirestore(seed: AppState, logDate: string): Promise<void> {
   if (!db) return;
@@ -740,12 +1247,13 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
   const batch = writeBatch(db);
 
   seed.members.forEach((m) => {
-    const role: AccessRole = isAlexAdminName(m.name) ? 'admin' : 'member';
+    const isAlex = isAlexAdminName(m.name);
+    const role: AccessRole = isAlex ? 'admin' : 'member';
     const userRef = doc(db!, 'users', m.id);
     batch.set(
       userRef,
       {
-        displayName: m.name,
+        displayName: isAlex ? 'Alex' : m.name,
         avatarUrl: m.avatarUrl || '',
         role,
         jobTitle: m.role,
@@ -764,6 +1272,9 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
         bestSingleDayPct: m.bestSingleDayPct,
         momentsLikesReceived: m.momentsLikesReceived,
         unlockedBadgeIds: m.unlockedBadgeIds,
+        frozenDates: [],
+        customFreezeQuota: 3,
+        customBaseFlexPct: 15,
         joinedAt: serverTimestamp(),
         joinedAtDate: m.joinedAtDate || logDate,
         updatedAt: serverTimestamp(),
@@ -780,7 +1291,7 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
         logRef,
         {
           userId: m.id,
-          userName: m.name,
+          userName: isAlex ? 'Alex' : m.name,
           logDate,
           isoWeek,
           monthKey,
@@ -791,6 +1302,7 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
           submittedHour: m.todaySubmittedHour ?? 18,
           proofImageUrl: m.todayProofImage || '',
           proofSizeKB: 0,
+          isDateVerified: true,
           createdAt: serverTimestamp(),
         } satisfies FirestoreDailyLogDoc,
         { merge: true }
@@ -809,7 +1321,7 @@ export async function seedSampleTeamToFirestore(seed: AppState, logDate: string)
         userAvatar: author?.avatarUrl || '',
         caption: mom.caption,
         imageUrl: mom.imageUrl,
-        imageSizeKB: mom.imageSizeKB ?? 72,
+        imageSizeKB: mom.imageSizeKB ?? 62,
         locationText: mom.location,
         stepsTag: mom.stepsTag,
         likesCount: mom.likedByIds.length,
@@ -850,8 +1362,9 @@ async function commitBatchOpsChunked(ops: BatchOp[], chunkSize = 400): Promise<v
 
 /**
  * Admin Permission 1: Global Season Reset
- * Resets totalPts, monthlyPts, currentStreak, maxStreak, shieldsCount = 0 and joinedAt = today for all users,
- * deletes all dailyLogs and activityFeed (and optionally moments), preserving accounts, Avatars, names & baseSteps.
+ * Resets totalPts, monthlyPts, currentStreak, maxStreak, shieldsCount = 0, frozenDates = [],
+ * joinedAt = today for all users, deletes dailyLogs & activityFeed (optionally moments),
+ * while preserving accounts, Avatars, names, PINs, Google link & baseSteps.
  */
 export async function resetGlobalSeasonInFirestore(params: {
   todayDateKey: string;
@@ -883,6 +1396,10 @@ export async function resetGlobalSeasonInFirestore(params: {
           shieldActiveToday: false,
           bestSingleDayPct: 0,
           unlockedBadgeIds: [],
+          frozenDates: [],
+          pendingFreezeRequests: [],
+          weeklyEditCount: 0,
+          weeklyEditWeekKey: '',
           joinedAt: serverTimestamp(),
           joinedAtDate: params.todayDateKey,
           updatedAt: serverTimestamp(),
@@ -912,8 +1429,6 @@ export async function resetGlobalSeasonInFirestore(params: {
 
 /**
  * Admin Permission 2: Single Member Reset
- * Resets a single member's totalPts, monthlyPts, currentStreak = 0, joinedAt = today (re-enabling 3-day rookie grace),
- * and deletes only that member's dailyLogs.
  */
 export async function resetSingleMemberInFirestore(params: {
   userId: string;
@@ -939,6 +1454,8 @@ export async function resetSingleMemberInFirestore(params: {
           shieldActiveToday: false,
           bestSingleDayPct: 0,
           unlockedBadgeIds: [],
+          frozenDates: [],
+          pendingFreezeRequests: [],
           joinedAt: serverTimestamp(),
           joinedAtDate: params.todayDateKey,
           updatedAt: serverTimestamp(),

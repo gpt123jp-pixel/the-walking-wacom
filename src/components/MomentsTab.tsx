@@ -3,9 +3,11 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronDown,
   CloudRain,
   Flame,
   Heart,
+  Loader2,
   MapPin,
   Plus,
   Share2,
@@ -13,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Translations } from '../i18n/translations';
 import { Member, MomentPost, SharePayload, WeatherData } from '../types/wacom';
-import { compressImageFile } from '../utils/scoring';
+import { compressProofOrMomentFile } from '../utils/scoring';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
 interface MomentsTabProps {
@@ -23,13 +25,15 @@ interface MomentsTabProps {
   activeMember: Member;
   weather: WeatherData;
   rsvpMeetupIds: string[];
+  hasMoreMoments: boolean;
+  onLoadMoreMoments: () => void;
   onCreateMoment: (data: {
     imageUrl: string;
     imageSizeKB?: number;
     caption: string;
     location: string;
     stepsTag: number;
-  }) => void;
+  }) => Promise<void>;
   onToggleLike: (momentId: string) => void;
   onToggleRsvp: (meetupId: string) => void;
   onShare: (payload: SharePayload) => void;
@@ -42,6 +46,8 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   activeMember,
   weather,
   rsvpMeetupIds,
+  hasMoreMoments,
+  onLoadMoreMoments,
   onCreateMoment,
   onToggleLike,
   onToggleRsvp,
@@ -54,6 +60,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [previewKB, setPreviewKB] = useState<number | undefined>(undefined);
   const [isCompressing, setIsCompressing] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const memberMap = new Map(members.map((m) => [m.id, m]));
@@ -72,7 +79,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
     if (!file) return;
     setIsCompressing(true);
     try {
-      const result = await compressImageFile(file, 640, 78);
+      const result = await compressProofOrMomentFile(file);
       setPreviewUrl(result.dataUrl);
       setPreviewKB(result.sizeKB);
     } catch {
@@ -83,42 +90,46 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
     }
   };
 
-  const handlePublish = (e: React.FormEvent) => {
+  const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!previewUrl || !caption.trim()) return;
-    onCreateMoment({
-      imageUrl: previewUrl,
-      imageSizeKB: previewKB,
-      caption: caption.trim(),
-      location: location.trim() || weather.locationName,
-      stepsTag: Math.max(0, parseInt(stepsTag, 10) || 0),
-    });
-    setCaption('');
-    setLocation('');
-    setPreviewUrl('');
-    setPreviewKB(undefined);
-    setComposerOpen(false);
+    if (!previewUrl || !caption.trim() || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await onCreateMoment({
+        imageUrl: previewUrl,
+        imageSizeKB: previewKB,
+        caption: caption.trim(),
+        location: location.trim() || weather.locationName,
+        stepsTag: Math.max(0, parseInt(stepsTag, 10) || 0),
+      });
+      setCaption('');
+      setLocation('');
+      setPreviewUrl('');
+      setPreviewKB(undefined);
+      setComposerOpen(false);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <div className="space-y-6">
-      {/* Weather-Matched Weekend Meetup Card */}
+      {/* TP. Bắc Ninh Weekend Walking & Hangout Card (Integrated live Bac Ninh Weather Badge) */}
       <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-2xl">
-            <div className="flex items-center gap-2 text-xs text-[#9AA3B5]">
-              {weatherMode === 'rain' ? (
-                <CloudRain className="w-4 h-4 text-[#00ADE3]" />
-              ) : weatherMode === 'heat' ? (
-                <Flame className="w-4 h-4 text-[#E10E75]" />
-              ) : (
-                <Sun className="w-4 h-4 text-[#F9D00E]" />
-              )}
-              <span>{t.moments.weekendTitle}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-[#F9E8C4]">
-                {weather.temperature.toFixed(1)}°C ({t.moments.weatherMatched})
+          <div className="space-y-2 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F1115] border border-[#262A34] font-mono text-[#F9E8C4]">
+                {weatherMode === 'rain' ? (
+                  <CloudRain className="w-3.5 h-3.5 text-[#00ADE3]" />
+                ) : weatherMode === 'heat' ? (
+                  <Flame className="w-3.5 h-3.5 text-[#E10E75]" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-[#F9D00E]" />
+                )}
+                <span>📍 TP. Bắc Ninh · {weather.temperature.toFixed(1)}°C</span>
               </span>
+              <span className="text-[#9AA3B5] font-medium">{t.moments.weekendTitle}</span>
             </div>
 
             <h2 className="text-lg font-semibold text-[#F2F4F8]">{suggestedMeetup.title}</h2>
@@ -154,14 +165,15 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               type="button"
               onClick={() =>
                 onShare({
-                  title: `${t.moments.weekendTitle} · The Walking Wacom`,
+                  title: `${t.moments.weekendTitle} · ${weather.temperature.toFixed(1)}°C`,
                   highlight: `${suggestedMeetup.title} (${suggestedMeetup.time})`,
                   summary: `${suggestedMeetup.place} — ${suggestedMeetup.desc} · "${t.slogan}"`,
+                  fileName: `TheWalkingWacom_BacNinh_Meetup.png`,
                 })
               }
               className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-[#F2F4F8] cursor-pointer"
-              title={t.feed.shareZalo}
-              aria-label={t.feed.shareZalo}
+              title="Chia sẻ 1 chạm lên Zalo / Teams"
+              aria-label="Chia sẻ 1 chạm lên Zalo / Teams"
             >
               <Share2 className="w-4 h-4 text-[#00ADE3]" />
             </button>
@@ -208,14 +220,14 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               />
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent flex items-center justify-between text-xs">
                 <span className="font-mono text-[#8FC341]">
-                  640px · {previewKB ?? 68} KB
+                  600px JPEG · {previewKB ?? 58} KB
                 </span>
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   className="px-3 py-1.5 rounded-lg bg-[#171A21]/90 text-[#F2F4F8] border border-[#262A34] cursor-pointer"
                 >
-                  {t.moments.uploadPhoto.split(' ')[0]}
+                  Đổi ảnh
                 </button>
               </div>
             </div>
@@ -227,7 +239,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               className="w-full min-h-[120px] rounded-xl border border-dashed border-[#262A34] hover:border-[#00ADE3] bg-[#0F1115] flex flex-col items-center justify-center gap-2 text-sm text-[#9AA3B5] hover:text-[#F2F4F8] transition-colors cursor-pointer"
             >
               <Camera className="w-6 h-6 text-[#00ADE3]" />
-              <span>{isCompressing ? 'Compressing 640px (<80KB)...' : t.moments.uploadPhoto}</span>
+              <span>{isCompressing ? 'Đang nén ảnh 600px (~55KB)...' : t.moments.uploadPhoto}</span>
             </button>
           )}
 
@@ -268,10 +280,11 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!previewUrl || !caption.trim()}
-              className="min-h-[44px] px-5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-45 text-[#0F1115] font-semibold text-sm cursor-pointer"
+              disabled={!previewUrl || !caption.trim() || isSubmitting}
+              className="min-h-[44px] px-5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-45 text-[#0F1115] font-semibold text-sm flex items-center gap-1.5 cursor-pointer"
             >
-              {t.moments.postBtn}
+              {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{isSubmitting ? 'Đang đăng...' : t.moments.postBtn}</span>
             </button>
           </div>
         </form>
@@ -290,7 +303,6 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               className="bg-[#171A21] border border-[#262A34] rounded-2xl overflow-hidden flex flex-col justify-between"
             >
               <div>
-                {/* Editorial Photo Frame with subtle bottom scrim for location/steps */}
                 <div className="relative aspect-[4/3] w-full bg-[#0F1115] overflow-hidden">
                   <ResilientImage
                     src={post.imageUrl}
@@ -311,7 +323,6 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                   </div>
                 </div>
 
-                {/* Author + Caption */}
                 <div className="p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -336,7 +347,6 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                 </div>
               </div>
 
-              {/* Action Bar: Heart + Open Share */}
               <div className="px-4 sm:px-5 py-3 border-t border-[#262A34] flex items-center justify-between gap-3">
                 <button
                   type="button"
@@ -356,7 +366,9 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                     onShare({
                       title: `${author.name} · ${post.location}`,
                       highlight: `${post.stepsTag.toLocaleString()} ${t.weather.stepsUnit} · "${post.caption}"`,
-                      summary: `The Walking Wacom Moments — "${t.slogan}"`,
+                      summary: `The Walking Wacom Moments · TP. Bắc Ninh — "${t.slogan}"`,
+                      imageDataUrl: post.imageUrl,
+                      fileName: `TheWalkingWacom_Moment_${author.name.replace(/\s+/g, '_')}.png`,
                     })
                   }
                   className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#D5DCE8] hover:text-[#00ADE3] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -369,6 +381,20 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           );
         })}
       </div>
+
+      {/* Pagination Load More ("Xem thêm") */}
+      {hasMoreMoments && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            onClick={onLoadMoreMoments}
+            className="min-h-[46px] px-6 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-sm font-semibold text-[#F9E8C4] flex items-center gap-2 cursor-pointer"
+          >
+            <ChevronDown className="w-4 h-4 text-[#00ADE3]" />
+            <span>Xem thêm khoảnh khắc</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

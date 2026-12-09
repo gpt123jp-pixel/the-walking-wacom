@@ -8,6 +8,26 @@ export type SeasonId = 'season0' | 'season1' | 'season2';
 
 export type TabId = 'today' | 'progress' | 'feed' | 'moments';
 
+export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+
+export interface OcrVerificationResult {
+  steps: number | null;
+  detectedDateText: string;
+  dateStatus: OcrDateStatus;
+  confidence: number;
+  source: 'gemini' | 'tesseract';
+}
+
+export interface FreezeRequest {
+  id: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  dates: string[]; // YYYY-MM-DD[]
+  reason: string;
+  createdAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+}
+
 export interface TierConfig {
   id: TierId;
   minPct: number;
@@ -45,8 +65,9 @@ export interface ScoreBreakdown {
   teamBonusPts: number; // +3 if >=80% team PASS today
   weeklyStreakPts: number; // +20 if 7/7 PASS in current week
   badgeBonusPts: number; // +15 per newly unlocked badge
-  penaltyPts: number; // -5 if 2 consecutive missed days (unless shielded or in 3-day rookie grace)
+  penaltyPts: number; // -5 if 2 consecutive missed days (unless shielded, frozen, or in 3-day rookie grace)
   isRookieGrace?: boolean;
+  isFrozenToday?: boolean;
   totalTodayPts: number;
 }
 
@@ -89,11 +110,11 @@ export interface Member {
   name: string;
   role: string;
   accessRole?: AccessRole;
-  avatarUrl?: string; // compressed dataURL (<80KB) or empty for SVG monogram
+  avatarUrl?: string; // compressed 240x240 JPEG (~18KB) or empty for SVG monogram
   avatarColor: string;
   initials: string;
   squad: SquadId;
-  week1Capacity: number; // min 1000
+  week1Capacity: number; // Step Base (min 1000)
   currentTier: TierId;
   tierGrowthPct: number; // chosen % within tier range
   weeklyTierMap: Record<number, TierId>; // W1-W52 tier selections
@@ -102,6 +123,10 @@ export interface Member {
   todaySubmittedHour?: number;
   todayProofImage?: string;
   todayProofSizeKB?: number;
+  todayIsDateVerified?: boolean;
+  todayOcrDateStatus?: OcrDateStatus;
+  todayOcrDateText?: string;
+  todayIsManualEdited?: boolean;
   streakDays: number;
   maxStreak?: number;
   monthlyPts?: number;
@@ -118,6 +143,21 @@ export interface Member {
   joinedAtDate?: string; // YYYY-MM-DD in device GPS timezone
   joinedAtTimestamp?: string; // ISO string from Firestore joinedAt Timestamp
   isAdmin?: boolean;
+  // Multi-device Auth & 1-Device-1-Acc fields
+  googleUid?: string;
+  googleEmail?: string;
+  pinHash?: string;
+  createdByDeviceId?: string;
+  // Freeze Mode & Admin Special Limits
+  frozenDates?: string[]; // YYYY-MM-DD[]
+  customFreezeQuota?: number; // default 3 days/month
+  pendingFreezeRequests?: FreezeRequest[];
+  // Step Base ±15% Anchor & Monday 2-Edit Window
+  customBaseFlexPct?: number; // default 15 (±15%), 100 = unlimited
+  prevWeekAvgSteps?: number;
+  weeklyEditWeekKey?: string; // YYYY-WXX
+  weeklyEditCount?: number; // 0..2
+  adminUnlockedWeekKey?: string; // allows extra edit if Admin Alex unlocked this week
 }
 
 export interface WacomBadgeDef {
@@ -153,7 +193,13 @@ export interface MomentPost {
 
 export interface ActivityEvent {
   id: string;
-  type: 'step_submit' | 'badge_unlock' | 'moment_post' | 'shield_save' | 'member_join';
+  type:
+    | 'step_submit'
+    | 'badge_unlock'
+    | 'moment_post'
+    | 'shield_save'
+    | 'member_join'
+    | 'freeze_active';
   memberId: string;
   targetMemberId?: string;
   timestamp: string;
@@ -163,6 +209,10 @@ export interface ActivityEvent {
   badgeId?: string;
   imageUrl?: string;
   message?: string;
+  isDateVerified?: boolean;
+  ocrDateStatus?: OcrDateStatus;
+  ocrDateText?: string;
+  isManualEdited?: boolean;
 }
 
 export interface BuddyPair {
@@ -180,6 +230,8 @@ export interface SharePayload {
   highlight?: string;
   url?: string;
   imageDataUrl?: string;
+  canvas?: HTMLCanvasElement;
+  fileName?: string;
 }
 
 export interface AppState {

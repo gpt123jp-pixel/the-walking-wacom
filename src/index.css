@@ -37,6 +37,15 @@
   p, span, li, button, input, textarea, select {
     letter-spacing: 0.005em;
   }
+
+  /* Prevent iOS Safari auto-zoom on form controls */
+  @media (max-width: 768px), (hover: none) and (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
 }
 
 .font-handwritten {

@@ -1,8 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, CheckCircle2, Lock, Share2 } from 'lucide-react';
 import { WACOM_BADGES } from '../data/seedData';
 import { Translations } from '../i18n/translations';
-import { Member, SharePayload, WeatherData } from '../types/wacom';
+import { fetchMemberDailyLogsHistory } from '../lib/firestoreSync';
+import {
+  Member,
+  MonthlyHistoryEntry,
+  SharePayload,
+  WeatherData,
+  WeeklyHistoryEntry,
+} from '../types/wacom';
 import {
   formatJoinedDateDDMMYYYY,
   getDaysSinceJoined,
@@ -11,6 +18,7 @@ import {
   getMemberWeeklyBaseTarget,
   isRookieGracePeriod,
 } from '../utils/scoring';
+import { buildPersonalChartCanvas } from '../utils/shareOneTap';
 import { WacomBadgeGlyph } from './WacomLogo';
 
 interface ProgressTabProps {
@@ -38,6 +46,30 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
 }) => {
   const [mode, setMode] = useState<ChartMode>('week');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [liveWeeklyHistory, setLiveWeeklyHistory] = useState<WeeklyHistoryEntry[] | null>(null);
+  const [liveMonthlyHistory, setLiveMonthlyHistory] = useState<MonthlyHistoryEntry[] | null>(null);
+
+  // On-demand load of member's historical dailyLogs ONLY when ProgressTab is opened
+  useEffect(() => {
+    let cancelled = false;
+    fetchMemberDailyLogsHistory({
+      userId: member.id,
+      baseSteps: member.week1Capacity,
+      currentIsoWeek: isoWeek,
+      currentIsoYear: isoYear,
+      frozenDates: member.frozenDates,
+      joinedAtDate: member.joinedAtDate,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.weeklyHistory.length > 0) setLiveWeeklyHistory(res.weeklyHistory);
+        if (res.monthlyHistory.length > 0) setLiveMonthlyHistory(res.monthlyHistory);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [member.id, member.week1Capacity, member.frozenDates, member.joinedAtDate, isoWeek, isoYear]);
 
   const joinMeta = useMemo(() => {
     if (!member.joinedAtDate) return null;
@@ -54,11 +86,14 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   const inRookieGrace = isRookieGracePeriod(member.joinedAtDate, todayDateKey);
   const daysSinceJoined = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
 
+  const effectiveWeeklyHistory = liveWeeklyHistory ?? member.weeklyHistory;
+  const effectiveMonthlyHistory = liveMonthlyHistory ?? member.monthlyHistory;
+
   const chartBars = useMemo(() => {
     const baseDaily = getMemberWeeklyBaseTarget(member);
 
     if (mode === 'week') {
-      const filteredWeeks = member.weeklyHistory.filter((item) => {
+      const filteredWeeks = effectiveWeeklyHistory.filter((item) => {
         if (!joinMeta) return true;
         if (item.year > joinMeta.year) return true;
         if (item.year === joinMeta.year) return item.isoWeek >= joinMeta.week;
@@ -95,11 +130,12 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
     }
 
     if (mode === 'month') {
-      const currentMonth = new Date().getMonth() + 1;
-      const filteredMonths = member.monthlyHistory.filter((item) => {
+      const currentMonth = Number(todayDateKey.slice(5, 7)) || new Date().getMonth() + 1;
+      const filteredMonths = effectiveMonthlyHistory.filter((item) => {
         if (!joinMeta) return true;
         if (item.year > joinMeta.year) return true;
-        if (item.year === joinMeta.year) return item.month >= joinMeta.month && item.month <= currentMonth;
+        if (item.year === joinMeta.year)
+          return item.month >= joinMeta.month && item.month <= currentMonth;
         return false;
       });
       const sourceMonths =
@@ -130,9 +166,8 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
       });
     }
 
-    // Year view: only include years from joinedAtDate year onward
-    const totalYearSteps = member.monthlyHistory.reduce((acc, m) => acc + m.steps, 0);
-    const totalYearPts = member.monthlyHistory.reduce((acc, m) => acc + m.pts, 0);
+    const totalYearSteps = effectiveMonthlyHistory.reduce((acc, m) => acc + m.steps, 0);
+    const totalYearPts = effectiveMonthlyHistory.reduce((acc, m) => acc + m.pts, 0);
     const startYear = joinMeta ? Math.max(isoYear - 2, joinMeta.year) : isoYear - 2;
     const years: Array<{
       key: string;
@@ -156,7 +191,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             : `W1–W${isoWeek}`
           : 'W1–W52',
         steps: isCurrent
-          ? totalYearSteps + member.todaySteps
+          ? Math.max(totalYearSteps, member.todaySteps)
           : Math.round(totalYearSteps * (y === isoYear - 1 ? 0.89 : 0.72)),
         target: baseDaily * (isCurrent && member.joinedAtDate ? Math.max(1, daysSinceJoined) : 365),
         pts: isCurrent
@@ -167,7 +202,19 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
       });
     }
     return years;
-  }, [mode, member, isoWeek, isoYear, weather, teamPassRate, todayDateKey, joinMeta, daysSinceJoined]);
+  }, [
+    mode,
+    member,
+    effectiveWeeklyHistory,
+    effectiveMonthlyHistory,
+    isoWeek,
+    isoYear,
+    weather,
+    teamPassRate,
+    todayDateKey,
+    joinMeta,
+    daysSinceJoined,
+  ]);
 
   const maxBarVal = Math.max(1, ...chartBars.map((b) => Math.max(b.steps, b.target)));
   const activeBar =
@@ -193,10 +240,26 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         : mode === 'month'
         ? t.progress.viewMonth
         : t.progress.viewYear;
+    const canvas = buildPersonalChartCanvas({
+      member,
+      modeTitle,
+      isoWeek,
+      isoYear,
+      totalSteps: totalStepsInView,
+      careerPts,
+      bars: chartBars.map((b) => ({
+        label: b.label,
+        steps: b.steps,
+        target: b.target,
+        isCurrent: b.isCurrent,
+      })),
+    });
     onShare({
       title: `${t.progress.personalReport} · ${member.name}`,
       highlight: `${modeTitle}: ${totalStepsInView.toLocaleString()} ${t.weather.stepsUnit} · ${careerPts} PTS`,
       summary: `${t.progress.currentStreak}: ${member.streakDays} ${t.progress.daysUnit} · ${t.progress.badgesTitle}: ${member.unlockedBadgeIds.length}/12 · "${t.slogan}"`,
+      canvas,
+      fileName: `TheWalkingWacom_${member.name.replace(/\s+/g, '')}_${mode}.png`,
     });
   };
 
@@ -247,7 +310,6 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Functional Segmented Filter */}
             <div className="inline-flex items-center p-1 rounded-xl bg-[#0F1115] border border-[#262A34]">
               {(
                 [
@@ -285,26 +347,30 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           </div>
         </div>
 
-        {/* Selected Bar Readout */}
         {activeBar && (
           <div className="py-4 flex flex-wrap items-baseline justify-between gap-3 text-sm">
             <div className="flex items-baseline gap-2.5">
               <span className="font-mono font-bold text-[#F9E8C4] text-base">{activeBar.label}</span>
-              <span className="text-xs text-[#9AA3B5] font-mono tabular-nums">{activeBar.sublabel}</span>
+              <span className="text-xs text-[#9AA3B5] font-mono tabular-nums">
+                {activeBar.sublabel}
+              </span>
             </div>
             <div className="flex items-center gap-3 font-mono tabular-nums text-xs sm:text-sm">
               <span className="text-[#F2F4F8] font-semibold">
                 {activeBar.steps.toLocaleString()} {t.weather.stepsUnit}
               </span>
-              <span aria-hidden="true" className="text-[#262A34]">/</span>
+              <span aria-hidden="true" className="text-[#262A34]">
+                /
+              </span>
               <span className="text-[#9AA3B5]">{activeBar.target.toLocaleString()}</span>
-              <span aria-hidden="true" className="text-[#262A34]">·</span>
+              <span aria-hidden="true" className="text-[#262A34]">
+                ·
+              </span>
               <span className="text-[#F9D00E] font-semibold">+{activeBar.pts} PTS</span>
             </div>
           </div>
         )}
 
-        {/* Responsive Interactive Bar Chart */}
         <div className="mt-2 pt-4">
           <div className="h-56 sm:h-64 flex items-end gap-2 sm:gap-3 px-1">
             {chartBars.map((bar, idx) => {
@@ -321,7 +387,6 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                   className="flex-1 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none"
                 >
                   <div className="w-full h-full relative flex items-end justify-center">
-                    {/* Subtle target tick per bar */}
                     <div
                       style={{ bottom: `${targetLinePct}%` }}
                       className="absolute inset-x-0 border-t border-dashed border-[#F9E8C4]/25 pointer-events-none"
@@ -411,11 +476,17 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                   </div>
                   <p className="text-xs text-[#9AA3B5] mt-1 leading-relaxed">{copy.desc}</p>
                   <div className="mt-2 flex items-center gap-2 text-xs font-mono tabular-nums">
-                    <span className={unlocked ? 'text-[#8FC341] flex items-center gap-1' : 'text-[#6B7280]'}>
+                    <span
+                      className={
+                        unlocked ? 'text-[#8FC341] flex items-center gap-1' : 'text-[#6B7280]'
+                      }
+                    >
                       {unlocked && <CheckCircle2 className="w-3 h-3" />}
                       {unlocked ? t.progress.unlocked : t.progress.locked}
                     </span>
-                    <span aria-hidden="true" className="text-[#262A34]">·</span>
+                    <span aria-hidden="true" className="text-[#262A34]">
+                      ·
+                    </span>
                     <span style={{ color: unlocked ? badge.accent : '#6B7280' }}>
                       +{badge.ptsReward} PTS
                     </span>
@@ -438,7 +509,10 @@ const KpiBox: React.FC<{
 }> = ({ label, value, sub, accent }) => (
   <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-4 sm:p-5">
     <div className="text-xs text-[#9AA3B5]">{label}</div>
-    <div style={{ color: accent }} className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums">
+    <div
+      style={{ color: accent }}
+      className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums"
+    >
       {value}
     </div>
     <div className="mt-1 text-xs text-[#9AA3B5] font-mono tabular-nums">{sub}</div>

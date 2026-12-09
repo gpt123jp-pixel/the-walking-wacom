@@ -1,0 +1,32 @@
+{
+  "id": "/",
+  "name": "The Walking Wacom",
+  "short_name": "Walking Wacom",
+  "description": "You Never Walk Alone — Ứng dụng thi đua bước chân nội bộ Wacom tích hợp thời tiết GPS, AI OCR kiểm chứng ảnh và đồng bộ Cloud Firestore.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#111215",
+  "background_color": "#111215",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

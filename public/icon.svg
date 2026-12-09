@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#111215" />
+  <text
+    x="256"
+    y="208"
+    text-anchor="middle"
+    fill="#F9C938"
+    font-family="Caveat, Brush Script MT, cursive"
+    font-weight="700"
+    font-size="68"
+    letter-spacing="2"
+  >THE WALKING</text>
+  <text
+    x="256"
+    y="296"
+    text-anchor="middle"
+    fill="#F9C938"
+    font-family="Caveat, Brush Script MT, cursive"
+    font-weight="700"
+    font-size="110"
+    letter-spacing="4"
+  >WACOM</text>
+  <g transform="translate(116, 336)">
+    <polygon points="0,12 24,4 24,20" fill="#FFFFFF" />
+    <rect x="26" y="4" width="166" height="16" rx="5" fill="#FFFFFF" />
+    <rect x="58" y="9" width="44" height="6" rx="3" fill="#111215" />
+    <rect x="195" y="5" width="70" height="14" rx="5" fill="#FFFFFF" />
+    <rect x="267" y="7" width="13" height="10" rx="4" fill="#FFFFFF" />
+  </g>
+</svg>

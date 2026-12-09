@@ -29,23 +29,51 @@ export async function verifyStepScreenshot(params: {
 
       if (res.ok) {
         const data = (await res.json()) as Partial<OcrVerificationResult>;
+        const geminiSteps =
+          typeof data.steps === 'number' && Number.isFinite(data.steps)
+            ? Math.round(data.steps)
+            : null;
+        const geminiDateStatus: OcrDateStatus =
+          data.dateStatus === 'MATCH' ||
+          data.dateStatus === 'MISMATCH' ||
+          data.dateStatus === 'UNREADABLE'
+            ? data.dateStatus
+            : 'UNREADABLE';
+        const geminiDateText =
+          typeof data.detectedDateText === 'string' ? data.detectedDateText : '';
+        const geminiConfidence =
+          typeof data.confidence === 'number' && Number.isFinite(data.confidence)
+            ? data.confidence
+            : 0.85;
+
+        if (geminiSteps !== null && geminiSteps > 0) {
+          return {
+            steps: geminiSteps,
+            detectedDateText: geminiDateText,
+            dateStatus: geminiDateStatus,
+            confidence: geminiConfidence,
+            source: 'gemini',
+          };
+        }
+
+        // Recovery pass: if Gemini returned null steps (e.g. standalone ring number without "bước"),
+        // run client-side Tesseract with dark-mode contrast preprocessing and preserve Gemini's date verdict if matched.
+        const fallback = await runOfflineTesseractFallback(params.imageDataUrl, params.todayDate);
+        if (fallback.steps !== null && fallback.steps > 0) {
+          return {
+            steps: fallback.steps,
+            detectedDateText: geminiDateText || fallback.detectedDateText,
+            dateStatus: geminiDateStatus !== 'UNREADABLE' ? geminiDateStatus : fallback.dateStatus,
+            confidence: Math.max(geminiConfidence, fallback.confidence),
+            source: 'tesseract',
+          };
+        }
+
         return {
-          steps:
-            typeof data.steps === 'number' && Number.isFinite(data.steps)
-              ? Math.round(data.steps)
-              : null,
-          detectedDateText:
-            typeof data.detectedDateText === 'string' ? data.detectedDateText : '',
-          dateStatus:
-            data.dateStatus === 'MATCH' ||
-            data.dateStatus === 'MISMATCH' ||
-            data.dateStatus === 'UNREADABLE'
-              ? data.dateStatus
-              : 'UNREADABLE',
-          confidence:
-            typeof data.confidence === 'number' && Number.isFinite(data.confidence)
-              ? data.confidence
-              : 0.85,
+          steps: null,
+          detectedDateText: geminiDateText || fallback.detectedDateText,
+          dateStatus: geminiDateStatus !== 'UNREADABLE' ? geminiDateStatus : fallback.dateStatus,
+          confidence: geminiConfidence,
           source: 'gemini',
         };
       }
@@ -58,7 +86,102 @@ export async function verifyStepScreenshot(params: {
 }
 
 /**
+ * Preprocess dark-mode fitness screenshots (e.g. Garmin Connect, Apple Health Dark Mode) for Tesseract:
+ * - Upscales small captures slightly so thin digits remain crisp.
+ * - Detects dark-mode UI (mean luminance < 128), neutralizes bright saturated progress rings
+ *   (like Garmin's thick green ring around 5.891 / 4.560) so the ring never disrupts text segmentation,
+ *   then inverts + boosts contrast to produce clean dark text on white paper.
+ */
+async function preprocessImageForTesseract(
+  imageDataUrl: string
+): Promise<{ processedDataUrl: string; isDarkMode: boolean } | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const minTargetW = 1024;
+        const maxTargetW = 1500;
+        let scale = 1;
+        if (img.width < minTargetW) {
+          scale = Math.min(2, minTargetW / Math.max(1, img.width));
+        } else if (img.width > maxTargetW) {
+          scale = maxTargetW / img.width;
+        }
+
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const px = imgData.data;
+
+        // Sample average luminance to detect dark-mode apps (Garmin Connect, Mi Fitness, etc.)
+        let lumSum = 0;
+        let sampleCount = 0;
+        for (let i = 0; i < px.length; i += 16) {
+          lumSum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          sampleCount++;
+        }
+        const avgLum = sampleCount > 0 ? lumSum / sampleCount : 128;
+        const isDarkMode = avgLum < 128;
+
+        for (let i = 0; i < px.length; i += 4) {
+          const r = px[i];
+          const g = px[i + 1];
+          const b = px[i + 2];
+          let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+          if (isDarkMode) {
+            // Suppress strongly saturated UI rings/arcs (e.g. Garmin green ring) so white/grey digits stand isolated
+            const maxC = Math.max(r, g, b);
+            const minC = Math.min(r, g, b);
+            const satSpread = maxC - minC;
+            if (satSpread > 55 && lum < 215) {
+              lum = 0;
+            }
+            // Invert dark-mode white-on-black -> black-on-white for Tesseract LSTM
+            lum = 255 - lum;
+          }
+
+          // Contrast stretch around midpoint to sharpen antialiased digits ("5.891", "4.560")
+          const stretched = Math.max(0, Math.min(255, Math.round((lum - 128) * 1.45 + 128)));
+          px[i] = stretched;
+          px[i + 1] = stretched;
+          px[i + 2] = stretched;
+          px[i + 3] = 255;
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+        resolve({
+          processedDataUrl: canvas.toDataURL('image/png'),
+          isDarkMode,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = imageDataUrl;
+  });
+}
+
+/**
  * Offline fallback using lazy-loaded tesseract.js directly in the browser.
+ * Runs a contrast-enhanced dark-mode-inverted pass first (ideal for Garmin Connect / dark apps),
+ * and falls back to the raw high-res image if the first pass cannot extract steps (e.g. colored watch digits).
  */
 async function runOfflineTesseractFallback(
   imageDataUrl: string,
@@ -66,18 +189,58 @@ async function runOfflineTesseractFallback(
 ): Promise<OcrVerificationResult> {
   try {
     const Tesseract = await import('tesseract.js');
-    const { data } = await Tesseract.recognize(imageDataUrl, 'eng+vie');
-    const rawText = (data.text || '').trim();
-    const confidence = Math.max(0, Math.min(1, (data.confidence || 50) / 100));
+    const preprocessed = await preprocessImageForTesseract(imageDataUrl);
 
-    const steps = extractStepsFromRawText(rawText);
-    const { dateStatus, detectedDateText } = detectDateStatusFromRawText(rawText, todayDate);
+    const recognizePass = async (src: string) => {
+      const { data } = await Tesseract.recognize(src, 'eng+vie');
+      const rawText = (data.text || '').trim();
+      const confidence = Math.max(0, Math.min(1, (data.confidence || 50) / 100));
+      const steps = extractStepsFromRawText(rawText);
+      const { dateStatus, detectedDateText } = detectDateStatusFromRawText(rawText, todayDate);
+      return { steps, dateStatus, detectedDateText, confidence };
+    };
 
+    if (preprocessed) {
+      const firstPass = await recognizePass(preprocessed.processedDataUrl);
+      if (firstPass.steps !== null && firstPass.steps > 0) {
+        return {
+          steps: firstPass.steps,
+          detectedDateText: firstPass.detectedDateText,
+          dateStatus: firstPass.dateStatus,
+          confidence: firstPass.confidence,
+          source: 'tesseract',
+        };
+      }
+
+      // Second pass on untouched high-res image (helps when digits themselves are bright colored on watch faces)
+      const secondPass = await recognizePass(imageDataUrl);
+      if (secondPass.steps !== null && secondPass.steps > 0) {
+        return {
+          steps: secondPass.steps,
+          detectedDateText: secondPass.detectedDateText || firstPass.detectedDateText,
+          dateStatus:
+            secondPass.dateStatus !== 'UNREADABLE' ? secondPass.dateStatus : firstPass.dateStatus,
+          confidence: Math.max(secondPass.confidence, firstPass.confidence),
+          source: 'tesseract',
+        };
+      }
+
+      return {
+        steps: null,
+        detectedDateText: firstPass.detectedDateText || secondPass.detectedDateText,
+        dateStatus:
+          firstPass.dateStatus !== 'UNREADABLE' ? firstPass.dateStatus : secondPass.dateStatus,
+        confidence: Math.max(firstPass.confidence, secondPass.confidence),
+        source: 'tesseract',
+      };
+    }
+
+    const singlePass = await recognizePass(imageDataUrl);
     return {
-      steps,
-      detectedDateText,
-      dateStatus,
-      confidence,
+      steps: singlePass.steps,
+      detectedDateText: singlePass.detectedDateText,
+      dateStatus: singlePass.dateStatus,
+      confidence: singlePass.confidence,
       source: 'tesseract',
     };
   } catch (err) {
@@ -121,8 +284,11 @@ const HIGHLIGHTS_OR_STATS_LINE_RE =
 const GOAL_OR_REMAINING_LINE_RE =
   /(mục tiêu|muc tieu|\btarget\b|\bgoal\b|còn\s+lại|con\s+lai|còn\s+thiếu|con\s+thieu|\bcòn\b|\bremaining\b|\bto\s+go\b|\bleft\b|cần\s+thêm|can\s+them|đã\s+đặt|da\s+dat)/i;
 
-const ACTIVITY_SECTION_RE =
-  /(hoạt động|hoat dong|\bactivities\b|\bactivity\b|\bworkouts?\b|phiên tập|phien tap|buổi tập|buoi tap|lịch sử|lich su)/i;
+const ACTIVITY_OR_TIMELINE_SECTION_RE =
+  /(hoạt động|hoat dong|\bactivities\b|\bactivity\b|\bworkouts?\b|phiên tập|phien tap|buổi tập|buoi tap|lịch sử|lich su|dòng thời gian|dong thoi gian|\bdaily\s+timeline\b|\btimeline\b)/i;
+
+const FITNESS_APP_CONTEXT_RE =
+  /(hôm nay|hom nay|\btoday\b|mục tiêu|muc tieu|\bgoal\b|\btarget\b|khoảng cách|khoang cach|\bdistance\b|\bcalo\b|\bcalories?\b|\bkcal\b|dòng thời gian|dong thoi gian|\btimeline\b|\btổng\b|\btong\b|\btotal\b|bước|buoc|\bsteps?\b|garmin|strava)/i;
 
 const SUB_SESSION_DURATION_RE = /\b\d+\s*(?:phút|phut|mins?|giờ|gio|hrs?)\b/i;
 
@@ -137,7 +303,7 @@ const ROUND_AXIS_TICKS = new Set([
 function parseGroupedStepInteger(raw: string): number | null {
   const cleaned = raw.replace(/[.,\s]/g, '');
   const val = parseInt(cleaned, 10);
-  if (!Number.isFinite(val) || val < 100 || val > 150000) return null;
+  if (!Number.isFinite(val) || val < 100 || val > 100000) return null;
   // Ignore obvious calendar years (2020..2035) when unformatted
   if (val >= 2020 && val <= 2035 && !raw.includes(',') && !raw.includes('.')) return null;
   return val;
@@ -145,18 +311,32 @@ function parseGroupedStepInteger(raw: string): number | null {
 
 /**
  * Extract the actual daily total step count across smartwatches & mobile fitness apps:
- * - Excludes digital clocks (horizontal 19:14 / 19:14 00 / 191400 and 2-line stacked 20 / 47),
- *   watch complications (temp, battery, HR, VO2, calories, km, UV/AQI), goal denominators (/10.000),
- *   small checkmark goal numbers below stacked hero counts, Highlights averages, and workout sub-sessions.
- * - Cross-checks "% mục tiêu" / "% of goal" against stacked (hero, goal) pairs (e.g., 5.891 / 4.560 ≈ 129%).
+ * - Does NOT require "bước" / "steps" adjacent to the number on fitness app screenshots
+ *   (Garmin Connect, Apple Health, Huawei Health, Zepp, Google Fit, Samsung Health, Mi Fitness, Strava).
+ * - Accepts integers 100..100,000 including thousand separators ("5.891", "3,621", "12.450").
+ * - On stacked 2-number progress rings (e.g. Garmin Connect "5.891" on top, "4.560" below),
+ *   ALWAYS selects the top/first hero number (5.891) and ONLY discards the second goal number (4.560) — never both!
+ * - Excludes digital clocks (horizontal & 2-line stacked), watch complications, multi-line Calo cards
+ *   ("1.232" directly above "Calo"), goal denominators (/10.000), Highlights averages, and Timeline chart ticks.
  */
 function extractStepsFromRawText(text: string): number | null {
   if (!text) return null;
-  const candidates: Array<{ value: number; score: number; lineIdx: number }> = [];
-  const lines = text
+  const candidates: Array<{
+    value: number;
+    score: number;
+    lineIdx: number;
+    isFormattedThousand: boolean;
+    isStandaloneLine: boolean;
+  }> = [];
+
+  // Normalize accidental OCR spaces after thousand separator ("5. 891" -> "5.891")
+  const normalizedText = text.replace(/(\d{1,3})([.,])\s+(\d{3})\b/g, '$1$2$3');
+  const lines = normalizedText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+
+  const isFitnessAppContext = FITNESS_APP_CONTEXT_RE.test(normalizedText);
 
   // Detect stacked 2-line digital clock (e.g., line i = "20", line i+1 = "47") so neither line is misused
   const stackedClockLines = new Set<number>();
@@ -168,14 +348,16 @@ function extractStepsFromRawText(text: string): number | null {
   }
 
   // Detect optional "% mục tiêu" / "% of goal" for deterministic cross-check on stacked app rings
-  const pctMatch = text.match(/(\d{2,3})\s*%\s*(?:mục tiêu|muc tieu|of\s+goal|goal|target|hoàn thành)?/i);
+  const pctMatch = normalizedText.match(
+    /(\d{2,3})\s*%\s*(?:mục tiêu|muc tieu|of\s+goal|goal|target|hoàn thành)?/i
+  );
   const goalPctHint = pctMatch ? Number(pctMatch[1]) : null;
 
-  // Locate lower sections whose numbers must be strictly ignored
+  // Locate lower sections whose numbers must be strictly ignored (Highlights, Workouts, Daily Timeline chart)
   const highlightsSectionIdx = lines.findIndex((l) =>
     /(điểm nổi bật|diem noi bat|\bhighlights?\b|xu hướng|xu huong|\btrends?\b)/i.test(l)
   );
-  const activitySectionIdx = lines.findIndex((l) => ACTIVITY_SECTION_RE.test(l));
+  const activityOrTimelineIdx = lines.findIndex((l) => ACTIVITY_OR_TIMELINE_SECTION_RE.test(l));
 
   // Locate high-priority header anchors in upper portion of image
   const totalHeaderIdx = lines.findIndex((l) => /^\s*(tổng|tong|\btotal\b)\b/i.test(l));
@@ -183,8 +365,9 @@ function extractStepsFromRawText(text: string): number | null {
     /(hôm nay|hom nay|\btoday\b|今日|今天|\b\d{1,2}\s*(?:thg|tháng|thang)\.?\s*\d{1,2}\b)/i.test(l)
   );
 
-  const cutoffCandidates = [highlightsSectionIdx, activitySectionIdx].filter((idx) => idx > 0);
-  const lowerSectionCutoff = cutoffCandidates.length > 0 ? Math.min(...cutoffCandidates) : lines.length;
+  const cutoffCandidates = [highlightsSectionIdx, activityOrTimelineIdx].filter((idx) => idx > 0);
+  const lowerSectionCutoff =
+    cutoffCandidates.length > 0 ? Math.min(...cutoffCandidates) : lines.length;
 
   for (let i = 0; i < lines.length; i++) {
     if (i >= lowerSectionCutoff) break;
@@ -214,8 +397,18 @@ function extractStepsFromRawText(text: string): number | null {
       continue;
     }
 
-    // Exclude checkmark/flag/trophy goal sub-lines inside rings (e.g., "✓ 4.560" on Garmin Connect)
-    const isCheckmarkGoalLine = /^[✓✔☑🚩🏆🎯]/.test(line) || /[✓✔☑🚩🏆🎯]\s*\d/.test(line);
+    // Exclude Garmin Connect / app metric row directly above "Khoảng cách / Calo" labels
+    // e.g. line i: "4,0 km   1.232", line i+1: "Khoảng cách   Calo"
+    const isCalorieOrDistanceRowAboveLabel =
+      /(khoảng cách|khoang cach|\bdistance\b|\bcalo\b|\bcalories?\b|\bkcal\b)/i.test(nextLine) &&
+      !/(step|bước|buoc|hôm nay|hom nay|\btoday\b)/i.test(nextLine) &&
+      !/(step|bước|buoc)/i.test(line);
+    if (isCalorieOrDistanceRowAboveLabel) {
+      continue;
+    }
+
+    // Check if the ENTIRE line is purely a checkmark goal sub-line (e.g. "✓ 4.560"), NOT a line that has a hero number before ✓
+    const isPureCheckmarkGoalLine = /^[✓✔☑🚩🏆🎯]\s*\d{1,3}(?:[.,]\d{3})*\s*$/.test(line);
 
     // 1) Detect explicit progress fraction like "5.662/10.000" or "5,662 / 10,000 bước"
     const fractionRegex = /(\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*\/\s*(\d{1,3}(?:[.,]\d{3})+|\d{3,6})/g;
@@ -225,12 +418,18 @@ function extractStepsFromRawText(text: string): number | null {
       const numeratorVal = parseGroupedStepInteger(fracMatch[1]);
       if (numeratorVal !== null) {
         matchedFractionOnLine = true;
-        let score = 22;
+        let score = 24;
         if (i < Math.max(4, Math.ceil(lines.length * 0.45))) score += 5;
         if (/(step|bước|buoc|歩|步)/i.test(line) || /(step|bước|buoc|歩|步)/i.test(nextLine)) {
           score += 4;
         }
-        candidates.push({ value: numeratorVal, score, lineIdx: i });
+        candidates.push({
+          value: numeratorVal,
+          score,
+          lineIdx: i,
+          isFormattedThousand: /[.,]/.test(fracMatch[1]),
+          isStandaloneLine: false,
+        });
       }
     }
 
@@ -239,7 +438,7 @@ function extractStepsFromRawText(text: string): number | null {
       .replace(/\/\s*\d{1,3}(?:[.,]\d{3})+\b/g, ' ')
       .replace(/\/\s*\d{2,6}\b/g, ' ');
 
-    // Strip target / goal / remaining phrases
+    // Strip target / goal / remaining phrases (keeps any standalone leading number if merged on same line!)
     sanitizedLine = sanitizedLine
       .replace(
         /(?:mục tiêu|muc tieu|\btarget\b|\bgoal\b|còn\s+lại|con\s+lai|còn\s+thiếu|con\s+thieu|\bcòn\b|\bremaining\b|cần\s+thêm|can\s+them)[:\s]*\d{1,3}(?:[.,]\d{3})*\b/gi,
@@ -248,12 +447,14 @@ function extractStepsFromRawText(text: string): number | null {
       .replace(
         /\b\d{1,3}(?:[.,]\d{3})*\s*(?:bước|buoc|steps?)?\s*(?:nữa|nua|còn\s+lại|con\s+lai|remaining|to\s+go|left)\b/gi,
         ' '
-      );
+      )
+      // Strip "% mục tiêu" percentages (e.g., "129% mục tiêu")
+      .replace(/\b\d{1,3}\s*%\s*(?:mục tiêu|muc tieu|of\s+goal|goal|target)?/gi, ' ');
 
-    // Strip checkmark-prefixed goal numbers (e.g. "✓ 4.560")
+    // Strip checkmark-prefixed goal numbers (e.g. "✓ 4.560"), preserving any earlier number on the same line
     sanitizedLine = sanitizedLine.replace(/[✓✔☑🚩🏆🎯]\s*\d{1,3}(?:[.,]\d{3})*\b/g, ' ');
 
-    if (!matchedFractionOnLine && (GOAL_OR_REMAINING_LINE_RE.test(line) || isCheckmarkGoalLine)) {
+    if (!matchedFractionOnLine && (isPureCheckmarkGoalLine || GOAL_OR_REMAINING_LINE_RE.test(sanitizedLine))) {
       continue;
     }
 
@@ -270,50 +471,85 @@ function extractStepsFromRawText(text: string): number | null {
 
     const isDirectlyUnderTotal =
       totalHeaderIdx !== -1 && (i === totalHeaderIdx || i === totalHeaderIdx + 1);
+    // Apple Health puts the hero number directly ABOVE "Hôm nay", while Garmin Connect puts it directly BELOW "Hôm nay"
     const isDirectlyAboveToday =
       todayLineIdx !== -1 && i <= todayLineIdx && todayLineIdx - i <= 2;
-    const isNearTodayHeader = todayLineIdx !== -1 && Math.abs(i - todayLineIdx) <= 2;
-    const isTopSection = i < Math.max(4, Math.ceil(lines.length * 0.45));
+    const isDirectlyBelowToday =
+      todayLineIdx !== -1 && i > todayLineIdx && i - todayLineIdx <= 3;
+    const isTopSection = i < Math.max(5, Math.ceil(lines.length * 0.5));
     const hasStepKeyword = /(step|bước|buoc|歩|步|👣|👟|🚶)/.test(lower);
-    const neighborHasStepKeyword = /(step|bước|buoc|歩|步|👣|👟|🚶)/i.test(prevLine) ||
+    const neighborHasStepKeyword =
+      /(step|bước|buoc|歩|步|👣|👟|🚶)/i.test(prevLine) ||
       /(step|bước|buoc|歩|步|👣|👟|🚶)/i.test(nextLine);
+    const isStandaloneLine = /^[^a-zA-Z]*\d{1,3}(?:[.,]\d{3})*[^a-zA-Z]*$/.test(sanitizedLine.trim());
 
     const matches = sanitizedLine.match(/\b\d{1,3}(?:[.,]\d{3})+\b|\b\d{3,6}\b/g) || [];
     for (const raw of matches) {
       const val = parseGroupedStepInteger(raw);
       if (val === null) continue;
 
-      let score = 2;
+      const isFormattedThousand = raw.includes(',') || raw.includes('.');
+      let score = 4;
+      if (isFitnessAppContext) score += 4; // Standalone numbers are first-class valid steps in fitness apps!
       if (isDirectlyUnderTotal) score += 14;
       if (isDirectlyAboveToday) score += 10;
-      else if (isNearTodayHeader) score += 5;
+      else if (isDirectlyBelowToday) score += 12 - (i - todayLineIdx); // First line right under "Hôm nay" (e.g. 5.891) scores highest
       if (isTopSection) score += 6;
+      if (isStandaloneLine) score += 5;
       if (hasStepKeyword) score += 7;
       else if (neighborHasStepKeyword) score += 4;
-      if (raw.includes(',') || raw.includes('.')) score += 3;
-      if (val >= 500 && val <= 50000) score += 2;
+      if (isFormattedThousand) score += 5;
+      if (val >= 500 && val <= 60000) score += 2;
 
       if (
         ROUND_AXIS_TICKS.has(val) &&
         !hasStepKeyword &&
         !isDirectlyUnderTotal &&
+        !isDirectlyBelowToday &&
         !matchedFractionOnLine
       ) {
         score -= 7;
       }
 
-      candidates.push({ value: val, score, lineIdx: i });
+      candidates.push({
+        value: val,
+        score,
+        lineIdx: i,
+        isFormattedThousand,
+        isStandaloneLine,
+      });
     }
   }
 
   if (candidates.length === 0) return null;
 
+  // Stacked 2-number progress ring rule (Garmin Connect / Huawei Health / Zepp / Google Fit):
+  // When two standalone numbers appear vertically stacked in the upper section (e.g. 5.891 directly above 4.560),
+  // ALWAYS keep and strongly boost the TOP/FIRST number (5.891) and ONLY demote the SECOND lower number (4.560)!
+  const sortedByPosition = [...candidates].sort((a, b) => a.lineIdx - b.lineIdx);
+  for (let idx = 0; idx + 1 < sortedByPosition.length; idx++) {
+    const top = sortedByPosition[idx];
+    const bottom = sortedByPosition[idx + 1];
+    const lineGap = bottom.lineIdx - top.lineIdx;
+    const bothInUpperHalf = top.lineIdx < Math.max(6, Math.ceil(lines.length * 0.55));
+    if (
+      bothInUpperHalf &&
+      lineGap >= 1 &&
+      lineGap <= 2 &&
+      (top.isStandaloneLine || top.isFormattedThousand) &&
+      (bottom.isStandaloneLine || bottom.isFormattedThousand)
+    ) {
+      top.score += 16;
+      bottom.score -= 14;
+      break;
+    }
+  }
+
   // Cross-check "% mục tiêu" against adjacent stacked candidates (e.g. Garmin Connect: 5.891 over 4.560 with "129% mục tiêu")
   if (goalPctHint && goalPctHint >= 10 && goalPctHint <= 500) {
-    // Also collect any excluded checkmark goal numbers as potential denominators for ratio cross-check
     const rawNumsOnTop = lines
       .slice(0, lowerSectionCutoff)
-      .flatMap((ln) => (ln.match(/\b\d{1,3}(?:[.,]\d{3})+\b|\b\d{3,5}\b/g) || []))
+      .flatMap((ln) => ln.match(/\b\d{1,3}(?:[.,]\d{3})+\b|\b\d{3,5}\b/g) || [])
       .map(parseGroupedStepInteger)
       .filter((v): v is number => v !== null && v >= 500);
 
@@ -322,7 +558,7 @@ function extractStepsFromRawText(text: string): number | null {
         if (denom === cand.value) continue;
         const pct = (cand.value / denom) * 100;
         if (Math.abs(pct - goalPctHint) <= 3.5) {
-          cand.score += 18;
+          cand.score += 20;
           break;
         }
       }

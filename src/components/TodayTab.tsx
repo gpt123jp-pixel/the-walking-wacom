@@ -31,6 +31,7 @@ import {
 import { verifyStepScreenshot } from '../utils/ocrVerifier';
 import {
   calculateMemberTodayBreakdown,
+  compressForOcrFile,
   compressProofOrMomentFile,
   formatJoinedDateDDMMYYYY,
   generateAchievementCardPNG,
@@ -206,15 +207,19 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     setOcrFailedUnreadable(false);
     setStepsInput('');
     try {
-      const compressed = await compressProofOrMomentFile(file);
+      // Generate lightweight 600px (0.62) copy for Firestore storage AND crisp 1024px (0.85) copy for AI OCR
+      const [compressed, ocrHighRes] = await Promise.all([
+        compressProofOrMomentFile(file),
+        compressForOcrFile(file),
+      ]);
       setProofPreview(compressed.dataUrl);
       setProofSizeKB(compressed.sizeKB);
       setIsCompressing(false);
 
-      // Run AI Vision OCR (Gemini server-side with automatic Tesseract.js offline fallback)
+      // Run AI Vision OCR on the crisp 1024px image (Gemini server-side with automatic Tesseract.js offline fallback)
       setIsScanningOcr(true);
       const verification = await verifyStepScreenshot({
-        imageDataUrl: compressed.dataUrl,
+        imageDataUrl: ocrHighRes.dataUrl,
         todayDate: localTime.dateKey,
         timezone: weather.timezone,
       });

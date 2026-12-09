@@ -615,12 +615,22 @@ export function compressAvatarFile(
 }
 
 /**
- * Tier 2 Image Compression (Proof & Moment photos): maxWidth 600px, JPEG quality 0.62 (~45KB - 65KB)
+ * Tier 2 Image Compression (Proof & Moment photos for Cloud Firestore): maxWidth 600px, JPEG quality 0.62 (~45KB - 65KB)
  */
 export function compressProofOrMomentFile(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
   return compressImageFile(file, 600, 65, 0.62);
+}
+
+/**
+ * High-clarity image export dedicated strictly to AI Vision / Tesseract OCR
+ * (maxWidth 1024px, JPEG quality 0.85, never saved to Firestore).
+ */
+export function compressForOcrFile(
+  file: File
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
+  return compressImageFile(file, 1024, 950, 0.85);
 }
 
 /**

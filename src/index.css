@@ -1,88 +1,116 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --font-display: "Caveat", cursive;
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+/* ============================================================================
+   Wacom Art-Paper Light Mode (:root) & Luxury Dark Studio Mode (.dark)
+   ============================================================================ */
+:root {
+  color-scheme: light;
+  --bg-app: #F6F4EF;
+  --bg-card: #FFFFFF;
+  --bg-sub: #EFECE5;
+  --bg-hover: #E7E3D8;
+  --border-line: #E2DDD2;
+  --border-strong: #C9C2B3;
+  --text-primary: #14161A;
+  --text-body: #2C333F;
+  --text-muted: #4B5563;
+  --text-faint: #6B7280;
+  --text-gold: #8C6700;
+  --accent-cyan: #008FB8;
+  --accent-green: #5D8A1E;
+  --accent-magenta: #C20A64;
+  --accent-amber: #B58900;
+  --scrollbar-track: #EFECE5;
+  --scrollbar-thumb: #CBC4B5;
+  --scrollbar-thumb-hover: #B2AA9A;
+}
 
-  --color-wacom-bg: #0F1115;
-  --color-wacom-card: #171A21;
-  --color-wacom-card-hover: #1D212B;
-  --color-wacom-border: #262A34;
-  --color-wacom-cyan: #00ADE3;
-  --color-wacom-magenta: #E10E75;
-  --color-wacom-green: #8FC341;
-  --color-wacom-yellow: #F9D00E;
-  --color-wacom-cream: #F9E8C4;
-  --color-wacom-paper: #F6E3BA;
+.dark {
+  color-scheme: dark;
+  --bg-app: #0F1115;
+  --bg-card: #171A21;
+  --bg-sub: #0F1115;
+  --bg-hover: #1D212B;
+  --border-line: #262A34;
+  --border-strong: #3A4152;
+  --text-primary: #F2F4F8;
+  --text-body: #D5DCE8;
+  --text-muted: #9AA3B5;
+  --text-faint: #6B7280;
+  --text-gold: #F9E8C4;
+  --accent-cyan: #00ADE3;
+  --accent-green: #8FC341;
+  --accent-magenta: #E10E75;
+  --accent-amber: #F9D00E;
+  --scrollbar-track: #0F1115;
+  --scrollbar-thumb: #262A34;
+  --scrollbar-thumb-hover: #3A4152;
+}
+
+@theme inline {
+  --color-surface-app: var(--bg-app);
+  --color-surface-card: var(--bg-card);
+  --color-surface-sub: var(--bg-sub);
+  --color-surface-hover: var(--bg-hover);
+  --color-line: var(--border-line);
+  --color-line-strong: var(--border-strong);
+  --color-ink: var(--text-primary);
+  --color-ink-body: var(--text-body);
+  --color-ink-muted: var(--text-muted);
+  --color-ink-faint: var(--text-faint);
+  --color-ink-gold: var(--text-gold);
+  --color-brand-cyan: var(--accent-cyan);
+  --color-brand-green: var(--accent-green);
+  --color-brand-magenta: var(--accent-magenta);
+  --color-brand-amber: var(--accent-amber);
 }
 
 @layer base {
   html {
-    background-color: #0F1115;
-    color: #F2F4F8;
-    font-family: var(--font-sans);
-    scroll-behavior: smooth;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-tap-highlight-color: transparent;
   }
 
   body {
-    background-color: #0F1115;
-    color: #F2F4F8;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    margin: 0;
     min-height: 100dvh;
     overflow-x: hidden;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
-  /* Optical compensation for light text on dark backgrounds */
-  p, span, li, button, input, textarea, select {
-    letter-spacing: 0.005em;
+  .font-handwritten {
+    font-family: 'Caveat', cursive;
   }
 
-  /* Prevent iOS Safari auto-zoom on form controls */
-  @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-    select,
-    textarea {
-      font-size: 16px !important;
-    }
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-}
-
-.font-handwritten {
-  font-family: var(--font-display);
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
 }
 
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Custom subtle dark scrollbar */
+/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0F1115;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #262A34;
+  background: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #383E4D;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
+  background: var(--scrollbar-thumb-hover);
 }

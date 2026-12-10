@@ -1,10 +1,68 @@
 import { SQUAD_COLORS } from '../config/gameRules';
-import { Member, ScoreBreakdown, SharePayload, WeatherData } from '../types/wacom';
+import { WACOM_BADGES } from '../data/seedData';
+import { Member, ScoreBreakdown, SharePayload, ThemeMode, WeatherData } from '../types/wacom';
 import { calculateTodayTarget, releaseCanvas } from './scoring';
 
 export interface OneTapShareResult {
   mode: 'native_share' | 'desktop_fallback' | 'cancelled';
   message: string;
+}
+
+interface CardPalette {
+  bgOuter: string;
+  bgCard: string;
+  bgSub: string;
+  border: string;
+  ink: string;
+  inkBody: string;
+  inkMuted: string;
+  inkGold: string;
+  cyan: string;
+  green: string;
+  magenta: string;
+  amber: string;
+  barEmpty: string;
+  barMid: string;
+  ribbonColors: [string, string, string, string];
+}
+
+function getCardPalette(theme: ThemeMode = 'dark'): CardPalette {
+  if (theme === 'light') {
+    return {
+      bgOuter: '#F6F4EF',
+      bgCard: '#FFFFFF',
+      bgSub: '#EFECE5',
+      border: '#E2DDD2',
+      ink: '#14161A',
+      inkBody: '#2C333F',
+      inkMuted: '#4B5563',
+      inkGold: '#8C6700',
+      cyan: '#008FB8',
+      green: '#5D8A1E',
+      magenta: '#C20A64',
+      amber: '#B58900',
+      barEmpty: '#E2DDD2',
+      barMid: '#94A3B8',
+      ribbonColors: ['#008FB8', '#C20A64', '#5D8A1E', '#B58900'],
+    };
+  }
+  return {
+    bgOuter: '#0F1115',
+    bgCard: '#171A21',
+    bgSub: '#0F1115',
+    border: '#262A34',
+    ink: '#F2F4F8',
+    inkBody: '#D5DCE8',
+    inkMuted: '#9AA3B5',
+    inkGold: '#F9E8C4',
+    cyan: '#00ADE3',
+    green: '#8FC341',
+    magenta: '#E10E75',
+    amber: '#F9D00E',
+    barEmpty: '#262A34',
+    barMid: '#4B5565',
+    ribbonColors: ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'],
+  };
 }
 
 function drawRoundedRect(
@@ -107,12 +165,200 @@ function drawWacomParchmentBadge(
   ctx.restore();
 }
 
-function drawTopWacomRibbon(ctx: CanvasRenderingContext2D, W: number) {
-  const barColors = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'];
-  barColors.forEach((c, i) => {
+function drawTopWacomRibbon(ctx: CanvasRenderingContext2D, W: number, palette: CardPalette) {
+  palette.ribbonColors.forEach((c, i) => {
     ctx.fillStyle = c;
     ctx.fillRect((W / 4) * i, 0, W / 4, 10);
   });
+}
+
+function loadImageSafe(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (!src.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Image load failed'));
+    img.src = src;
+  });
+}
+
+/**
+ * Draws a circular member avatar clipped with a squad/tier border ring.
+ * Gracefully falls back to colored monogram initials if no avatarUrl or image fails CORS/load.
+ */
+async function drawCircularAvatar(
+  ctx: CanvasRenderingContext2D,
+  member: Pick<Member, 'avatarUrl' | 'avatarColor' | 'initials' | 'squad'>,
+  cx: number,
+  cy: number,
+  radius: number,
+  ringColor?: string
+) {
+  const accent = ringColor || SQUAD_COLORS[member.squad] || member.avatarColor || '#00ADE3';
+
+  ctx.save();
+  // Outer ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+
+  let drewPhoto = false;
+  if (member.avatarUrl) {
+    try {
+      const img = await loadImageSafe(member.avatarUrl);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+
+      const scale = Math.max((radius * 2) / img.width, (radius * 2) / img.height);
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+      ctx.restore();
+      drewPhoto = true;
+    } catch {
+      drewPhoto = false;
+    }
+  }
+
+  if (!drewPhoto) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = member.avatarColor || accent;
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${Math.round(radius * 0.72)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText((member.initials || 'W').slice(0, 2).toUpperCase(), cx, cy + 1);
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws unlocked Wacom badges as crisp circular vector medallions on the PNG card.
+ */
+function drawBadgeMedallionRow(
+  ctx: CanvasRenderingContext2D,
+  unlockedBadgeIds: string[],
+  x: number,
+  y: number,
+  maxWidth: number,
+  palette: CardPalette
+) {
+  const unlockedDefs = WACOM_BADGES.filter((b) => unlockedBadgeIds.includes(b.id));
+  const totalBadges = WACOM_BADGES.length;
+
+  ctx.save();
+  ctx.fillStyle = palette.inkMuted;
+  ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(`HUY HIỆU ĐÃ ĐẠT (${unlockedDefs.length}/${totalBadges})`, x, y);
+
+  const rowY = y + 38;
+  const r = 20;
+  const gap = 12;
+  const step = r * 2 + gap;
+  const maxVisible = Math.max(1, Math.floor((maxWidth - 20) / step));
+
+  if (unlockedDefs.length === 0) {
+    ctx.fillStyle = palette.inkMuted;
+    ctx.font = '500 20px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('Chưa mở khóa huy hiệu — Tiếp tục bước chân để chinh phục 12 huy hiệu Wacom!', x, rowY + 6);
+    ctx.restore();
+    return;
+  }
+
+  const visible = unlockedDefs.slice(0, maxVisible);
+  visible.forEach((badge, i) => {
+    const cx = x + r + i * step;
+    const cy = rowY;
+
+    ctx.save();
+    // Circle medallion
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = `${badge.accent}24`;
+    ctx.fill();
+    ctx.strokeStyle = badge.accent;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Distinct crisp mini vector icon inside medallion
+    ctx.strokeStyle = badge.accent;
+    ctx.fillStyle = badge.accent;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (badge.iconType === 'year_legend' || badge.iconType === 'cone_spark') {
+      // Star / Spark diamond
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 9);
+      ctx.lineTo(cx + 3, cy - 3);
+      ctx.lineTo(cx + 9, cy);
+      ctx.lineTo(cx + 3, cy + 3);
+      ctx.lineTo(cx, cy + 9);
+      ctx.lineTo(cx - 3, cy + 3);
+      ctx.lineTo(cx - 9, cy);
+      ctx.lineTo(cx - 3, cy - 3);
+      ctx.closePath();
+      ctx.fill();
+    } else if (badge.iconType === 'streak_7' || badge.iconType === 'breakthrough_160') {
+      // Lightning / upward arrow
+      ctx.beginPath();
+      ctx.moveTo(cx - 7, cy + 6);
+      ctx.lineTo(cx - 1, cy - 1);
+      ctx.lineTo(cx + 2, cy + 2);
+      ctx.lineTo(cx + 8, cy - 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, cy - 7);
+      ctx.lineTo(cx + 8, cy - 7);
+      ctx.lineTo(cx + 8, cy - 2);
+      ctx.stroke();
+    } else if (badge.iconType === 'buddy_shield' || badge.iconType === 'heat_shield') {
+      // Shield
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 9);
+      ctx.lineTo(cx + 8, cy - 5);
+      ctx.lineTo(cx + 7, cy + 2);
+      ctx.quadraticCurveTo(cx, cy + 10, cx, cy + 10);
+      ctx.quadraticCurveTo(cx, cy + 10, cx - 7, cy + 2);
+      ctx.lineTo(cx - 8, cy - 5);
+      ctx.closePath();
+      ctx.stroke();
+    } else if (badge.iconType === 'sunrise_pen') {
+      // Sun
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * 7, cy + Math.sin(a) * 7);
+        ctx.lineTo(cx + Math.cos(a) * 10, cy + Math.sin(a) * 10);
+        ctx.stroke();
+      }
+    } else {
+      // Ribbon medal check
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, cy + 1);
+      ctx.lineTo(cx - 1.5, cy + 6);
+      ctx.lineTo(cx + 7, cy - 5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+
+  ctx.restore();
 }
 
 function wrapTextLines(
@@ -140,15 +386,225 @@ function wrapTextLines(
 }
 
 /**
- * Renders the Team Daily Overview Bar Chart into an HTMLCanvasElement (1080x1080 PNG)
+ * TEMPLATE 1: Daily Achievement Card (Tab Hôm Nay — 1080x1420 PNG)
+ * Includes: Circular Avatar, Name, Date & ISO Week, Steps/Target %, Total Career PTS,
+ * Team Rank (#X / Y), Streak, Earned Badges showcase, and Slogan.
  */
-export function buildTeamOverviewCanvas(params: {
+export async function buildAchievementCardCanvas(params: {
+  member: Member;
+  weather: WeatherData;
+  breakdown: ScoreBreakdown;
+  isoWeekLabel: string;
+  tierName: string;
+  dateKey: string;
+  totalCareerPts: number;
+  rank?: number;
+  totalMembers?: number;
+  theme?: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const {
+    member,
+    weather,
+    breakdown,
+    isoWeekLabel,
+    tierName,
+    dateKey,
+    totalCareerPts,
+    rank,
+    totalMembers,
+    theme = 'dark',
+  } = params;
+  const pal = getCardPalette(theme);
+  const W = 1080;
+  const H = 1420;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = pal.bgOuter;
+  ctx.fillRect(0, 0, W, H);
+  drawTopWacomRibbon(ctx, W, pal);
+
+  drawRoundedRect(ctx, 48, 50, W - 96, H - 100, 32);
+  ctx.fillStyle = pal.bgCard;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Brand Header
+  drawWacomParchmentBadge(ctx, 92, 92, 92);
+
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 66px Caveat, cursive';
+  ctx.fillText('The Walking Wacom', 208, 146);
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 23px "JetBrains Mono", monospace';
+  ctx.fillText(`${isoWeekLabel}  ·  ${dateKey}  ·  TP. Bắc Ninh (${weather.temperature.toFixed(1)}°C)`, 210, 184);
+
+  // Member Hero Card with Circular Avatar + Rank + Streak
+  drawRoundedRect(ctx, 92, 226, W - 184, 152, 24);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  await drawCircularAvatar(ctx, member, 168, 302, 46, SQUAD_COLORS[member.squad]);
+
+  ctx.fillStyle = pal.ink;
+  ctx.font = '700 38px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(member.name.slice(0, 20), 238, 294);
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(
+    `${tierName}  ·  Squad ${member.squad.toUpperCase()}  ·  Chuỗi ${member.streakDays} ngày`,
+    238,
+    338
+  );
+
+  // Right-side Rank & Career PTS badge inside hero block
+  if (rank && totalMembers) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.amber;
+    ctx.font = '700 36px "JetBrains Mono", monospace';
+    ctx.fillText(`Hạng #${rank}`, W - 128, 294);
+
+    ctx.fillStyle = pal.inkMuted;
+    ctx.font = '600 20px "JetBrains Mono", monospace';
+    ctx.fillText(`/ ${totalMembers} thành viên`, W - 128, 336);
+    ctx.textAlign = 'left';
+  }
+
+  // Big Step Hero Number
+  const targetSteps = calculateTodayTarget(member);
+  ctx.fillStyle = breakdown.passed ? pal.green : pal.cyan;
+  ctx.font = '700 112px "JetBrains Mono", monospace';
+  ctx.fillText(member.todaySteps.toLocaleString('en-US'), 92, 502);
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 27px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(
+    `/ ${targetSteps.toLocaleString('en-US')} bước  (${breakdown.percent}%)  ·  ${
+      breakdown.passed ? 'PASS MỤC TIÊU' : 'ĐANG TIẾN HÀNH'
+    }`,
+    94,
+    548
+  );
+
+  // Progress bar
+  drawRoundedRect(ctx, 92, 578, W - 184, 24, 12);
+  ctx.fillStyle = pal.barEmpty;
+  ctx.fill();
+  const fillW = Math.max(24, Math.min(1, breakdown.ratio) * (W - 184));
+  drawRoundedRect(ctx, 92, 578, fillW, 24, 12);
+  ctx.fillStyle = breakdown.passed ? pal.green : pal.cyan;
+  ctx.fill();
+
+  // Dual KPI Strip: Today PTS & Total Career PTS
+  const kpiY = 632;
+  const kpiGap = 24;
+  const kpiW = (W - 184 - kpiGap) / 2;
+
+  drawRoundedRect(ctx, 92, kpiY, kpiW, 114, 20);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.stroke();
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('ĐIỂM HÔM NAY', 122, kpiY + 40);
+  ctx.fillStyle = breakdown.totalTodayPts > 0 ? pal.green : pal.ink;
+  ctx.font = '700 42px "JetBrains Mono", monospace';
+  ctx.fillText(
+    `${breakdown.totalTodayPts >= 0 ? '+' : ''}${breakdown.totalTodayPts} PTS`,
+    122,
+    kpiY + 92
+  );
+
+  const rightKpiX = 92 + kpiW + kpiGap;
+  drawRoundedRect(ctx, rightKpiX, kpiY, kpiW, 114, 20);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.stroke();
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('TỔNG ĐIỂM TÍCH LŨY', rightKpiX + 30, kpiY + 40);
+  ctx.fillStyle = pal.cyan;
+  ctx.font = '700 42px "JetBrains Mono", monospace';
+  ctx.fillText(`${totalCareerPts.toLocaleString()} PTS`, rightKpiX + 30, kpiY + 92);
+
+  // PTS Breakdown Table
+  drawRoundedRect(ctx, 92, 774, W - 184, 344, 22);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.stroke();
+
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('CHI TIẾT ĐIỂM GAMIFICATION', 124, 822);
+
+  const rows: [string, string, string][] = [
+    ['Base PASS (≥100% mục tiêu)', `+${breakdown.basePassPts} PTS`, breakdown.basePassPts > 0 ? pal.green : pal.inkMuted],
+    [`Hệ tuần (${tierName})`, `+${breakdown.tierBonusPts} PTS`, breakdown.tierBonusPts > 0 ? pal.cyan : pal.inkMuted],
+    ['Bứt phá (+2 mỗi +20%)', `+${breakdown.breakthroughPts} PTS`, breakdown.breakthroughPts > 0 ? pal.amber : pal.inkMuted],
+    ['Giờ vàng (< 20:00)', `+${breakdown.goldenHourPts} PTS`, breakdown.goldenHourPts > 0 ? pal.amber : pal.inkMuted],
+    ['Team Bonus (≥80% nhóm PASS)', `+${breakdown.teamBonusPts} PTS`, breakdown.teamBonusPts > 0 ? pal.magenta : pal.inkMuted],
+  ];
+
+  rows.forEach(([label, val, color], idx) => {
+    const y = 874 + idx * 48;
+    ctx.fillStyle = pal.inkBody;
+    ctx.font = '500 23px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(label, 124, y);
+
+    ctx.fillStyle = color;
+    ctx.font = '700 25px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(val, W - 124, y);
+    ctx.textAlign = 'left';
+  });
+
+  // Earned Badges Showcase Box
+  drawRoundedRect(ctx, 92, 1144, W - 184, 122, 22);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.stroke();
+  drawBadgeMedallionRow(ctx, member.unlockedBadgeIds || [], 124, 1184, W - 248, pal);
+
+  // Slogan Footer
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('The Walking Wacom • You Never Walk Alone', 92, H - 86);
+
+  return canvas;
+}
+
+/**
+ * TEMPLATE 2: Team Gold Board & Bar Chart Card (Tab Bảng Tin — 1080x1220 PNG)
+ * Includes: Sharer Avatar + Personal Rank, Team Bonus Status, Top 3 Podium Strip,
+ * Team Bar Chart (100% PASS line), and Slogan.
+ */
+export async function buildTeamOverviewCanvas(params: {
   members: Array<{
     member: Member;
     percent: number;
     passed: boolean;
     isFrozen: boolean;
   }>;
+  sharer?: Member;
+  sharerRank?: number;
+  totalMembers?: number;
+  top3?: Array<{ member: Member; totalPts: number; percent: number }>;
   passedCount: number;
   totalCount: number;
   frozenCount: number;
@@ -156,62 +612,84 @@ export function buildTeamOverviewCanvas(params: {
   isoWeekLabel: string;
   dateKey: string;
   temperature: number;
-}): HTMLCanvasElement {
+  theme?: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const pal = getCardPalette(params.theme || 'dark');
   const W = 1080;
-  const H = 1080;
+  const H = 1260;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  ctx.fillStyle = '#0F1115';
+  ctx.fillStyle = pal.bgOuter;
   ctx.fillRect(0, 0, W, H);
-  drawTopWacomRibbon(ctx, W);
+  drawTopWacomRibbon(ctx, W, pal);
 
-  drawRoundedRect(ctx, 48, 52, W - 96, H - 104, 32);
-  ctx.fillStyle = '#171A21';
+  drawRoundedRect(ctx, 48, 50, W - 96, H - 100, 32);
+  ctx.fillStyle = pal.bgCard;
   ctx.fill();
-  ctx.strokeStyle = '#262A34';
+  ctx.strokeStyle = pal.border;
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  drawWacomParchmentBadge(ctx, 92, 92, 88);
+  // Header: Wacom logo + Brand + Sharer Avatar on right
+  drawWacomParchmentBadge(ctx, 92, 90, 86);
 
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 62px Caveat, cursive';
-  ctx.fillText('The Walking Wacom', 202, 144);
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 60px Caveat, cursive';
+  ctx.fillText('The Walking Wacom', 198, 140);
 
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 23px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(
     `TP. Bắc Ninh (${params.temperature.toFixed(1)}°C)  ·  ${params.isoWeekLabel}  ·  ${params.dateKey}`,
-    204,
-    180
+    200,
+    174
   );
+
+  // Sharer identity + Personal Rank badge (top right)
+  if (params.sharer) {
+    await drawCircularAvatar(ctx, params.sharer, W - 134, 134, 38, SQUAD_COLORS[params.sharer.squad]);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.ink;
+    ctx.font = '700 23px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(params.sharer.name.slice(0, 14), W - 188, 128);
+    ctx.fillStyle = pal.amber;
+    ctx.font = '700 21px "JetBrains Mono", monospace';
+    ctx.fillText(
+      params.sharerRank && params.totalMembers
+        ? `Hạng #${params.sharerRank}/${params.totalMembers}`
+        : `Squad ${params.sharer.squad.toUpperCase()}`,
+      W - 188,
+      160
+    );
+    ctx.textAlign = 'left';
+  }
 
   // Team PASS Summary Strip
   const passPct = Math.round(params.passRate * 100);
   const bonusActive = params.totalCount > 0 && params.passRate >= 0.8;
 
-  drawRoundedRect(ctx, 92, 224, W - 184, 118, 22);
-  ctx.fillStyle = '#0F1115';
+  drawRoundedRect(ctx, 92, 212, W - 184, 108, 22);
+  ctx.fillStyle = pal.bgSub;
   ctx.fill();
-  ctx.strokeStyle = bonusActive ? '#8FC341' : '#262A34';
+  ctx.strokeStyle = bonusActive ? pal.green : pal.border;
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('TỔNG QUAN BƯỚC CHÂN CẢ NHÓM', 124, 266);
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('TỔNG QUAN BƯỚC CHÂN CẢ NHÓM', 124, 250);
 
-  ctx.fillStyle = bonusActive ? '#8FC341' : '#00ADE3';
-  ctx.font = '700 38px "JetBrains Mono", monospace';
-  ctx.fillText(`${params.passedCount}/${params.totalCount} PASS (${passPct}%)`, 124, 316);
+  ctx.fillStyle = bonusActive ? pal.green : pal.cyan;
+  ctx.font = '700 36px "JetBrains Mono", monospace';
+  ctx.fillText(`${params.passedCount}/${params.totalCount} PASS (${passPct}%)`, 124, 298);
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = bonusActive ? '#8FC341' : '#F9D00E';
-  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = bonusActive ? pal.green : pal.amber;
+  ctx.font = '700 23px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(
     bonusActive
       ? 'TEAM BONUS +3 PTS ACTIVE!'
@@ -219,35 +697,79 @@ export function buildTeamOverviewCanvas(params: {
       ? `❄️ ${params.frozenCount} đóng băng`
       : 'Mục tiêu nhóm: ≥ 80% PASS',
     W - 124,
-    312
+    296
   );
   ctx.textAlign = 'left';
 
+  // Top 3 Leaderboard Podium Strip
+  const top3 = params.top3 && params.top3.length > 0 ? params.top3.slice(0, 3) : [];
+  let chartY = 352;
+  if (top3.length > 0) {
+    const podiumY = 342;
+    const gap = 18;
+    const cardW = (W - 184 - gap * 2) / 3;
+    const medalColors = [pal.amber, pal.inkMuted, pal.cyan];
+
+    for (let i = 0; i < top3.length; i++) {
+      const entry = top3[i];
+      const cxCard = 92 + i * (cardW + gap);
+      drawRoundedRect(ctx, cxCard, podiumY, cardW, 120, 20);
+      ctx.fillStyle = pal.bgSub;
+      ctx.fill();
+      ctx.strokeStyle = i === 0 ? pal.amber : pal.border;
+      ctx.lineWidth = i === 0 ? 2.5 : 2;
+      ctx.stroke();
+
+      await drawCircularAvatar(
+        ctx,
+        entry.member,
+        cxCard + 44,
+        podiumY + 60,
+        28,
+        medalColors[i]
+      );
+
+      ctx.fillStyle = medalColors[i];
+      ctx.font = '700 20px "JetBrains Mono", monospace';
+      ctx.fillText(`#${i + 1}`, cxCard + 86, podiumY + 42);
+
+      ctx.fillStyle = pal.ink;
+      ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(entry.member.name.slice(0, 12), cxCard + 86, podiumY + 72);
+
+      ctx.fillStyle = pal.inkMuted;
+      ctx.font = '600 18px "JetBrains Mono", monospace';
+      ctx.fillText(`${entry.totalPts} PTS · ${entry.percent}%`, cxCard + 86, podiumY + 100);
+    }
+    chartY = 486;
+  }
+
   // Bar Chart Area
   const chartX = 92;
-  const chartY = 382;
   const chartW = W - 184;
-  const chartH = 490;
+  const chartH = H - chartY - 134;
 
   drawRoundedRect(ctx, chartX, chartY, chartW, chartH, 24);
-  ctx.fillStyle = '#0F1115';
+  ctx.fillStyle = pal.bgSub;
   ctx.fill();
-  ctx.strokeStyle = '#262A34';
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 2;
   ctx.stroke();
 
   const shown = params.members.slice(0, 12);
   const maxPct = Math.max(120, ...shown.map((m) => m.percent));
   const effMax = Math.round(maxPct * 1.15);
 
-  const plotBottom = chartY + chartH - 76;
-  const plotTop = chartY + 56;
+  const plotBottom = chartY + chartH - 72;
+  const plotTop = chartY + 54;
   const plotH = plotBottom - plotTop;
 
   // 100% dashed line
   const y100 = plotBottom - (100 / effMax) * plotH;
   ctx.save();
   ctx.setLineDash([8, 6]);
-  ctx.strokeStyle = 'rgba(249, 208, 14, 0.55)';
+  ctx.strokeStyle = pal.amber;
+  ctx.globalAlpha = 0.65;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(chartX + 28, y100);
@@ -255,7 +777,7 @@ export function buildTeamOverviewCanvas(params: {
   ctx.stroke();
   ctx.restore();
 
-  ctx.fillStyle = '#F9D00E';
+  ctx.fillStyle = pal.amber;
   ctx.font = '700 18px "JetBrains Mono", monospace';
   ctx.textAlign = 'right';
   ctx.fillText('100% PASS', chartX + chartW - 32, y100 - 8);
@@ -270,234 +792,155 @@ export function buildTeamOverviewCanvas(params: {
       const cx = chartX + 32 + slotW * idx + slotW / 2;
       const barH = Math.max(10, Math.min(plotH, (item.percent / effMax) * plotH));
       const barTop = plotBottom - barH;
+      const isSharer = params.sharer && item.member.id === params.sharer.id;
       const color = item.isFrozen
-        ? '#00ADE3'
+        ? pal.cyan
         : item.passed
         ? SQUAD_COLORS[item.member.squad]
         : item.member.todaySteps > 0
-        ? '#4B5565'
-        : '#262A34';
+        ? pal.barMid
+        : pal.barEmpty;
 
       drawRoundedRect(ctx, cx - barW / 2, barTop, barW, barH, 8);
       ctx.fillStyle = color;
       ctx.fill();
 
-      ctx.fillStyle = item.isFrozen ? '#00ADE3' : item.passed ? '#F9E8C4' : '#9AA3B5';
+      if (isSharer) {
+        ctx.strokeStyle = pal.amber;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = item.isFrozen ? pal.cyan : isSharer ? pal.amber : item.passed ? pal.inkGold : pal.inkMuted;
       ctx.font = '700 18px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(item.isFrozen ? '❄️' : `${item.percent}%`, cx, barTop - 10);
 
-      ctx.fillStyle = '#D5DCE8';
-      ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = isSharer ? pal.amber : pal.inkBody;
+      ctx.font = isSharer ? '700 18px "Plus Jakarta Sans", sans-serif' : '600 18px "Plus Jakarta Sans", sans-serif';
       const firstName = item.member.name.split(' ')[0].slice(0, 7);
       ctx.fillText(firstName, cx, plotBottom + 34);
     });
     ctx.textAlign = 'left';
   }
 
-  // Footer
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('The Walking Wacom · TP. Bắc Ninh · You Never Walk Alone', 92, H - 96);
+  // Footer Slogan
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('The Walking Wacom • You Never Walk Alone', 92, H - 84);
 
   return canvas;
 }
 
 /**
- * Renders a Moment Photo Card or Branded Highlight Card into an HTMLCanvasElement (1080x1200 PNG)
+ * TEMPLATE 3: Personal Progress Summary Card (Tab Tiến Độ — 1080x1240 PNG)
+ * Includes: Circular Avatar, Name, 3 KPI metrics (Total Steps, Avg/Day, Career PTS),
+ * Week/Month/Year Bar Chart, Unlocked Badges Medallions, and Slogan.
  */
-export async function buildBrandedShareCanvas(params: {
-  payload: SharePayload;
-  photoSrc?: string;
-}): Promise<HTMLCanvasElement> {
-  const { payload, photoSrc } = params;
-  const W = 1080;
-  const H = photoSrc ? 1240 : 960;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.fillStyle = '#0F1115';
-  ctx.fillRect(0, 0, W, H);
-  drawTopWacomRibbon(ctx, W);
-
-  drawRoundedRect(ctx, 48, 52, W - 96, H - 104, 32);
-  ctx.fillStyle = '#171A21';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  // Official 5-cone Wacom logo on oil-yellow parchment
-  drawWacomParchmentBadge(ctx, 92, 94, 92);
-
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 64px Caveat, cursive';
-  ctx.fillText('The Walking Wacom', 206, 148);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 23px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('TP. Bắc Ninh (GMT+7)  ·  You Never Walk Alone', 208, 184);
-
-  let cursorY = 232;
-
-  if (photoSrc) {
-    const imgH = 540;
-    const imgW = W - 184;
-    drawRoundedRect(ctx, 92, cursorY, imgW, imgH, 24);
-    ctx.save();
-    ctx.clip();
-    ctx.fillStyle = '#0F1115';
-    ctx.fillRect(92, cursorY, imgW, imgH);
-    try {
-      const img = await loadImageSafe(photoSrc);
-      const scale = Math.max(imgW / img.width, imgH / img.height);
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      const dx = 92 + (imgW - dw) / 2;
-      const dy = cursorY + (imgH - dh) / 2;
-      ctx.drawImage(img, dx, dy, dw, dh);
-    } catch {
-      // Keep clean dark frame if image fails CORS/load
-    }
-    ctx.restore();
-    ctx.strokeStyle = '#262A34';
-    ctx.lineWidth = 2;
-    drawRoundedRect(ctx, 92, cursorY, imgW, imgH, 24);
-    ctx.stroke();
-    cursorY += imgH + 36;
-  }
-
-  // Content box
-  const boxH = H - cursorY - 128;
-  drawRoundedRect(ctx, 92, cursorY, W - 184, boxH, 24);
-  ctx.fillStyle = '#0F1115';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  let textY = cursorY + 62;
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 34px "Plus Jakarta Sans", sans-serif';
-  const titleLines = wrapTextLines(ctx, payload.title, W - 252, 2);
-  titleLines.forEach((ln) => {
-    ctx.fillText(ln, 128, textY);
-    textY += 44;
-  });
-
-  if (payload.highlight) {
-    textY += 12;
-    ctx.fillStyle = '#00ADE3';
-    ctx.font = '700 30px "JetBrains Mono", monospace';
-    const hiLines = wrapTextLines(ctx, payload.highlight, W - 252, 2);
-    hiLines.forEach((ln) => {
-      ctx.fillText(ln, 128, textY);
-      textY += 40;
-    });
-  }
-
-  if (payload.summary) {
-    textY += 16;
-    ctx.fillStyle = '#D5DCE8';
-    ctx.font = '500 25px "Plus Jakarta Sans", sans-serif';
-    const sumLines = wrapTextLines(ctx, payload.summary, W - 252, 4);
-    sumLines.forEach((ln) => {
-      ctx.fillText(ln, 128, textY);
-      textY += 36;
-    });
-  }
-
-  ctx.fillStyle = '#6B7280';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('The Walking Wacom · Internal Wellness Community · TP. Bắc Ninh', 92, H - 84);
-
-  return canvas;
-}
-
-/**
- * Renders Personal Progress Chart Card into an HTMLCanvasElement (1080x1080 PNG)
- */
-export function buildPersonalChartCanvas(params: {
+export async function buildPersonalChartCanvas(params: {
   member: Member;
   modeTitle: string;
   isoWeek: number;
   isoYear: number;
   totalSteps: number;
+  avgDailySteps?: number;
   careerPts: number;
   bars: Array<{ label: string; steps: number; target: number; isCurrent: boolean }>;
-}): HTMLCanvasElement {
+  theme?: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const pal = getCardPalette(params.theme || 'dark');
   const W = 1080;
-  const H = 1080;
+  const H = 1240;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  ctx.fillStyle = '#0F1115';
+  ctx.fillStyle = pal.bgOuter;
   ctx.fillRect(0, 0, W, H);
-  drawTopWacomRibbon(ctx, W);
+  drawTopWacomRibbon(ctx, W, pal);
 
-  drawRoundedRect(ctx, 48, 52, W - 96, H - 104, 32);
-  ctx.fillStyle = '#171A21';
+  drawRoundedRect(ctx, 48, 50, W - 96, H - 100, 32);
+  ctx.fillStyle = pal.bgCard;
   ctx.fill();
-  ctx.strokeStyle = '#262A34';
+  ctx.strokeStyle = pal.border;
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  drawWacomParchmentBadge(ctx, 92, 92, 88);
+  // Brand + Member Avatar Header
+  drawWacomParchmentBadge(ctx, 92, 90, 86);
 
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 62px Caveat, cursive';
-  ctx.fillText('The Walking Wacom', 202, 144);
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 60px Caveat, cursive';
+  ctx.fillText('The Walking Wacom', 198, 140);
 
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 23px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(
-    `${params.member.name}  ·  ${params.modeTitle}  ·  W${params.isoWeek}/${params.isoYear}  ·  TP. Bắc Ninh`,
-    204,
-    180
+    `Báo cáo ${params.modeTitle}  ·  W${params.isoWeek}/${params.isoYear}  ·  TP. Bắc Ninh`,
+    200,
+    174
   );
 
-  // KPI Header
-  drawRoundedRect(ctx, 92, 224, W - 184, 120, 22);
-  ctx.fillStyle = '#0F1115';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.stroke();
-
-  ctx.fillStyle = '#00ADE3';
-  ctx.font = '700 42px "JetBrains Mono", monospace';
-  ctx.fillText(`${params.totalSteps.toLocaleString()} bước`, 124, 286);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`Chuỗi PASS: ${params.member.streakDays} ngày · Huy hiệu: ${params.member.unlockedBadgeIds.length}/12`, 124, 324);
-
+  // Member Circular Avatar on Top Right
+  await drawCircularAvatar(ctx, params.member, W - 134, 134, 40, SQUAD_COLORS[params.member.squad]);
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#F9D00E';
-  ctx.font = '700 40px "JetBrains Mono", monospace';
-  ctx.fillText(`${params.careerPts} PTS`, W - 124, 294);
+  ctx.fillStyle = pal.ink;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(params.member.name.slice(0, 16), W - 190, 130);
+  ctx.fillStyle = pal.green;
+  ctx.font = '600 20px "JetBrains Mono", monospace';
+  ctx.fillText(`Chuỗi ${params.member.streakDays} ngày`, W - 190, 160);
   ctx.textAlign = 'left';
 
-  // Bar Chart
+  // 3-KPI Strip (Total Steps | Avg Daily Steps | Career PTS)
+  const kpiY = 216;
+  const kpiGap = 18;
+  const kpiW = (W - 184 - kpiGap * 2) / 3;
+  const kpis = [
+    { label: 'TỔNG BƯỚC CHÂN', value: params.totalSteps.toLocaleString(), color: pal.cyan },
+    {
+      label: 'TB BƯỚC / NGÀY',
+      value: (params.avgDailySteps ?? Math.round(params.totalSteps / Math.max(1, params.bars.length * 7))).toLocaleString(),
+      color: pal.green,
+    },
+    { label: 'TỔNG ĐIỂM PTS', value: `${params.careerPts} PTS`, color: pal.amber },
+  ];
+
+  kpis.forEach((k, i) => {
+    const kx = 92 + i * (kpiW + kpiGap);
+    drawRoundedRect(ctx, kx, kpiY, kpiW, 114, 20);
+    ctx.fillStyle = pal.bgSub;
+    ctx.fill();
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = pal.inkMuted;
+    ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(k.label, kx + 24, kpiY + 38);
+
+    ctx.fillStyle = k.color;
+    ctx.font = '700 34px "JetBrains Mono", monospace';
+    ctx.fillText(k.value, kx + 24, kpiY + 88);
+  });
+
+  // Bar Chart Box
   const chartX = 92;
-  const chartY = 382;
+  const chartY = 358;
   const chartW = W - 184;
-  const chartH = 490;
+  const chartH = 520;
   drawRoundedRect(ctx, chartX, chartY, chartW, chartH, 24);
-  ctx.fillStyle = '#0F1115';
+  ctx.fillStyle = pal.bgSub;
   ctx.fill();
-  ctx.strokeStyle = '#262A34';
+  ctx.strokeStyle = pal.border;
   ctx.stroke();
 
   const shown = params.bars.slice(-10);
   const maxVal = Math.max(1, ...shown.map((b) => Math.max(b.steps, b.target)));
   const plotBottom = chartY + chartH - 76;
-  const plotTop = chartY + 64;
+  const plotTop = chartY + 66;
   const plotH = plotBottom - plotTop;
 
   if (shown.length > 0) {
@@ -509,39 +952,170 @@ export function buildPersonalChartCanvas(params: {
       const barH = Math.max(12, Math.round((b.steps / maxVal) * plotH));
       const barTop = plotBottom - barH;
       const hit = b.steps >= b.target;
+
+      // Subtle target tick
+      const targetY = plotBottom - Math.min(plotH, Math.round((b.target / maxVal) * plotH));
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = pal.amber;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - slotW * 0.36, targetY);
+      ctx.lineTo(cx + slotW * 0.36, targetY);
+      ctx.stroke();
+      ctx.restore();
+
       drawRoundedRect(ctx, cx - barW / 2, barTop, barW, barH, 8);
-      ctx.fillStyle = b.isCurrent ? '#00ADE3' : hit ? '#8FC341' : '#3B4254';
+      ctx.fillStyle = b.isCurrent ? pal.cyan : hit ? pal.green : pal.barMid;
       ctx.fill();
 
-      ctx.fillStyle = '#D5DCE8';
-      ctx.font = '600 17px "JetBrains Mono", monospace';
+      ctx.fillStyle = pal.inkBody;
+      ctx.font = '700 17px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(
         b.steps >= 1000 ? `${(b.steps / 1000).toFixed(1)}k` : String(b.steps),
         cx,
         barTop - 10
       );
-      ctx.fillStyle = b.isCurrent ? '#F9E8C4' : '#9AA3B5';
+      ctx.fillStyle = b.isCurrent ? pal.inkGold : pal.inkMuted;
       ctx.fillText(b.label, cx, plotBottom + 34);
     });
     ctx.textAlign = 'left';
   }
 
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('The Walking Wacom · TP. Bắc Ninh · You Never Walk Alone', 92, H - 96);
+  // Unlocked Badges Showcase Box
+  drawRoundedRect(ctx, 92, 906, W - 184, 126, 22);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.stroke();
+  drawBadgeMedallionRow(ctx, params.member.unlockedBadgeIds || [], 124, 946, W - 248, pal);
+
+  // Slogan Footer
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('The Walking Wacom • You Never Walk Alone', 92, H - 84);
 
   return canvas;
 }
 
-function loadImageSafe(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Image load failed'));
-    img.src = src;
+/**
+ * Renders a Moment Photo Card or Branded Highlight Card into an HTMLCanvasElement (1080x1240 PNG)
+ */
+export async function buildBrandedShareCanvas(params: {
+  payload: SharePayload;
+  photoSrc?: string;
+}): Promise<HTMLCanvasElement> {
+  const { payload, photoSrc } = params;
+  const pal = getCardPalette(payload.theme || 'dark');
+  const W = 1080;
+  const H = photoSrc ? 1240 : 960;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = pal.bgOuter;
+  ctx.fillRect(0, 0, W, H);
+  drawTopWacomRibbon(ctx, W, pal);
+
+  drawRoundedRect(ctx, 48, 52, W - 96, H - 104, 32);
+  ctx.fillStyle = pal.bgCard;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawWacomParchmentBadge(ctx, 92, 94, 92);
+
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 64px Caveat, cursive';
+  ctx.fillText('The Walking Wacom', 206, 148);
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '500 23px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('TP. Bắc Ninh (GMT+7)  ·  You Never Walk Alone', 208, 184);
+
+  if (payload.member) {
+    await drawCircularAvatar(ctx, payload.member, W - 134, 140, 40, SQUAD_COLORS[payload.member.squad]);
+  }
+
+  let cursorY = 232;
+
+  if (photoSrc) {
+    const imgH = 540;
+    const imgW = W - 184;
+    drawRoundedRect(ctx, 92, cursorY, imgW, imgH, 24);
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = pal.bgSub;
+    ctx.fillRect(92, cursorY, imgW, imgH);
+    try {
+      const img = await loadImageSafe(photoSrc);
+      const scale = Math.max(imgW / img.width, imgH / img.height);
+      const dw = img.width * scale;
+      const dh = img.height * scale;
+      const dx = 92 + (imgW - dw) / 2;
+      const dy = cursorY + (imgH - dh) / 2;
+      ctx.drawImage(img, dx, dy, dw, dh);
+    } catch {
+      // Keep clean frame if image fails CORS/load
+    }
+    ctx.restore();
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, 92, cursorY, imgW, imgH, 24);
+    ctx.stroke();
+    cursorY += imgH + 36;
+  }
+
+  // Content box
+  const boxH = H - cursorY - 128;
+  drawRoundedRect(ctx, 92, cursorY, W - 184, boxH, 24);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  let textY = cursorY + 62;
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 34px "Plus Jakarta Sans", sans-serif';
+  const titleLines = wrapTextLines(ctx, payload.title, W - 252, 2);
+  titleLines.forEach((ln) => {
+    ctx.fillText(ln, 128, textY);
+    textY += 44;
   });
+
+  if (payload.highlight) {
+    textY += 12;
+    ctx.fillStyle = pal.cyan;
+    ctx.font = '700 30px "JetBrains Mono", monospace';
+    const hiLines = wrapTextLines(ctx, payload.highlight, W - 252, 2);
+    hiLines.forEach((ln) => {
+      ctx.fillText(ln, 128, textY);
+      textY += 40;
+    });
+  }
+
+  if (payload.summary) {
+    textY += 16;
+    ctx.fillStyle = pal.inkBody;
+    ctx.font = '500 25px "Plus Jakarta Sans", sans-serif';
+    const sumLines = wrapTextLines(ctx, payload.summary, W - 252, 4);
+    sumLines.forEach((ln) => {
+      ctx.fillText(ln, 128, textY);
+      textY += 36;
+    });
+  }
+
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('The Walking Wacom • You Never Walk Alone', 92, H - 84);
+
+  return canvas;
 }
 
 async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -558,30 +1132,6 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return res.blob();
 }
 
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function triggerBlobDownload(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -594,11 +1144,10 @@ function triggerBlobDownload(blob: Blob, fileName: string) {
 }
 
 /**
- * 1-Tap Share simultaneously sending .PNG image + text to Zalo / Microsoft Teams:
- * 1. Generates File ("the-walking-wacom.png") directly from Canvas (toBlob) or data URL.
- * 2. Copies caption to Clipboard automatically (for apps like Zalo Android that accept image + quick paste).
- * 3. Uses Web Share API Level 2 (navigator.canShare + navigator.share({ files, title, text })) on iOS/Android.
- * 4. Smart Desktop fallback: auto-downloads .PNG + copies caption + displays helpful Ctrl+V guidance.
+ * Strictly Image-Only 1-Tap Share (.PNG only, zero text payload):
+ * - On mobile / Web Share API Level 2: calls navigator.share({ files: [imageFile] }) ONLY.
+ * - On desktop fallback: downloads .PNG and shows toast:
+ *   "Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams"
  */
 export async function shareOneTapToZaloTeams(params: {
   payload: SharePayload;
@@ -607,18 +1156,6 @@ export async function shareOneTapToZaloTeams(params: {
 }): Promise<OneTapShareResult> {
   const { payload, canvas, fileName = 'the-walking-wacom.png' } = params;
 
-  const shareText = [
-    `[The Walking Wacom] ${payload.title}`,
-    payload.highlight ? payload.highlight : '',
-    payload.summary,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  // Step 1: Always pre-copy caption to clipboard
-  await copyTextToClipboard(shareText);
-
-  // Step 2: Obtain PNG Blob directly from HTMLCanvasElement.toBlob (or existing data URL) and release GPU memory
   let blob: Blob;
   if (canvas) {
     try {
@@ -642,7 +1179,7 @@ export async function shareOneTapToZaloTeams(params: {
 
   const imageFile = new File([blob], fileName, { type: 'image/png' });
 
-  // Step 3: Native Web Share API Level 2 (iOS Safari / Android Chrome -> Zalo / Teams in 1 tap)
+  // Strictly share image file only (no text/title cluttering Zalo/Teams input)
   if (
     typeof navigator !== 'undefined' &&
     typeof navigator.canShare === 'function' &&
@@ -652,199 +1189,34 @@ export async function shareOneTapToZaloTeams(params: {
       if (navigator.canShare({ files: [imageFile] })) {
         await navigator.share({
           files: [imageFile],
-          title: 'The Walking Wacom',
-          text: shareText,
         });
         return {
           mode: 'native_share',
-          message: 'Đã mở chia sẻ ảnh .PNG + nội dung lên Zalo / Teams!',
+          message: 'Đã mở chia sẻ ảnh thành tích .PNG!',
         };
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         return {
           mode: 'cancelled',
-          message: '📋 Đã copy sẵn nội dung vào Clipboard.',
+          message: 'Đã hủy chia sẻ ảnh .PNG.',
         };
       }
-      // Fall through to desktop fallback if native share fails
+      // Fall through to desktop download fallback
     }
   }
 
-  // Step 4: Smart Desktop Browser Fallback (auto download .PNG + Clipboard already copied)
   triggerBlobDownload(blob, fileName);
   return {
     mode: 'desktop_fallback',
-    message: '📋 Đã copy nội dung & tải ảnh — Bấm Ctrl+V vào Zalo/Teams để gửi ngay!',
+    message: 'Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams',
   };
-}
-
-/**
- * Helper to generate Achievement Card directly as HTMLCanvasElement for 1-Tap Share
- */
-export function buildAchievementCardCanvas(params: {
-  member: Member;
-  weather: WeatherData;
-  breakdown: ScoreBreakdown;
-  isoWeekLabel: string;
-  tierName: string;
-  dateKey: string;
-  totalCareerPts: number;
-}): HTMLCanvasElement {
-  const { member, weather, breakdown, isoWeekLabel, tierName, dateKey, totalCareerPts } = params;
-  const W = 1080;
-  const H = 1350;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.fillStyle = '#0F1115';
-  ctx.fillRect(0, 0, W, H);
-  drawTopWacomRibbon(ctx, W);
-
-  drawRoundedRect(ctx, 48, 52, W - 96, H - 104, 32);
-  ctx.fillStyle = '#171A21';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  drawWacomParchmentBadge(ctx, 96, 98, 96);
-
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 68px Caveat, cursive';
-  ctx.fillText('The Walking Wacom', 216, 152);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`You Never Walk Alone  ·  ${isoWeekLabel}  ·  ${dateKey}`, 218, 190);
-
-  // Member Header Block
-  drawRoundedRect(ctx, 96, 238, W - 192, 148, 22);
-  ctx.fillStyle = '#0F1115';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(168, 312, 44, 0, Math.PI * 2);
-  ctx.fillStyle = member.avatarColor;
-  ctx.fill();
-  ctx.fillStyle = '#0F1115';
-  ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(member.initials, 168, 323);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = '#F2F4F8';
-  ctx.font = '700 38px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(member.name, 236, 304);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `${tierName}  ·  Squad ${member.squad.toUpperCase()}  ·  Streak ${member.streakDays}d`,
-    236,
-    346
-  );
-
-  // Big Step Hero Number
-  const targetSteps = calculateTodayTarget(member);
-  ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
-  ctx.font = '700 116px "JetBrains Mono", monospace';
-  ctx.fillText(member.todaySteps.toLocaleString('en-US'), 96, 520);
-
-  ctx.fillStyle = '#9AA3B5';
-  ctx.font = '600 28px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `/ ${targetSteps.toLocaleString('en-US')} bước  (${breakdown.percent}%)  ·  ${
-      breakdown.passed ? 'PASS' : 'IN PROGRESS'
-    }`,
-    98,
-    568
-  );
-
-  // Progress bar
-  drawRoundedRect(ctx, 96, 600, W - 192, 26, 13);
-  ctx.fillStyle = '#262A34';
-  ctx.fill();
-  const fillW = Math.max(26, Math.min(1, breakdown.ratio) * (W - 192));
-  drawRoundedRect(ctx, 96, 600, fillW, 26, 13);
-  ctx.fillStyle = breakdown.passed ? '#8FC341' : '#00ADE3';
-  ctx.fill();
-
-  // Fixed Bac Ninh location + transparent formula line
-  ctx.fillStyle = '#D5DCE8';
-  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `TP. Bắc Ninh (GMT+7)  ·  ${weather.temperature.toFixed(1)}°C  ·  Base ${member.week1Capacity.toLocaleString()} × (1 + ${(member.tierGrowthPct ?? 0).toFixed(1)}%)`,
-    96,
-    676
-  );
-
-  // PTS Breakdown table
-  drawRoundedRect(ctx, 96, 718, W - 192, 420, 24);
-  ctx.fillStyle = '#0F1115';
-  ctx.fill();
-  ctx.strokeStyle = '#262A34';
-  ctx.stroke();
-
-  ctx.fillStyle = '#F9E8C4';
-  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('GAMIFICATION PTS BREAKDOWN', 132, 772);
-
-  const rows: [string, string, string][] = [
-    ['Base PASS (>=100%)', `+${breakdown.basePassPts} PTS`, breakdown.basePassPts > 0 ? '#8FC341' : '#64748B'],
-    [`Tier Bonus (${tierName})`, `+${breakdown.tierBonusPts} PTS`, breakdown.tierBonusPts > 0 ? '#00ADE3' : '#64748B'],
-    ['Breakthrough (+2 per +20%)', `+${breakdown.breakthroughPts} PTS`, breakdown.breakthroughPts > 0 ? '#F9D00E' : '#64748B'],
-    ['Golden Hour (< 20:00)', `+${breakdown.goldenHourPts} PTS`, breakdown.goldenHourPts > 0 ? '#F9D00E' : '#64748B'],
-    ['Team Bonus (>=80% Group PASS)', `+${breakdown.teamBonusPts} PTS`, breakdown.teamBonusPts > 0 ? '#E10E75' : '#64748B'],
-    ['Weekly 7/7 Streak & Badges', `+${breakdown.weeklyStreakPts + breakdown.badgeBonusPts} PTS`, '#8FC341'],
-  ];
-
-  rows.forEach(([label, val, color], idx) => {
-    const y = 828 + idx * 48;
-    ctx.fillStyle = '#C7D0DF';
-    ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(label, 132, y);
-
-    ctx.fillStyle = color;
-    ctx.font = '700 26px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(val, W - 132, y);
-    ctx.textAlign = 'left';
-  });
-
-  ctx.strokeStyle = '#262A34';
-  ctx.beginPath();
-  ctx.moveTo(132, 1108);
-  ctx.lineTo(W - 132, 1108);
-  ctx.stroke();
-
-  ctx.fillStyle = '#F2F4F8';
-  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`TODAY: ${breakdown.totalTodayPts >= 0 ? '+' : ''}${breakdown.totalTodayPts} PTS`, 96, 1212);
-
-  ctx.fillStyle = '#00ADE3';
-  ctx.font = '700 32px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(`CAREER: ${totalCareerPts} PTS`, W - 96, 1212);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = '#6B7280';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('The Walking Wacom · TP. Bắc Ninh · You Never Walk Alone', 96, 1262);
-
-  return canvas;
 }
 
 /**
  * Single-source Achievement Card .PNG Data URL export with immediate offscreen canvas cleanup.
  */
-export function exportAchievementCardDataUrl(params: {
+export async function exportAchievementCardDataUrl(params: {
   member: Member;
   weather: WeatherData;
   breakdown: ScoreBreakdown;
@@ -852,8 +1224,11 @@ export function exportAchievementCardDataUrl(params: {
   tierName: string;
   dateKey: string;
   totalCareerPts: number;
-}): string {
-  const canvas = buildAchievementCardCanvas(params);
+  rank?: number;
+  totalMembers?: number;
+  theme?: ThemeMode;
+}): Promise<string> {
+  const canvas = await buildAchievementCardCanvas(params);
   try {
     return canvas.toDataURL('image/png');
   } finally {

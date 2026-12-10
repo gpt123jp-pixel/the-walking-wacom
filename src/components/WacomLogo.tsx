@@ -190,7 +190,7 @@ export const MemberAvatar: React.FC<{
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         style={{ width: size, height: size }}
-        className={`rounded-full object-cover shrink-0 border border-[#262A34] ${className}`}
+        className={`rounded-full object-cover shrink-0 border border-line ${className}`}
       />
     );
   }
@@ -224,10 +224,10 @@ export const ResilientImage: React.FC<{
   if (failed || !src) {
     return (
       <div
-        className={`bg-gradient-to-br from-[#171A21] via-[#1C212C] to-[#0F1115] flex flex-col items-center justify-center p-6 text-center border border-[#262A34] ${className}`}
+        className={`bg-surface-sub flex flex-col items-center justify-center p-6 text-center border border-line ${className}`}
       >
         <WacomFiveConesLogo size={36} className="mb-2 opacity-80" />
-        <span className="text-xs text-[#9AA3B5]">{fallbackLabel || alt}</span>
+        <span className="text-xs text-ink-muted">{fallbackLabel || alt}</span>
       </div>
     );
   }
@@ -247,16 +247,21 @@ export const WacomBadgeGlyph: React.FC<{
   badge: WacomBadgeDef;
   unlocked: boolean;
 }> = ({ badge, unlocked }) => {
-  const stroke = unlocked ? badge.accent : '#525B6E';
-  const fillSoft = unlocked ? `${badge.accent}20` : '#12151B';
+  const stroke = unlocked ? badge.accent : '#6B7280';
 
   return (
     <div
-      style={{
-        backgroundColor: fillSoft,
-        borderColor: unlocked ? `${badge.accent}55` : '#262A34',
-      }}
-      className="w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-200"
+      style={
+        unlocked
+          ? {
+              backgroundColor: `${badge.accent}20`,
+              borderColor: `${badge.accent}55`,
+            }
+          : undefined
+      }
+      className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-200 ${
+        unlocked ? '' : 'bg-surface-sub border-line'
+      }`}
     >
       <svg viewBox="0 0 36 36" width="28" height="28" fill="none" aria-hidden="true">
         {badge.iconType === 'cone_spark' && (

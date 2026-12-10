@@ -225,6 +225,8 @@ export interface BuddyPair {
   accent: string;
 }
 
+export type ThemeMode = 'dark' | 'light';
+
 export interface SharePayload {
   title: string;
   summary: string;
@@ -233,6 +235,8 @@ export interface SharePayload {
   imageDataUrl?: string;
   canvas?: HTMLCanvasElement;
   fileName?: string;
+  member?: Member;
+  theme?: ThemeMode;
 }
 
 export interface AppState {

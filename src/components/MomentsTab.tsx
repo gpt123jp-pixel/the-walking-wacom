@@ -14,7 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { Translations } from '../i18n/translations';
-import { Member, MomentPost, SharePayload, WeatherData } from '../types/wacom';
+import { Member, MomentPost, SharePayload, ThemeMode, WeatherData } from '../types/wacom';
 import { compressProofOrMomentFile } from '../utils/scoring';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
@@ -26,6 +26,7 @@ interface MomentsTabProps {
   weather: WeatherData;
   rsvpMeetupIds: string[];
   hasMoreMoments: boolean;
+  theme: ThemeMode;
   onLoadMoreMoments: () => void;
   onCreateMoment: (data: {
     imageUrl: string;
@@ -47,6 +48,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
   weather,
   rsvpMeetupIds,
   hasMoreMoments,
+  theme,
   onLoadMoreMoments,
   onCreateMoment,
   onToggleLike,
@@ -114,35 +116,35 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* TP. Bắc Ninh Weekend Walking & Hangout Card (Integrated live Bac Ninh Weather Badge) */}
-      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
+      {/* TP. Bắc Ninh Weekend Walking & Hangout Card */}
+      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-2 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F1115] border border-[#262A34] font-mono text-[#F9E8C4]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-sub border border-line font-mono text-ink-gold">
                 {weatherMode === 'rain' ? (
-                  <CloudRain className="w-3.5 h-3.5 text-[#00ADE3]" />
+                  <CloudRain className="w-3.5 h-3.5 text-brand-cyan" />
                 ) : weatherMode === 'heat' ? (
-                  <Flame className="w-3.5 h-3.5 text-[#E10E75]" />
+                  <Flame className="w-3.5 h-3.5 text-brand-magenta" />
                 ) : (
-                  <Sun className="w-3.5 h-3.5 text-[#F9D00E]" />
+                  <Sun className="w-3.5 h-3.5 text-brand-amber" />
                 )}
                 <span>📍 TP. Bắc Ninh · {weather.temperature.toFixed(1)}°C</span>
               </span>
-              <span className="text-[#9AA3B5] font-medium">{t.moments.weekendTitle}</span>
+              <span className="text-ink-muted font-medium">{t.moments.weekendTitle}</span>
             </div>
 
-            <h2 className="text-lg font-semibold text-[#F2F4F8]">{suggestedMeetup.title}</h2>
-            <p className="text-sm text-[#D5DCE8] leading-relaxed">{suggestedMeetup.desc}</p>
+            <h2 className="text-lg font-semibold text-ink">{suggestedMeetup.title}</h2>
+            <p className="text-sm text-ink-body leading-relaxed">{suggestedMeetup.desc}</p>
 
-            <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#9AA3B5]">
+            <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
               <span className="flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-[#00ADE3]" />
+                <Calendar className="w-3.5 h-3.5 text-brand-cyan" />
                 {suggestedMeetup.time}
               </span>
               <span aria-hidden="true">·</span>
               <span className="flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5 text-[#8FC341]" />
+                <MapPin className="w-3.5 h-3.5 text-brand-green" />
                 {suggestedMeetup.place}
               </span>
             </div>
@@ -154,8 +156,8 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               onClick={() => onToggleRsvp(weatherMode)}
               className={`min-h-[44px] px-4 py-2 rounded-xl font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                 isRsvped
-                  ? 'bg-[#8FC341]/18 border border-[#8FC341]/50 text-[#8FC341]'
-                  : 'bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115]'
+                  ? 'bg-brand-green/18 border border-brand-green/50 text-brand-green'
+                  : 'bg-brand-green hover:opacity-90 text-white dark:text-[#0F1115]'
               }`}
             >
               {isRsvped && <Check className="w-4 h-4" />}
@@ -168,14 +170,16 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                   title: `${t.moments.weekendTitle} · ${weather.temperature.toFixed(1)}°C`,
                   highlight: `${suggestedMeetup.title} (${suggestedMeetup.time})`,
                   summary: `${suggestedMeetup.place} — ${suggestedMeetup.desc} · "${t.slogan}"`,
+                  member: activeMember,
+                  theme,
                   fileName: `TheWalkingWacom_BacNinh_Meetup.png`,
                 })
               }
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-[#F2F4F8] cursor-pointer"
-              title="Chia sẻ 1 chạm lên Zalo / Teams"
-              aria-label="Chia sẻ 1 chạm lên Zalo / Teams"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-ink cursor-pointer"
+              title="Chia sẻ ảnh .PNG lên Zalo / Teams"
+              aria-label="Chia sẻ ảnh .PNG lên Zalo / Teams"
             >
-              <Share2 className="w-4 h-4 text-[#00ADE3]" />
+              <Share2 className="w-4 h-4 text-brand-cyan" />
             </button>
           </div>
         </div>
@@ -184,13 +188,13 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
       {/* Moments Header + Post Composer Toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-[#F2F4F8]">{t.moments.title}</h2>
-          <p className="text-xs text-[#9AA3B5] mt-0.5">{t.moments.subtitle}</p>
+          <h2 className="text-lg font-semibold text-ink">{t.moments.title}</h2>
+          <p className="text-xs text-ink-muted mt-0.5">{t.moments.subtitle}</p>
         </div>
         <button
           type="button"
           onClick={() => setComposerOpen((v) => !v)}
-          className="min-h-[44px] px-4 py-2 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap self-start sm:self-auto"
+          className="min-h-[44px] px-4 py-2 rounded-xl bg-brand-cyan hover:opacity-90 text-white dark:text-[#0F1115] font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           <span>{t.moments.newMomentBtn}</span>
@@ -201,7 +205,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
       {composerOpen && (
         <form
           onSubmit={handlePublish}
-          className="bg-[#171A21] border border-[#00ADE3]/50 rounded-2xl p-5 space-y-4"
+          className="bg-surface-card border border-brand-cyan/50 rounded-2xl p-5 space-y-4"
         >
           <input
             ref={fileRef}
@@ -212,7 +216,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           />
 
           {previewUrl ? (
-            <div className="relative rounded-xl overflow-hidden border border-[#262A34]">
+            <div className="relative rounded-xl overflow-hidden border border-line">
               <ResilientImage
                 src={previewUrl}
                 alt="Moment preview"
@@ -236,9 +240,9 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               type="button"
               onClick={() => fileRef.current?.click()}
               disabled={isCompressing}
-              className="w-full min-h-[120px] rounded-xl border border-dashed border-[#262A34] hover:border-[#00ADE3] bg-[#0F1115] flex flex-col items-center justify-center gap-2 text-sm text-[#9AA3B5] hover:text-[#F2F4F8] transition-colors cursor-pointer"
+              className="w-full min-h-[120px] rounded-xl border border-dashed border-line hover:border-brand-cyan bg-surface-sub flex flex-col items-center justify-center gap-2 text-sm text-ink-muted hover:text-ink transition-colors cursor-pointer"
             >
-              <Camera className="w-6 h-6 text-[#00ADE3]" />
+              <Camera className="w-6 h-6 text-brand-cyan" />
               <span>{isCompressing ? 'Đang nén ảnh 600px (~55KB)...' : t.moments.uploadPhoto}</span>
             </button>
           )}
@@ -249,7 +253,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             onChange={(e) => setCaption(e.target.value)}
             placeholder={t.moments.captionPlaceholder}
             required
-            className="w-full px-4 py-3 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+            className="w-full px-4 py-3 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -258,7 +262,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               value={location}
               onChange={(e) => setLocation(e.target.value)}
               placeholder={t.moments.locationPlaceholder}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+              className="min-h-[44px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
             />
             <input
               type="number"
@@ -266,7 +270,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
               value={stepsTag}
               onChange={(e) => setStepsTag(e.target.value)}
               placeholder={t.moments.stepsTagLabel}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm font-mono tabular-nums text-[#F2F4F8]"
+              className="min-h-[44px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm font-mono tabular-nums text-ink"
             />
           </div>
 
@@ -274,14 +278,14 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
             <button
               type="button"
               onClick={() => setComposerOpen(false)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] text-sm text-[#9AA3B5] hover:text-[#F2F4F8] cursor-pointer"
+              className="min-h-[44px] px-4 rounded-xl bg-surface-sub border border-line text-sm text-ink-muted hover:text-ink cursor-pointer"
             >
               {t.moments.cancelBtn}
             </button>
             <button
               type="submit"
               disabled={!previewUrl || !caption.trim() || isSubmitting}
-              className="min-h-[44px] px-5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-45 text-[#0F1115] font-semibold text-sm flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-5 rounded-xl bg-brand-green hover:opacity-90 disabled:opacity-45 text-white dark:text-[#0F1115] font-semibold text-sm flex items-center gap-1.5 cursor-pointer"
             >
               {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{isSubmitting ? 'Đang đăng...' : t.moments.postBtn}</span>
@@ -300,10 +304,10 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           return (
             <article
               key={post.id}
-              className="bg-[#171A21] border border-[#262A34] rounded-2xl overflow-hidden flex flex-col justify-between"
+              className="bg-surface-card border border-line rounded-2xl overflow-hidden flex flex-col justify-between"
             >
               <div>
-                <div className="relative aspect-[4/3] w-full bg-[#0F1115] overflow-hidden">
+                <div className="relative aspect-[4/3] w-full bg-surface-sub overflow-hidden">
                   <ResilientImage
                     src={post.imageUrl}
                     alt={post.caption}
@@ -328,34 +332,34 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <MemberAvatar member={author} size={34} />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#F2F4F8] truncate">
+                        <div className="text-sm font-semibold text-ink truncate">
                           {author.name}
                         </div>
-                        <div className="text-xs text-[#9AA3B5] font-mono tabular-nums">
+                        <div className="text-xs text-ink-muted font-mono tabular-nums">
                           {author.role}
                         </div>
                       </div>
                     </div>
                     {post.imageSizeKB && (
-                      <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
+                      <span className="text-[11px] font-mono text-ink-faint shrink-0">
                         {post.imageSizeKB} KB
                       </span>
                     )}
                   </div>
 
-                  <p className="text-sm text-[#D5DCE8] leading-relaxed">{post.caption}</p>
+                  <p className="text-sm text-ink-body leading-relaxed">{post.caption}</p>
                 </div>
               </div>
 
-              <div className="px-4 sm:px-5 py-3 border-t border-[#262A34] flex items-center justify-between gap-3">
+              <div className="px-4 sm:px-5 py-3 border-t border-line flex items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={() => onToggleLike(post.id)}
                   className={`min-h-[44px] px-3 -ml-2 rounded-xl flex items-center gap-2 text-sm font-medium transition-colors cursor-pointer ${
-                    liked ? 'text-[#E10E75]' : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                    liked ? 'text-brand-magenta' : 'text-ink-muted hover:text-ink'
                   }`}
                 >
-                  <Heart className={`w-4 h-4 ${liked ? 'fill-[#E10E75]' : ''}`} />
+                  <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
                   <span className="font-mono tabular-nums">{post.likedByIds.length}</span>
                   <span className="text-xs">{t.moments.likesLabel}</span>
                 </button>
@@ -368,12 +372,14 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
                       highlight: `${post.stepsTag.toLocaleString()} ${t.weather.stepsUnit} · "${post.caption}"`,
                       summary: `The Walking Wacom Moments · TP. Bắc Ninh — "${t.slogan}"`,
                       imageDataUrl: post.imageUrl,
+                      member: author,
+                      theme,
                       fileName: `TheWalkingWacom_Moment_${author.name.replace(/\s+/g, '_')}.png`,
                     })
                   }
-                  className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#D5DCE8] hover:text-[#00ADE3] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-ink-body hover:text-brand-cyan flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <Share2 className="w-3.5 h-3.5 text-[#00ADE3]" />
+                  <Share2 className="w-3.5 h-3.5 text-brand-cyan" />
                   <span>{t.feed.shareZalo} / Teams</span>
                 </button>
               </div>
@@ -388,9 +394,9 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
           <button
             type="button"
             onClick={onLoadMoreMoments}
-            className="min-h-[46px] px-6 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-sm font-semibold text-[#F9E8C4] flex items-center gap-2 cursor-pointer"
+            className="min-h-[46px] px-6 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-sm font-semibold text-ink-gold flex items-center gap-2 cursor-pointer"
           >
-            <ChevronDown className="w-4 h-4 text-[#00ADE3]" />
+            <ChevronDown className="w-4 h-4 text-brand-cyan" />
             <span>Xem thêm khoảnh khắc</span>
           </button>
         </div>

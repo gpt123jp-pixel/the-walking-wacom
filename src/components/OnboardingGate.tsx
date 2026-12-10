@@ -280,22 +280,22 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
             <div className="flex items-center gap-3.5">
               <WacomFiveConesLogo size={54} />
               <div>
-                <h1 className="font-handwritten text-3xl sm:text-4xl font-bold text-[#F9E8C4] leading-tight">
+                <h1 className="font-handwritten text-3xl sm:text-4xl font-bold text-ink-gold leading-tight">
                   The Walking Wacom
                 </h1>
-                <p className="text-xs font-medium text-[#9AA3B5] tracking-wide">
+                <p className="text-xs font-medium text-ink-muted tracking-wide">
                   {t.slogan} · {isoWeekLabel}
                 </p>
               </div>
             </div>
 
             <div className="space-y-1.5 pt-1">
-              <h2 className="text-xl sm:text-2xl font-bold text-[#F2F4F8] text-balance">
+              <h2 className="text-xl sm:text-2xl font-bold text-ink text-balance">
                 {authTab === 'login'
                   ? 'Chào mừng trở lại đội bước chân Wacom'
                   : t.onboarding.welcomeTitle}
               </h2>
-              <p className="text-sm text-[#9AA3B5] leading-relaxed">
+              <p className="text-sm text-ink-muted leading-relaxed">
                 {authTab === 'login'
                   ? 'Mỗi thiết bị gắn 1 tài khoản duy nhất, đồng thời 1 tài khoản có thể đăng nhập trên nhiều thiết bị qua Google hoặc Tên + Mã PIN 4 số.'
                   : t.onboarding.welcomeSubtitle}
@@ -304,10 +304,10 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
           </div>
 
           {/* Live Calculated Week 1 Target Summary Card */}
-          <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 space-y-4">
+          <div className="bg-surface-card border border-line rounded-2xl p-5 space-y-4 shadow-sm dark:shadow-none">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#F9E8C4]">
-                <Target className="w-4 h-4 text-[#00ADE3] shrink-0" />
+              <div className="flex items-center gap-2 text-sm font-semibold text-ink-gold">
+                <Target className="w-4 h-4 text-brand-cyan shrink-0" />
                 <span>
                   {t.onboarding.previewTitle} ({isoWeekLabel})
                 </span>
@@ -321,47 +321,47 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
-              <div className="p-3.5 rounded-xl bg-[#0F1115] border border-[#262A34]">
-                <div className="text-[11px] text-[#9AA3B5]">{t.onboarding.week1TargetLabel}</div>
-                <div className="mt-1 text-xl font-mono font-bold tabular-nums text-[#00ADE3]">
+              <div className="p-3.5 rounded-xl bg-surface-sub border border-line">
+                <div className="text-[11px] text-ink-muted">{t.onboarding.week1TargetLabel}</div>
+                <div className="mt-1 text-xl font-mono font-bold tabular-nums text-brand-cyan">
                   {week1DailyTarget.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#8FC341]">
+                <div className="mt-0.5 text-[11px] font-mono tabular-nums text-brand-green">
                   Base × (1 + {growthPct.toFixed(1)}%) · {t.tiers[tier].bonusLabel}
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#0F1115] border border-[#262A34]">
-                <div className="text-[11px] text-[#9AA3B5]">Khu vực & Múi giờ chuẩn</div>
-                <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-[#F2F4F8]">
-                  <MapPin className="w-4 h-4 text-[#E10E75] shrink-0" />
+              <div className="p-3.5 rounded-xl bg-surface-sub border border-line">
+                <div className="text-[11px] text-ink-muted">Khu vực & Múi giờ chuẩn</div>
+                <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <MapPin className="w-4 h-4 text-brand-magenta shrink-0" />
                   <span className="truncate">TP. Bắc Ninh</span>
                 </div>
-                <div className="mt-1 text-[11px] font-mono text-[#9AA3B5] truncate">
+                <div className="mt-1 text-[11px] font-mono text-ink-muted truncate">
                   GMT+7 · {Math.round(weather.temperature)}°C
                 </div>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-[#262A34] space-y-2.5">
-              <div className="text-xs font-semibold text-[#D5DCE8]">
+            <div className="pt-3 border-t border-line space-y-2.5">
+              <div className="text-xs font-semibold text-ink-body">
                 Nguyên tắc bảo mật & đồng bộ
               </div>
               <ul className="space-y-2">
-                <li className="flex items-start gap-2 text-xs text-[#9AA3B5]">
-                  <ShieldCheck className="w-4 h-4 text-[#8FC341] shrink-0 mt-0.5" />
+                <li className="flex items-start gap-2 text-xs text-ink-muted">
+                  <ShieldCheck className="w-4 h-4 text-brand-green shrink-0 mt-0.5" />
                   <span className="leading-snug">
                     1 thiết bị chỉ tạo 1 tài khoản để bảng xếp hạng minh bạch 100%.
                   </span>
                 </li>
-                <li className="flex items-start gap-2 text-xs text-[#9AA3B5]">
-                  <Smartphone className="w-4 h-4 text-[#00ADE3] shrink-0 mt-0.5" />
+                <li className="flex items-start gap-2 text-xs text-ink-muted">
+                  <Smartphone className="w-4 h-4 text-brand-cyan shrink-0 mt-0.5" />
                   <span className="leading-snug">
                     Đổi máy hoặc đăng nhập trên máy tính: dùng Google 1 chạm hoặc Tên + PIN 4 số.
                   </span>
                 </li>
-                <li className="flex items-start gap-2 text-xs text-[#9AA3B5]">
-                  <CheckCircle2 className="w-4 h-4 text-[#F9D00E] shrink-0 mt-0.5" />
+                <li className="flex items-start gap-2 text-xs text-ink-muted">
+                  <CheckCircle2 className="w-4 h-4 text-brand-amber shrink-0 mt-0.5" />
                   <span className="leading-snug">
                     Thành viên mới được miễn trừ điểm phạt trong 3 ngày đầu làm quen.
                   </span>
@@ -378,7 +378,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
         {/* Right Column: Dedicated 2-Tab Auth Gate (Tab 1: Login | Tab 2: Register) */}
         <div className="lg:col-span-7 space-y-4">
           {/* 2 Clear Auth Tabs */}
-          <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#171A21] border border-[#262A34]">
+          <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-surface-card border border-line shadow-sm dark:shadow-none">
             <button
               type="button"
               onClick={() => {
@@ -387,8 +387,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
               }}
               className={`min-h-[46px] px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 authTab === 'login'
-                  ? 'bg-[#00ADE3] text-[#0F1115]'
-                  : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                  : 'text-ink-muted hover:text-ink'
               }`}
             >
               <LogIn className="w-4 h-4 shrink-0" />
@@ -402,8 +402,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
               }}
               className={`min-h-[46px] px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                 authTab === 'register'
-                  ? 'bg-[#8FC341] text-[#0F1115]'
-                  : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  ? 'bg-brand-green text-white dark:text-[#0F1115]'
+                  : 'text-ink-muted hover:text-ink'
               }`}
             >
               <UserPlus className="w-4 h-4 shrink-0" />
@@ -413,15 +413,15 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
           {authTab === 'login' ? (
             /* TAB 1: ĐĂNG NHẬP (Google 1-tap OR Name Picker + 4-digit PIN) */
-            <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6 space-y-5">
+            <div className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6 space-y-5 shadow-sm dark:shadow-none">
               {/* Way 1: Google 1-Tap Sign-In */}
-              <div className="p-4 rounded-xl bg-[#0F1115] border border-[#00ADE3]/35 space-y-3">
+              <div className="p-4 rounded-xl bg-surface-sub border border-brand-cyan/35 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-bold text-[#00ADE3]">
+                    <div className="text-xs font-bold text-brand-cyan">
                       Cách 1 · Khuyên dùng (1 chạm đa thiết bị)
                     </div>
-                    <div className="text-xs text-[#9AA3B5] mt-0.5">
+                    <div className="text-xs text-ink-muted mt-0.5">
                       Tự động nhận diện hồ sơ và giữ đăng nhập vĩnh viễn trên thiết bị này.
                     </div>
                   </div>
@@ -430,7 +430,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                   type="button"
                   onClick={handleGoogleClick}
                   disabled={googleBusy}
-                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#F9E8C4] hover:bg-[#FFF2D6] disabled:opacity-50 text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#14161A] dark:bg-[#F9E8C4] hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-opacity cursor-pointer"
                 >
                   <LogIn className="w-4 h-4 shrink-0" />
                   <span>
@@ -443,38 +443,38 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs text-[#6B7280]">
-                <div className="h-px flex-1 bg-[#262A34]" />
+              <div className="flex items-center gap-3 text-xs text-ink-faint">
+                <div className="h-px flex-1 bg-line" />
                 <span>Hoặc Cách 2 · Chọn tên & Mã PIN 4 số</span>
-                <div className="h-px flex-1 bg-[#262A34]" />
+                <div className="h-px flex-1 bg-line" />
               </div>
 
               {/* Way 2: Member Picker + 4-Digit PIN */}
               <form onSubmit={handlePinLoginSubmit} className="space-y-4">
                 {existingMembers.length === 0 ? (
-                  <div className="p-5 rounded-xl bg-[#0F1115] border border-[#262A34] text-center space-y-2">
-                    <Users className="w-6 h-6 text-[#9AA3B5] mx-auto" />
-                    <div className="text-sm font-medium text-[#F2F4F8]">
+                  <div className="p-5 rounded-xl bg-surface-sub border border-line text-center space-y-2">
+                    <Users className="w-6 h-6 text-ink-muted mx-auto" />
+                    <div className="text-sm font-medium text-ink">
                       Chưa có thành viên nào trên Cloud
                     </div>
-                    <p className="text-xs text-[#9AA3B5]">
+                    <p className="text-xs text-ink-muted">
                       Chuyển sang tab "Tạo Tài Khoản Mới" để trở thành thành viên đầu tiên.
                     </p>
                   </div>
                 ) : (
                   <>
                     <div className="relative">
-                      <Search className="w-4 h-4 text-[#9AA3B5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={memberSearch}
                         onChange={(e) => setMemberSearch(e.target.value)}
                         placeholder="Tìm tên của bạn..."
-                        className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+                        className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
                       />
                     </div>
 
-                    <div className="max-h-56 overflow-y-auto divide-y divide-[#262A34] rounded-xl border border-[#262A34] bg-[#0F1115]">
+                    <div className="max-h-56 overflow-y-auto divide-y divide-line rounded-xl border border-line bg-surface-sub">
                       {filteredLoginMembers.map((m) => {
                         const selected = m.id === selectedLoginMemberId;
                         return (
@@ -488,28 +488,28 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                               setLoginError('');
                             }}
                             className={`w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                              selected ? 'bg-[#00ADE3]/15' : 'hover:bg-[#171A21]'
+                              selected ? 'bg-brand-cyan/15' : 'hover:bg-surface-hover'
                             }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <MemberAvatar member={m} size={34} />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-sm font-semibold text-[#F2F4F8] truncate">
+                                  <span className="text-sm font-semibold text-ink truncate">
                                     {m.name}
                                   </span>
                                   {m.accessRole === 'admin' && (
-                                    <span className="text-[10px] font-mono text-[#E10E75] font-bold">
+                                    <span className="text-[10px] font-mono text-brand-magenta font-bold">
                                       ADMIN
                                     </span>
                                   )}
                                   {deviceOwnedMember?.id === m.id && (
-                                    <span className="text-[10px] font-mono text-[#8FC341]">
+                                    <span className="text-[10px] font-mono text-brand-green">
                                       · Máy này
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[11px] font-mono text-[#9AA3B5]">
+                                <div className="text-[11px] font-mono text-ink-muted">
                                   Base {m.week1Capacity.toLocaleString()} · {t.tiers[m.currentTier].name}
                                   {m.pinHash ? ' · Đã có PIN' : ' · Chưa đặt PIN'}
                                 </div>
@@ -517,7 +517,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                             </div>
                             <span
                               className={`text-xs font-bold shrink-0 ${
-                                selected ? 'text-[#00ADE3]' : 'text-[#6B7280]'
+                                selected ? 'text-brand-cyan' : 'text-ink-faint'
                               }`}
                             >
                               {selected ? 'Đã chọn' : 'Chọn'}
@@ -528,9 +528,9 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                     </div>
 
                     {selectedLoginMember && (
-                      <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-3">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-[#F9E8C4]">
-                          <KeyRound className="w-4 h-4 text-[#F9D00E]" />
+                      <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-3">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold">
+                          <KeyRound className="w-4 h-4 text-brand-amber" />
                           <span>
                             {selectedLoginMember.pinHash
                               ? `Nhập Mã PIN 4 số của ${selectedLoginMember.name}`
@@ -550,7 +550,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                               setLoginError('');
                             }}
                             placeholder="Nhập 4 chữ số PIN..."
-                            className="w-full min-h-[48px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-[#F2F4F8]"
+                            className="w-full min-h-[48px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-cyan focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-ink"
                           />
 
                           {!selectedLoginMember.pinHash && (
@@ -565,7 +565,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                                 setLoginError('');
                               }}
                               placeholder="Nhập lại 4 số PIN..."
-                              className="w-full min-h-[48px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-[#F2F4F8]"
+                              className="w-full min-h-[48px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-cyan focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-ink"
                             />
                           )}
                         </div>
@@ -577,7 +577,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                             !isValidPinFormat(loginPin) ||
                             (!selectedLoginMember.pinHash && confirmLegacyPin !== loginPin)
                           }
-                          className="w-full min-h-[48px] px-5 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] disabled:opacity-45 text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                          className="w-full min-h-[48px] px-5 rounded-xl bg-brand-cyan hover:opacity-90 disabled:opacity-45 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <span>
                             {loginBusy
@@ -594,7 +594,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                 )}
 
                 {loginError && (
-                  <p role="alert" className="text-xs font-medium text-[#E10E75]">
+                  <p role="alert" className="text-xs font-medium text-brand-magenta">
                     {loginError}
                   </p>
                 )}
@@ -604,21 +604,21 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
             /* TAB 2: TẠO TÀI KHOẢN MỚI (1 Device = 1 Account Lock + 4-step flow) */
             <form
               onSubmit={handleRegisterSubmit}
-              className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6 space-y-6"
+              className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6 space-y-6 shadow-sm dark:shadow-none"
             >
               {isDeviceCreationLocked ? (
-                <div className="p-5 rounded-2xl bg-[#0F1115] border border-[#F9D00E]/45 space-y-4">
+                <div className="p-5 rounded-2xl bg-surface-sub border border-brand-amber/45 space-y-4">
                   <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-[#F9D00E]/15 border border-[#F9D00E]/40 flex items-center justify-center shrink-0">
-                      <Lock className="w-5 h-5 text-[#F9D00E]" />
+                    <div className="w-10 h-10 rounded-xl bg-brand-amber/15 border border-brand-amber/40 flex items-center justify-center shrink-0">
+                      <Lock className="w-5 h-5 text-brand-amber" />
                     </div>
                     <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-[#F9E8C4]">
+                      <h3 className="text-sm font-bold text-ink-gold">
                         Thiết bị này đã tạo tài khoản trước đó
                       </h3>
-                      <p className="text-xs text-[#9AA3B5] leading-relaxed">
-                        Theo quy định <strong className="text-[#F2F4F8]">1 Thiết bị = 1 Tài khoản</strong> của The Walking Wacom, máy này đã đăng ký hồ sơ{' '}
-                        <strong className="text-[#00ADE3]">
+                      <p className="text-xs text-ink-muted leading-relaxed">
+                        Theo quy định <strong className="text-ink">1 Thiết bị = 1 Tài khoản</strong> của The Walking Wacom, máy này đã đăng ký hồ sơ{' '}
+                        <strong className="text-brand-cyan">
                           {deviceOwnedMember?.name || 'thành viên'}
                         </strong>
                         . Vui lòng chuyển sang tab Đăng Nhập (hoặc nhờ Admin Alex tạo thêm thành viên hộ trong Admin Panel).
@@ -631,7 +631,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                       if (deviceOwnedMember) setSelectedLoginMemberId(deviceOwnedMember.id);
                       setAuthTab('login');
                     }}
-                    className="w-full min-h-[46px] rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full min-h-[46px] rounded-xl bg-brand-cyan hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <LogIn className="w-4 h-4" />
                     <span>Chuyển sang Tab Đăng Nhập</span>
@@ -639,12 +639,12 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#262A34]">
+                  <div className="flex items-center justify-between gap-3 pb-4 border-b border-line">
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#F2F4F8]">
+                      <div className="text-sm font-semibold text-ink">
                         Tạo hồ sơ mới (1 thiết bị = 1 tài khoản)
                       </div>
-                      <div className="text-xs text-[#9AA3B5] mt-0.5">
+                      <div className="text-xs text-ink-muted mt-0.5">
                         Liên kết Google (tùy chọn) để đồng bộ tự động khi đổi điện thoại.
                       </div>
                     </div>
@@ -653,13 +653,13 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         type="button"
                         onClick={handleGoogleClick}
                         disabled={googleBusy}
-                        className="min-h-[40px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                        className="min-h-[40px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-semibold text-ink-gold flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                       >
-                        <LogIn className="w-3.5 h-3.5 text-[#00ADE3]" />
+                        <LogIn className="w-3.5 h-3.5 text-brand-cyan" />
                         <span>{googleBusy ? '...' : 'Liên kết Google'}</span>
                       </button>
                     ) : (
-                      <span className="text-xs font-mono text-[#8FC341] truncate max-w-[160px]">
+                      <span className="text-xs font-mono text-brand-green truncate max-w-[160px]">
                         {googleEmail}
                       </span>
                     )}
@@ -667,7 +667,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
                   {/* Step 1: Avatar (240x240 JPEG ~18KB) */}
                   <section className="space-y-4">
-                    <h3 className="text-sm font-semibold text-[#F9E8C4]">
+                    <h3 className="text-sm font-semibold text-ink-gold">
                       Bước 1 · Ảnh đại diện & Thông tin cá nhân
                     </h3>
 
@@ -683,10 +683,10 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         <img
                           src={avatarUrl}
                           alt="Avatar preview"
-                          className="w-16 h-16 rounded-full object-cover border border-[#00ADE3] shrink-0"
+                          className="w-16 h-16 rounded-full object-cover border border-brand-cyan shrink-0"
                         />
                       ) : (
-                        <div className="w-16 h-16 rounded-full bg-[#0F1115] border border-[#262A34] flex items-center justify-center text-[#00ADE3] shrink-0">
+                        <div className="w-16 h-16 rounded-full bg-surface-sub border border-line flex items-center justify-center text-brand-cyan shrink-0">
                           <UserPlus className="w-6 h-6" />
                         </div>
                       )}
@@ -694,13 +694,13 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                          className="min-h-[44px] px-4 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-2 cursor-pointer whitespace-nowrap"
                         >
-                          <Camera className="w-4 h-4 text-[#00ADE3]" />
+                          <Camera className="w-4 h-4 text-brand-cyan" />
                           <span>{t.modals.changeAvatar}</span>
                         </button>
                         {avatarKB && (
-                          <div className="text-[11px] font-mono text-[#8FC341]">
+                          <div className="text-[11px] font-mono text-brand-green">
                             240×240px JPEG · {avatarKB} KB
                           </div>
                         )}
@@ -712,9 +712,9 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                       <div className="sm:col-span-7">
                         <label
                           htmlFor="onboarding-display-name"
-                          className="block text-xs font-medium text-[#D5DCE8] mb-1.5"
+                          className="block text-xs font-medium text-ink-body mb-1.5"
                         >
-                          {t.modals.displayNameLabel} <span className="text-[#E10E75]">*</span>
+                          {t.modals.displayNameLabel} <span className="text-brand-magenta">*</span>
                         </label>
                         <input
                           id="onboarding-display-name"
@@ -726,16 +726,16 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                           }}
                           placeholder={t.modals.displayNamePlaceholder}
                           required
-                          className="w-full min-h-[48px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
                         />
                       </div>
 
                       <div className="sm:col-span-5">
                         <label
                           htmlFor="onboarding-pin"
-                          className="block text-xs font-medium text-[#D5DCE8] mb-1.5"
+                          className="block text-xs font-medium text-ink-body mb-1.5"
                         >
-                          Mã PIN 4 số <span className="text-[#E10E75]">*</span>
+                          Mã PIN 4 số <span className="text-brand-magenta">*</span>
                         </label>
                         <input
                           id="onboarding-pin"
@@ -750,20 +750,20 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                           }}
                           placeholder="••••"
                           required
-                          className="w-full min-h-[48px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-[#F2F4F8]"
+                          className="w-full min-h-[48px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-lg font-mono tracking-[0.4em] text-center text-ink"
                         />
                       </div>
                     </div>
                   </section>
 
                   {/* Step 3: Step Base (min 1,000) */}
-                  <section className="space-y-3 pt-4 border-t border-[#262A34]">
+                  <section className="space-y-3 pt-4 border-t border-line">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-[#F9E8C4] flex items-center gap-1.5">
-                        <Footprints className="w-4 h-4 text-[#00ADE3]" />
+                      <h3 className="text-sm font-semibold text-ink-gold flex items-center gap-1.5">
+                        <Footprints className="w-4 h-4 text-brand-cyan" />
                         <span>Bước 3 · Năng lực bước chân nền (Step Base)</span>
                       </h3>
-                      <span className="text-xs font-mono text-[#F9D00E] whitespace-nowrap">
+                      <span className="text-xs font-mono text-brand-amber whitespace-nowrap">
                         {t.modals.minStepsNote}
                       </span>
                     </div>
@@ -781,11 +781,11 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         setRegisterError('');
                       }}
                       required
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-lg font-mono font-bold tabular-nums text-[#F2F4F8]"
+                      className="w-full min-h-[48px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-lg font-mono font-bold tabular-nums text-ink"
                     />
 
                     <div className="space-y-1.5">
-                      <div className="text-[11px] text-[#9AA3B5]">{t.onboarding.quickPresetsLabel}</div>
+                      <div className="text-[11px] text-ink-muted">{t.onboarding.quickPresetsLabel}</div>
                       <div className="grid grid-cols-4 gap-2">
                         {STEP_PRESETS.map((preset) => {
                           const active = numericCapacity === preset;
@@ -799,8 +799,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                               }}
                               className={`min-h-[44px] rounded-xl border text-xs font-mono font-bold tabular-nums transition-colors cursor-pointer ${
                                 active
-                                  ? 'bg-[#00ADE3]/15 border-[#00ADE3] text-[#00ADE3]'
-                                  : 'bg-[#0F1115] border-[#262A34] text-[#D5DCE8] hover:border-[#3A4152]'
+                                  ? 'bg-brand-cyan/15 border-brand-cyan text-brand-cyan'
+                                  : 'bg-surface-sub border-line text-ink-body hover:border-line-strong'
                               }`}
                             >
                               {preset.toLocaleString()}
@@ -812,9 +812,9 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                   </section>
 
                   {/* Step 4: Week 1 Tier + Squad */}
-                  <section className="space-y-4 pt-4 border-t border-[#262A34]">
-                    <h3 className="text-sm font-semibold text-[#F9E8C4] flex items-center gap-1.5">
-                      <Zap className="w-4 h-4 text-[#F9D00E]" />
+                  <section className="space-y-4 pt-4 border-t border-line">
+                    <h3 className="text-sm font-semibold text-ink-gold flex items-center gap-1.5">
+                      <Zap className="w-4 h-4 text-brand-amber" />
                       <span>Bước 4 · Chọn Hệ tuần đầu ({isoWeekLabel}) & Đội</span>
                     </h3>
 
@@ -831,20 +831,20 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                             style={selected ? { borderColor: cfg.accentColor } : undefined}
                             className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
                               selected
-                                ? 'bg-[#0F1115]'
-                                : 'bg-[#0F1115]/45 border-[#262A34] hover:border-[#3A4152]'
+                                ? 'bg-surface-sub'
+                                : 'bg-surface-sub/55 border-line hover:border-line-strong'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span style={{ color: cfg.accentColor }} className="text-sm font-bold">
                                 {copy.name}
                               </span>
-                              <span className="text-xs font-mono tabular-nums text-[#F9E8C4]">
+                              <span className="text-xs font-mono tabular-nums text-ink-gold">
                                 {copy.range}
                               </span>
                             </div>
-                            <p className="mt-1 text-[11px] text-[#9AA3B5] leading-snug">{copy.desc}</p>
-                            <div className="mt-1.5 text-xs font-mono font-semibold text-[#8FC341]">
+                            <p className="mt-1 text-[11px] text-ink-muted leading-snug">{copy.desc}</p>
+                            <div className="mt-1.5 text-xs font-mono font-semibold text-brand-green">
                               {copy.bonusLabel}
                             </div>
                           </button>
@@ -852,9 +852,9 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                       })}
                     </div>
 
-                    <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-2">
+                    <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-2">
                       <div className="flex items-center justify-between text-xs gap-2">
-                        <span className="text-[#9AA3B5]">{t.onboarding.growthSliderLabel}</span>
+                        <span className="text-ink-muted">{t.onboarding.growthSliderLabel}</span>
                         <span
                           style={{ color: tierCfg.accentColor }}
                           className="font-mono font-bold tabular-nums"
@@ -875,7 +875,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-[#9AA3B5] mb-2">
+                      <label className="block text-xs font-medium text-ink-muted mb-2">
                         {t.modals.selectSquadLabel}
                       </label>
                       <div className="grid grid-cols-3 gap-2">
@@ -893,8 +893,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                             style={squad === sid ? { borderColor: color, color } : undefined}
                             className={`min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer ${
                               squad === sid
-                                ? 'bg-[#0F1115]'
-                                : 'bg-[#0F1115]/45 border-[#262A34] text-[#9AA3B5]'
+                                ? 'bg-surface-sub'
+                                : 'bg-surface-sub/55 border-line text-ink-muted'
                             }`}
                           >
                             {label}
@@ -905,7 +905,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                   </section>
 
                   {registerError && (
-                    <p role="alert" className="text-xs font-medium text-[#E10E75]">
+                    <p role="alert" className="text-xs font-medium text-brand-magenta">
                       {registerError}
                     </p>
                   )}
@@ -913,7 +913,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                   <button
                     type="submit"
                     disabled={!isRegisterReady}
-                    className="w-full min-h-[50px] px-5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-45 disabled:cursor-not-allowed text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full min-h-[50px] px-5 rounded-xl bg-brand-green hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-opacity cursor-pointer"
                   >
                     <span>{submitting ? t.onboarding.savingBtn : t.onboarding.completeBtn}</span>
                     <ArrowRight className="w-4 h-4 shrink-0" />

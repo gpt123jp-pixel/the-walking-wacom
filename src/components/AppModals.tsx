@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
-  Check,
-  Copy,
   Download,
   KeyRound,
   Lock,
@@ -43,26 +41,26 @@ interface ModalShellProps {
 
 const ModalShell: React.FC<ModalShellProps> = ({ title, subtitle, onClose, children }) => (
   <div
-    className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+    className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-4"
     onClick={onClose}
     role="dialog"
     aria-modal="true"
   >
     <div
-      className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto bg-[#171A21] border-t sm:border border-[#262A34] rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl"
+      className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto bg-surface-card border-t sm:border border-line rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 shadow-2xl"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="w-10 h-1 bg-[#262A34] rounded-full mx-auto mb-4 sm:hidden" />
+      <div className="w-10 h-1 bg-line rounded-full mx-auto mb-4 sm:hidden" />
 
-      <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#262A34]">
+      <div className="flex items-start justify-between gap-3 pb-4 border-b border-line">
         <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-[#F2F4F8]">{title}</h2>
-          {subtitle && <p className="text-xs text-[#9AA3B5] mt-0.5">{subtitle}</p>}
+          <h2 className="text-lg font-semibold text-ink">{title}</h2>
+          {subtitle && <p className="text-xs text-ink-muted mt-0.5">{subtitle}</p>}
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#9AA3B5] hover:text-[#F2F4F8] hover:bg-[#0F1115] cursor-pointer shrink-0"
+          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-ink-muted hover:text-ink hover:bg-surface-sub cursor-pointer shrink-0"
           aria-label="Close"
         >
           <X className="w-5 h-5" />
@@ -171,20 +169,20 @@ export const ProfileModal: React.FC<{
     >
       <div className="space-y-5">
         {/* Avatar & Basic Identity */}
-        <div className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-[#0F1115] border border-[#262A34]">
+        <div className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-surface-sub border border-line">
           <div className="flex items-center gap-3.5 min-w-0">
             <MemberAvatar member={{ ...member, avatarUrl }} size={54} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="text-base font-bold text-[#F2F4F8] truncate">{member.name}</span>
+                <span className="text-base font-bold text-ink truncate">{member.name}</span>
                 {member.accessRole === 'admin' && (
-                  <span className="text-[10px] font-mono font-bold text-[#E10E75]">ADMIN</span>
+                  <span className="text-[10px] font-mono font-bold text-brand-magenta">ADMIN</span>
                 )}
               </div>
-              <div className="text-xs font-mono text-[#9AA3B5] mt-0.5">
+              <div className="text-xs font-mono text-ink-muted mt-0.5">
                 Base {member.week1Capacity.toLocaleString()} · {t.tiers[member.currentTier].name}
               </div>
-              <div className="text-[11px] font-mono text-[#00ADE3] mt-0.5">
+              <div className="text-[11px] font-mono text-brand-cyan mt-0.5">
                 ❄️ Đóng băng tháng này: {usedFreeze}/{freezeQuota} ngày · Biên độ ±
                 {member.customBaseFlexPct && member.customBaseFlexPct >= 100
                   ? 'Không giới hạn'
@@ -204,35 +202,35 @@ export const ProfileModal: React.FC<{
             type="button"
             disabled={savingAvatar}
             onClick={() => fileRef.current?.click()}
-            className="min-h-[40px] px-3 rounded-xl bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+            className="min-h-[40px] px-3 rounded-xl bg-surface-card hover:border-brand-cyan border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <Camera className="w-3.5 h-3.5 text-[#00ADE3]" />
+            <Camera className="w-3.5 h-3.5 text-brand-cyan" />
             <span>{savingAvatar ? '...' : 'Đổi ảnh'}</span>
           </button>
         </div>
 
         {avatarKB && (
-          <div className="text-[11px] font-mono text-[#8FC341] -mt-3 px-1">
+          <div className="text-[11px] font-mono text-brand-green -mt-3 px-1">
             Ảnh nén chuẩn 240×240px JPEG ({avatarKB} KB)
           </div>
         )}
 
         {/* Multi-device Google Sync */}
-        <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-2.5">
+        <div className="p-4 rounded-2xl bg-surface-sub border border-line space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#F9E8C4]">
-              <ShieldCheck className="w-4 h-4 text-[#8FC341]" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold">
+              <ShieldCheck className="w-4 h-4 text-brand-green" />
               <span>Đồng bộ đa thiết bị (Google)</span>
             </div>
             <span
               className={`text-[11px] font-mono font-semibold ${
-                member.googleEmail ? 'text-[#8FC341]' : 'text-[#9AA3B5]'
+                member.googleEmail ? 'text-brand-green' : 'text-ink-muted'
               }`}
             >
               {member.googleEmail ? 'Đã liên kết' : 'Chưa liên kết'}
             </span>
           </div>
-          <p className="text-xs text-[#9AA3B5] leading-relaxed">
+          <p className="text-xs text-ink-muted leading-relaxed">
             {member.googleEmail
               ? `Đang liên kết với ${member.googleEmail}. Khi đổi điện thoại, bấm "Đăng nhập nhanh bằng Google" để vào ngay tài khoản này.`
               : 'Liên kết tài khoản Google để đăng nhập 1 chạm trên điện thoại mới hoặc máy tính.'}
@@ -241,7 +239,7 @@ export const ProfileModal: React.FC<{
             type="button"
             disabled={linkingGoogle}
             onClick={handleGoogleLink}
-            className="w-full min-h-[42px] px-4 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#00ADE3]/45 text-xs font-semibold text-[#00ADE3] flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[42px] px-4 rounded-xl bg-surface-card hover:bg-surface-hover border border-brand-cyan/45 text-xs font-semibold text-brand-cyan flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
             <span>
@@ -257,14 +255,14 @@ export const ProfileModal: React.FC<{
         {/* 4-Digit PIN Setup / Change */}
         <form
           onSubmit={handleSavePin}
-          className="p-4 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-2.5"
+          className="p-4 rounded-2xl bg-surface-sub border border-line space-y-2.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#F9E8C4]">
-              <KeyRound className="w-4 h-4 text-[#F9D00E]" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold">
+              <KeyRound className="w-4 h-4 text-brand-amber" />
               <span>Mã PIN 4 số bảo vệ tài khoản</span>
             </div>
-            <span className="text-[11px] font-mono text-[#9AA3B5]">
+            <span className="text-[11px] font-mono text-ink-muted">
               {member.pinHash ? 'Đã kích hoạt' : 'Chưa đặt'}
             </span>
           </div>
@@ -277,12 +275,12 @@ export const ProfileModal: React.FC<{
               value={newPin}
               onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder={member.pinHash ? 'Nhập PIN mới (4 số)' : 'Đặt PIN 4 số...'}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base font-mono tracking-[0.35em] text-center text-[#F2F4F8]"
+              className="flex-1 min-h-[44px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-cyan focus:outline-none text-base font-mono tracking-[0.35em] text-center text-ink"
             />
             <button
               type="submit"
               disabled={savingPin || !isValidPinFormat(newPin)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#F9D00E] hover:bg-[#FFE047] disabled:opacity-45 text-[#0F1115] font-bold text-xs cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-brand-amber hover:opacity-90 disabled:opacity-45 text-white dark:text-[#0F1115] font-bold text-xs cursor-pointer whitespace-nowrap"
             >
               {savingPin ? '...' : 'Lưu PIN'}
             </button>
@@ -290,7 +288,7 @@ export const ProfileModal: React.FC<{
         </form>
 
         {feedback && (
-          <div className="text-xs font-medium text-[#8FC341] bg-[#8FC341]/10 border border-[#8FC341]/30 rounded-xl px-3.5 py-2.5">
+          <div className="text-xs font-medium text-brand-green bg-brand-green/10 border border-brand-green/30 rounded-xl px-3.5 py-2.5">
             {feedback}
           </div>
         )}
@@ -299,16 +297,16 @@ export const ProfileModal: React.FC<{
         <PWAInstallButton />
 
         {/* Sign Out */}
-        <div className="pt-2 border-t border-[#262A34]">
+        <div className="pt-2 border-t border-line">
           <button
             type="button"
             onClick={() => {
               onClose();
               onSignOut();
             }}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#E10E75]/15 hover:bg-[#E10E75]/25 border border-[#E10E75]/45 text-xs font-bold text-[#F2F4F8] flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[46px] px-4 rounded-xl bg-brand-magenta/15 hover:bg-brand-magenta/25 border border-brand-magenta/45 text-xs font-bold text-ink flex items-center justify-center gap-2 cursor-pointer"
           >
-            <LogOut className="w-4 h-4 text-[#E10E75]" />
+            <LogOut className="w-4 h-4 text-brand-magenta" />
             <span>Đăng xuất / Chuyển tài khoản</span>
           </button>
         </div>
@@ -386,14 +384,14 @@ export const FreezeRequestModal: React.FC<{
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="p-3.5 rounded-xl bg-[#0F1115] border border-[#00ADE3]/35 space-y-1.5 text-xs">
+        <div className="p-3.5 rounded-xl bg-surface-sub border border-brand-cyan/35 space-y-1.5 text-xs">
           <div className="flex items-center justify-between">
-            <span className="text-[#9AA3B5]">Hạn mức tự duyệt trong tháng ({monthKey}):</span>
-            <span className="font-mono font-bold text-[#00ADE3]">
+            <span className="text-ink-muted">Hạn mức tự duyệt trong tháng ({monthKey}):</span>
+            <span className="font-mono font-bold text-brand-cyan">
               Đã dùng {usedInMonth} / {quota} ngày
             </span>
           </div>
-          <div className={willAutoApprove ? 'text-[#8FC341]' : 'text-[#F9D00E]'}>
+          <div className={willAutoApprove ? 'text-brand-green' : 'text-brand-amber'}>
             {willAutoApprove
               ? `Trong hạn mức (${dates.length} ngày) → Hệ thống tự động kích hoạt ngay!`
               : `Vượt hạn mức ${quota} ngày/tháng → Yêu cầu sẽ gửi tới Admin Alex phê duyệt.`}
@@ -402,7 +400,7 @@ export const FreezeRequestModal: React.FC<{
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-[#9AA3B5] mb-1.5">Từ ngày</label>
+            <label className="block text-xs font-medium text-ink-muted mb-1.5">Từ ngày</label>
             <input
               type="date"
               value={startDate}
@@ -410,23 +408,23 @@ export const FreezeRequestModal: React.FC<{
                 setStartDate(e.target.value);
                 if (e.target.value > endDate) setEndDate(e.target.value);
               }}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-surface-sub border border-line text-base sm:text-sm font-mono text-ink"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#9AA3B5] mb-1.5">Đến ngày</label>
+            <label className="block text-xs font-medium text-ink-muted mb-1.5">Đến ngày</label>
             <input
               type="date"
               min={startDate}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-[#0F1115] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+              className="w-full min-h-[44px] px-3 rounded-xl bg-surface-sub border border-line text-base sm:text-sm font-mono text-ink"
             />
           </div>
         </div>
 
         <div className="space-y-2">
-          <label className="block text-xs font-medium text-[#9AA3B5]">Lý do nghỉ phép</label>
+          <label className="block text-xs font-medium text-ink-muted">Lý do nghỉ phép</label>
           <div className="flex flex-wrap gap-1.5">
             {FREEZE_REASONS.map((preset) => (
               <button
@@ -435,8 +433,8 @@ export const FreezeRequestModal: React.FC<{
                 onClick={() => setReason(preset)}
                 className={`min-h-[40px] px-3 rounded-lg border text-xs cursor-pointer ${
                   reason === preset
-                    ? 'bg-[#00ADE3]/15 border-[#00ADE3] text-[#00ADE3] font-semibold'
-                    : 'bg-[#0F1115] border-[#262A34] text-[#9AA3B5]'
+                    ? 'bg-brand-cyan/15 border-brand-cyan text-brand-cyan font-semibold'
+                    : 'bg-surface-sub border-line text-ink-muted'
                 }`}
               >
                 {preset}
@@ -448,22 +446,22 @@ export const FreezeRequestModal: React.FC<{
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Nhập lý do chi tiết..."
-            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
           />
         </div>
 
         {member.frozenDates && member.frozenDates.length > 0 && (
-          <div className="text-[11px] font-mono text-[#9AA3B5]">
+          <div className="text-[11px] font-mono text-ink-muted">
             Các ngày đang đóng băng: {member.frozenDates.slice(-5).join(', ')}
           </div>
         )}
 
-        {errorMsg && <p className="text-xs text-[#E10E75]">{errorMsg}</p>}
+        {errorMsg && <p className="text-xs text-brand-magenta">{errorMsg}</p>}
 
         <button
           type="submit"
           disabled={submitting}
-          className="w-full min-h-[48px] rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] disabled:opacity-50 text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[48px] rounded-xl bg-brand-cyan hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
         >
           <Snowflake className="w-4 h-4" />
           <span>
@@ -577,10 +575,10 @@ export const QuickRegisterModal: React.FC<{
             <img
               src={avatarUrl}
               alt="Avatar preview"
-              className="w-16 h-16 rounded-full object-cover border border-[#00ADE3]"
+              className="w-16 h-16 rounded-full object-cover border border-brand-cyan"
             />
           ) : (
-            <div className="w-16 h-16 rounded-full bg-[#0F1115] border border-[#262A34] flex items-center justify-center text-[#00ADE3]">
+            <div className="w-16 h-16 rounded-full bg-surface-sub border border-line flex items-center justify-center text-brand-cyan">
               <UserPlus className="w-6 h-6" />
             </div>
           )}
@@ -588,13 +586,13 @@ export const QuickRegisterModal: React.FC<{
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-2 cursor-pointer"
+              className="min-h-[40px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-2 cursor-pointer"
             >
-              <Camera className="w-4 h-4 text-[#00ADE3]" />
+              <Camera className="w-4 h-4 text-brand-cyan" />
               <span>{t.modals.changeAvatar}</span>
             </button>
             {avatarKB && (
-              <div className="text-[11px] font-mono text-[#8FC341]">
+              <div className="text-[11px] font-mono text-brand-green">
                 240×240px JPEG · {avatarKB} KB
               </div>
             )}
@@ -603,7 +601,7 @@ export const QuickRegisterModal: React.FC<{
 
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <div className="sm:col-span-7">
-            <label className="block text-xs font-medium text-[#9AA3B5] mb-1.5">
+            <label className="block text-xs font-medium text-ink-muted mb-1.5">
               {t.modals.displayNameLabel}
             </label>
             <input
@@ -615,11 +613,11 @@ export const QuickRegisterModal: React.FC<{
               }}
               placeholder={t.modals.displayNamePlaceholder}
               required
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+              className="w-full min-h-[46px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
             />
           </div>
           <div className="sm:col-span-5">
-            <label className="block text-xs font-medium text-[#9AA3B5] mb-1.5">
+            <label className="block text-xs font-medium text-ink-muted mb-1.5">
               PIN khởi tạo (4 số)
             </label>
             <input
@@ -629,15 +627,15 @@ export const QuickRegisterModal: React.FC<{
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder="1234"
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base font-mono tracking-[0.3em] text-center text-[#F2F4F8]"
+              className="w-full min-h-[46px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base font-mono tracking-[0.3em] text-center text-ink"
             />
           </div>
         </div>
 
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
-            <label className="font-medium text-[#9AA3B5]">{t.modals.week1CapacityLabel}</label>
-            <span className="font-mono text-[#F9D00E]">{t.modals.minStepsNote}</span>
+            <label className="font-medium text-ink-muted">{t.modals.week1CapacityLabel}</label>
+            <span className="font-mono text-brand-amber">{t.modals.minStepsNote}</span>
           </div>
           <input
             type="number"
@@ -650,12 +648,12 @@ export const QuickRegisterModal: React.FC<{
               setCapacity(e.target.value);
               setErrorMsg('');
             }}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base font-mono font-bold tabular-nums text-[#F2F4F8]"
+            className="w-full min-h-[46px] px-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base font-mono font-bold tabular-nums text-ink"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-[#9AA3B5] mb-2">
+          <label className="block text-xs font-medium text-ink-muted mb-2">
             {t.modals.selectTierLabel}
           </label>
           <div className="grid grid-cols-2 gap-2.5">
@@ -671,19 +669,19 @@ export const QuickRegisterModal: React.FC<{
                   style={selected ? { borderColor: cfg.accentColor } : undefined}
                   className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                     selected
-                      ? 'bg-[#0F1115]'
-                      : 'bg-[#0F1115]/45 border-[#262A34] hover:border-[#3A4152]'
+                      ? 'bg-surface-sub'
+                      : 'bg-surface-sub/55 border-line hover:border-line-strong'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span style={{ color: cfg.accentColor }} className="text-sm font-bold">
                       {copy.name}
                     </span>
-                    <span className="text-xs font-mono tabular-nums text-[#F9E8C4]">
+                    <span className="text-xs font-mono tabular-nums text-ink-gold">
                       {copy.range}
                     </span>
                   </div>
-                  <div className="mt-1 text-xs font-mono text-[#8FC341]">{copy.bonusLabel}</div>
+                  <div className="mt-1 text-xs font-mono text-brand-green">{copy.bonusLabel}</div>
                 </button>
               );
             })}
@@ -691,7 +689,7 @@ export const QuickRegisterModal: React.FC<{
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-[#9AA3B5] mb-2">
+          <label className="block text-xs font-medium text-ink-muted mb-2">
             {t.modals.selectSquadLabel}
           </label>
           <div className="grid grid-cols-3 gap-2">
@@ -709,8 +707,8 @@ export const QuickRegisterModal: React.FC<{
                 style={squad === sid ? { borderColor: color, color } : undefined}
                 className={`min-h-[42px] rounded-xl border text-xs font-semibold cursor-pointer ${
                   squad === sid
-                    ? 'bg-[#0F1115]'
-                    : 'bg-[#0F1115]/45 border-[#262A34] text-[#9AA3B5]'
+                    ? 'bg-surface-sub'
+                    : 'bg-surface-sub/55 border-line text-ink-muted'
                 }`}
               >
                 {label}
@@ -719,12 +717,12 @@ export const QuickRegisterModal: React.FC<{
           </div>
         </div>
 
-        {errorMsg && <p className="text-xs text-[#E10E75]">{errorMsg}</p>}
+        {errorMsg && <p className="text-xs text-brand-magenta">{errorMsg}</p>}
 
         <button
           type="submit"
           disabled={submitting}
-          className="w-full min-h-[48px] rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] disabled:opacity-50 text-[#0F1115] font-bold text-sm cursor-pointer"
+          className="w-full min-h-[48px] rounded-xl bg-brand-cyan hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-sm cursor-pointer"
         >
           {submitting ? 'Đang đồng bộ Cloud...' : t.modals.createAccBtn}
         </button>
@@ -865,7 +863,7 @@ export const WeeklyTierModal: React.FC<{
       <div className="space-y-4">
         {/* Monday Edit Window Status Banner */}
         {editStatus.canEdit ? (
-          <div className="p-3 rounded-xl bg-[#8FC341]/10 border border-[#8FC341]/35 text-xs text-[#8FC341] flex items-center justify-between gap-2">
+          <div className="p-3 rounded-xl bg-brand-green/10 border border-brand-green/35 text-xs text-brand-green flex items-center justify-between gap-2">
             <span>
               {editStatus.reason === 'admin_unlocked'
                 ? '🔓 Admin Alex đã mở khóa sửa mục tiêu tuần cho bạn'
@@ -878,11 +876,11 @@ export const WeeklyTierModal: React.FC<{
             </span>
           </div>
         ) : (
-          <div className="p-3.5 rounded-xl bg-[#E10E75]/12 border border-[#E10E75]/45 text-xs text-[#F2F4F8] flex items-start gap-2.5">
-            <Lock className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
+          <div className="p-3.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <div className="font-bold text-[#F9E8C4]">🔒 Đã chốt mục tiêu tuần</div>
-              <p className="text-[#9AA3B5] leading-relaxed">
+              <div className="font-bold text-ink-gold">🔒 Đã chốt mục tiêu tuần</div>
+              <p className="text-ink-muted leading-relaxed">
                 {editStatus.reason === 'locked_limit'
                   ? 'Bạn đã sử dụng hết 2 lần chỉnh sửa trong tuần này. Hẹn Thứ Hai tuần sau hoặc liên hệ Admin Alex nếu cần mở khóa đặc biệt.'
                   : 'Mục tiêu Step Base & Hệ tuần chỉ mở chỉnh sửa vào Thứ Hai (00:00–23:59). Liên hệ Admin Alex nếu bạn có tình huống đặc biệt cần mở khóa.'}
@@ -892,12 +890,12 @@ export const WeeklyTierModal: React.FC<{
         )}
 
         {/* Avatar & Summary Row */}
-        <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262A34]">
+        <div className="flex items-center justify-between gap-3 pb-3 border-b border-line">
           <div className="flex items-center gap-3 min-w-0">
             <MemberAvatar member={{ ...member, avatarUrl }} size={44} />
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-[#F2F4F8] truncate">{member.name}</div>
-              <div className="text-xs text-[#9AA3B5] font-mono tabular-nums">
+              <div className="text-sm font-semibold text-ink truncate">{member.name}</div>
+              <div className="text-xs text-ink-muted font-mono tabular-nums">
                 Hiện tại: {member.week1Capacity.toLocaleString()} {t.weather.stepsUnit}
               </div>
             </div>
@@ -912,19 +910,19 @@ export const WeeklyTierModal: React.FC<{
           <button
             type="button"
             onClick={() => avatarFileRef.current?.click()}
-            className="min-h-[40px] px-3 rounded-lg bg-[#0F1115] border border-[#262A34] hover:border-[#00ADE3] text-xs text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-3 rounded-lg bg-surface-sub border border-line hover:border-brand-cyan text-xs text-ink-body cursor-pointer whitespace-nowrap"
           >
             Đổi Avatar
           </button>
         </div>
 
         {/* Step Base ±15% Anchor Input */}
-        <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-2.5">
+        <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <label htmlFor="weekly-step-base" className="font-semibold text-[#F9E8C4]">
+            <label htmlFor="weekly-step-base" className="font-semibold text-ink-gold">
               Step Base tuần {localTime.isoWeekLabel}
             </label>
-            <span className="font-mono text-[#00ADE3]">
+            <span className="font-mono text-brand-cyan">
               {flexRange.isUnlimited ? 'Admin: Không giới hạn' : `Biên độ ±${flexRange.flexPct}%`}
             </span>
           </div>
@@ -942,10 +940,10 @@ export const WeeklyTierModal: React.FC<{
               setBaseStepsStr(e.target.value);
               setErrorMsg('');
             }}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#00ADE3] disabled:opacity-55 focus:outline-none text-lg font-mono font-bold tabular-nums text-[#F2F4F8]"
+            className="w-full min-h-[46px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-cyan disabled:opacity-55 focus:outline-none text-lg font-mono font-bold tabular-nums text-ink"
           />
 
-          <p className="text-[11px] text-[#9AA3B5] leading-relaxed font-mono">
+          <p className="text-[11px] text-ink-muted leading-relaxed font-mono">
             {loadingPrevAvg
               ? 'Đang tải trung bình bước tuần trước...'
               : flexRange.isUnlimited
@@ -972,30 +970,30 @@ export const WeeklyTierModal: React.FC<{
                   editStatus.canEdit ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
                 } ${
                   active
-                    ? 'bg-[#0F1115]'
-                    : 'bg-[#0F1115]/45 border-[#262A34] hover:border-[#3A4152]'
+                    ? 'bg-surface-sub'
+                    : 'bg-surface-sub/55 border-line hover:border-line-strong'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Zap style={{ color: tierCfg.accentColor }} className="w-4 h-4 shrink-0" />
-                    <span className="text-sm font-bold text-[#F2F4F8]">{copy.name}</span>
-                    <span className="text-xs font-mono text-[#9AA3B5]">({copy.range})</span>
+                    <span className="text-sm font-bold text-ink">{copy.name}</span>
+                    <span className="text-xs font-mono text-ink-muted">({copy.range})</span>
                   </div>
                   <span style={{ color: tierCfg.accentColor }} className="text-xs font-mono font-bold">
                     {copy.bonusLabel}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-[#9AA3B5]">{copy.desc}</p>
+                <p className="mt-1 text-xs text-ink-muted">{copy.desc}</p>
               </button>
             );
           })}
         </div>
 
         {/* Growth Fine-Tuning Slider */}
-        <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-2">
+        <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-[#9AA3B5]">
+            <span className="text-ink-muted">
               {t.tiers[selectedTier].name} ({cfg.minPct}% – +{cfg.maxPct}%)
             </span>
             <span style={{ color: cfg.accentColor }} className="font-mono font-bold tabular-nums">
@@ -1012,23 +1010,23 @@ export const WeeklyTierModal: React.FC<{
             onChange={(e) => setGrowthPct(parseFloat(e.target.value))}
             className="w-full accent-[#00ADE3] cursor-pointer disabled:opacity-50"
           />
-          <div className="pt-1 flex items-center justify-between text-xs font-mono tabular-nums text-[#D5DCE8]">
+          <div className="pt-1 flex items-center justify-between text-xs font-mono tabular-nums text-ink-body">
             <span>
               Base {Math.max(1000, numericBase).toLocaleString()} × (1 + {growthPct.toFixed(1)}%)
             </span>
-            <span className="text-[#F9E8C4] font-semibold">
+            <span className="text-ink-gold font-semibold">
               {t.weather.todayTarget}: {projectedToday.toLocaleString()}
             </span>
           </div>
         </div>
 
-        {errorMsg && <p className="text-xs font-medium text-[#E10E75]">{errorMsg}</p>}
+        {errorMsg && <p className="text-xs font-medium text-brand-magenta">{errorMsg}</p>}
 
         <button
           type="button"
           disabled={!editStatus.canEdit || !isBaseInRange || saving}
           onClick={handleSave}
-          className="w-full min-h-[48px] rounded-xl bg-[#F9D00E] hover:bg-[#FFE047] disabled:opacity-45 disabled:cursor-not-allowed text-[#0F1115] font-bold text-sm cursor-pointer"
+          className="w-full min-h-[48px] rounded-xl bg-brand-amber hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-[#0F1115] font-bold text-sm cursor-pointer"
         >
           {saving
             ? 'Đang lưu lên Cloud...'
@@ -1042,26 +1040,15 @@ export const WeeklyTierModal: React.FC<{
 };
 
 /**
- * 5. Open Share Modal (Zalo / Microsoft Teams + Optional Achievement PNG)
+ * 5. Strictly Image-Only Share Modal (.PNG Card Export & Native File Share)
  */
 export const ShareModal: React.FC<{
   t: Translations;
   payload: SharePayload;
   onClose: () => void;
 }> = ({ t, payload, onClose }) => {
-  const [copiedTarget, setCopiedTarget] = useState<'zalo' | 'teams' | null>(null);
   const [oneTapFeedback, setOneTapFeedback] = useState<string | null>(null);
   const [sharingOneTap, setSharingOneTap] = useState(false);
-
-  const buildShareText = (platform: 'zalo' | 'teams') => {
-    const header = platform === 'zalo' ? `[The Walking Wacom]` : `**The Walking Wacom**`;
-    const lines = [
-      `${header} ${payload.title}`,
-      payload.highlight ? `${payload.highlight}` : '',
-      payload.summary,
-    ].filter(Boolean);
-    return lines.join('\n');
-  };
 
   const handleOneTapShare = async () => {
     setSharingOneTap(true);
@@ -1077,22 +1064,6 @@ export const ShareModal: React.FC<{
     }
   };
 
-  const handleCopy = async (platform: 'zalo' | 'teams') => {
-    const text = buildShareText(platform);
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const textarea = document.createElement('textarea');
-      textarea.value = text;
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    }
-    setCopiedTarget(platform);
-    window.setTimeout(() => setCopiedTarget(null), 2600);
-  };
-
   const handleDownloadPng = () => {
     if (!payload.imageDataUrl) return;
     const link = document.createElement('a');
@@ -1101,13 +1072,18 @@ export const ShareModal: React.FC<{
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setOneTapFeedback('Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams');
   };
 
   return (
-    <ModalShell title={t.modals.shareModalTitle} onClose={onClose}>
+    <ModalShell
+      title={t.modals.shareModalTitle}
+      subtitle="Chia sẻ trực tiếp thẻ ảnh thành tích .PNG (không đính kèm chữ rời)"
+      onClose={onClose}
+    >
       <div className="space-y-4">
         {payload.imageDataUrl && (
-          <div className="rounded-xl overflow-hidden border border-[#262A34] bg-[#0F1115]">
+          <div className="rounded-xl overflow-hidden border border-line bg-surface-sub">
             <img
               src={payload.imageDataUrl}
               alt="Achievement Card Preview"
@@ -1116,63 +1092,39 @@ export const ShareModal: React.FC<{
           </div>
         )}
 
-        <div className="p-4 rounded-xl bg-[#0F1115] border border-[#262A34] space-y-1.5 text-sm">
-          <div className="font-semibold text-[#F9E8C4]">{payload.title}</div>
-          {payload.highlight && <div className="font-mono text-[#00ADE3]">{payload.highlight}</div>}
-          <p className="text-xs text-[#D5DCE8] leading-relaxed">{payload.summary}</p>
+        <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-1.5 text-sm">
+          <div className="font-semibold text-ink-gold">{payload.title}</div>
+          {payload.highlight && <div className="font-mono text-brand-cyan">{payload.highlight}</div>}
+          <p className="text-xs text-ink-body leading-relaxed">{payload.summary}</p>
         </div>
 
         <button
           type="button"
           disabled={sharingOneTap}
           onClick={handleOneTapShare}
-          className="w-full min-h-[48px] px-4 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-50 text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[48px] px-4 rounded-xl bg-brand-green hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
         >
           <Share2 className="w-4 h-4" />
           <span>
             {sharingOneTap
               ? 'Đang tạo ảnh .PNG...'
-              : 'Chia sẻ 1 chạm kèm ảnh .PNG (Zalo / Teams)'}
+              : 'Chia sẻ 1 chạm ảnh thành tích .PNG'}
           </span>
         </button>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => handleCopy('zalo')}
-            className="min-h-[44px] px-4 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-          >
-            {copiedTarget === 'zalo' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{t.modals.copyForZalo}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleCopy('teams')}
-            className="min-h-[44px] px-4 rounded-xl bg-[#E10E75] hover:bg-[#F12286] text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-          >
-            {copiedTarget === 'teams' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{t.modals.copyForTeams}</span>
-          </button>
-        </div>
 
         {payload.imageDataUrl && (
           <button
             type="button"
             onClick={handleDownloadPng}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-sm font-medium text-[#F2F4F8] flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-sm font-medium text-ink flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Download className="w-4 h-4 text-[#8FC341]" />
+            <Download className="w-4 h-4 text-brand-green" />
             <span>{t.modals.downloadCardPng}</span>
           </button>
         )}
 
         {oneTapFeedback && (
-          <p className="text-xs text-center text-[#8FC341] font-medium">{oneTapFeedback}</p>
-        )}
-
-        {copiedTarget && (
-          <p className="text-xs text-center text-[#8FC341] font-medium">{t.modals.copiedSuccess}</p>
+          <p className="text-xs text-center text-brand-green font-medium">{oneTapFeedback}</p>
         )}
       </div>
     </ModalShell>

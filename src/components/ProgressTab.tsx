@@ -7,6 +7,7 @@ import {
   Member,
   MonthlyHistoryEntry,
   SharePayload,
+  ThemeMode,
   WeatherData,
   WeeklyHistoryEntry,
 } from '../types/wacom';
@@ -29,6 +30,7 @@ interface ProgressTabProps {
   isoYear: number;
   todayDateKey: string;
   teamPassRate: number;
+  theme: ThemeMode;
   onShare: (payload: SharePayload) => void;
 }
 
@@ -42,12 +44,31 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   isoYear,
   todayDateKey,
   teamPassRate,
+  theme,
   onShare,
 }) => {
   const [mode, setMode] = useState<ChartMode>('week');
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [pinnedTooltipIndex, setPinnedTooltipIndex] = useState<number | null>(null);
   const [liveWeeklyHistory, setLiveWeeklyHistory] = useState<WeeklyHistoryEntry[] | null>(null);
   const [liveMonthlyHistory, setLiveMonthlyHistory] = useState<MonthlyHistoryEntry[] | null>(null);
+
+  const activeTooltipIdx = pinnedTooltipIndex ?? hoveredIndex;
+
+  // Close floating tooltip when tapping/clicking anywhere outside a chart bar
+  useEffect(() => {
+    if (pinnedTooltipIndex === null) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('[data-progress-chart-bar]')) {
+        setPinnedTooltipIndex(null);
+        setHoveredIndex(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [pinnedTooltipIndex]);
 
   // On-demand load of member's historical dailyLogs ONLY when ProgressTab is opened
   useEffect(() => {
@@ -233,19 +254,20 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   const avgDailySteps = Math.round(totalStepsInView / activeDaysDivisor);
   const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
 
-  const handleShareChart = () => {
+  const handleShareChart = async () => {
     const modeTitle =
       mode === 'week'
         ? t.progress.viewWeek
         : mode === 'month'
         ? t.progress.viewMonth
         : t.progress.viewYear;
-    const canvas = buildPersonalChartCanvas({
+    const canvas = await buildPersonalChartCanvas({
       member,
       modeTitle,
       isoWeek,
       isoYear,
       totalSteps: totalStepsInView,
+      avgDailySteps,
       careerPts,
       bars: chartBars.map((b) => ({
         label: b.label,
@@ -253,12 +275,15 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         target: b.target,
         isCurrent: b.isCurrent,
       })),
+      theme,
     });
     onShare({
       title: `${t.progress.personalReport} · ${member.name}`,
       highlight: `${modeTitle}: ${totalStepsInView.toLocaleString()} ${t.weather.stepsUnit} · ${careerPts} PTS`,
       summary: `${t.progress.currentStreak}: ${member.streakDays} ${t.progress.daysUnit} · ${t.progress.badgesTitle}: ${member.unlockedBadgeIds.length}/12 · "${t.slogan}"`,
       canvas,
+      member,
+      theme,
       fileName: `TheWalkingWacom_${member.name.replace(/\s+/g, '')}_${mode}.png`,
     });
   };
@@ -271,46 +296,46 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           label={t.progress.totalSteps}
           value={totalStepsInView.toLocaleString()}
           sub={mode === 'week' ? `W${chartBars[0]?.label.slice(1)}–W${isoWeek}` : String(isoYear)}
-          accent="#00ADE3"
+          accentClass="text-brand-cyan"
         />
         <KpiBox
           label={t.progress.avgDaily}
           value={avgDailySteps.toLocaleString()}
           sub={t.weather.stepsUnit}
-          accent="#8FC341"
+          accentClass="text-brand-green"
         />
         <KpiBox
           label={t.progress.totalPts}
           value={`${careerPts}`}
           sub="PTS"
-          accent="#F9D00E"
+          accentClass="text-brand-amber"
         />
         <KpiBox
           label={t.progress.currentStreak}
           value={`${member.streakDays}`}
           sub={t.progress.daysUnit}
-          accent="#E10E75"
+          accentClass="text-brand-magenta"
         />
       </div>
 
       {/* Personal Bar Chart (Week W1-W52 / Month / Year) */}
-      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#262A34]">
+      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-line">
           <div>
-            <h2 className="text-base font-semibold text-[#F2F4F8]">{t.progress.personalReport}</h2>
-            <p className="text-xs text-[#9AA3B5] mt-0.5 font-mono tabular-nums">
+            <h2 className="text-base font-semibold text-ink">{t.progress.personalReport}</h2>
+            <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
               {t.progress.isoWeekLabel}: W{isoWeek} · {isoYear}
               {joinedFormatted ? ` · Gia nhập: ${joinedFormatted}` : ''}
             </p>
             {inRookieGrace && (
-              <p className="text-xs text-[#8FC341] mt-1 font-medium">
+              <p className="text-xs text-brand-green mt-1 font-medium">
                 🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {daysSinceJoined}/3)
               </p>
             )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center p-1 rounded-xl bg-[#0F1115] border border-[#262A34]">
+            <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line">
               {(
                 [
                   ['week', t.progress.viewWeek],
@@ -324,11 +349,13 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                   onClick={() => {
                     setMode(m);
                     setSelectedIndex(null);
+                    setPinnedTooltipIndex(null);
+                    setHoveredIndex(null);
                   }}
                   className={`min-h-[40px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     mode === m
-                      ? 'bg-[#00ADE3] text-[#0F1115] font-semibold'
-                      : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                      ? 'bg-brand-cyan text-white dark:text-[#0F1115] font-semibold'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
                   {label}
@@ -338,10 +365,12 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
 
             <button
               type="button"
-              onClick={handleShareChart}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#F2F4F8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                handleShareChart().catch(() => {});
+              }}
+              className="min-h-[44px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <Share2 className="w-3.5 h-3.5 text-[#00ADE3]" />
+              <Share2 className="w-3.5 h-3.5 text-brand-cyan" />
               <span>{t.progress.shareChart}</span>
             </button>
           </div>
@@ -350,66 +379,138 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         {activeBar && (
           <div className="py-4 flex flex-wrap items-baseline justify-between gap-3 text-sm">
             <div className="flex items-baseline gap-2.5">
-              <span className="font-mono font-bold text-[#F9E8C4] text-base">{activeBar.label}</span>
-              <span className="text-xs text-[#9AA3B5] font-mono tabular-nums">
+              <span className="font-mono font-bold text-ink-gold text-base">{activeBar.label}</span>
+              <span className="text-xs text-ink-muted font-mono tabular-nums">
                 {activeBar.sublabel}
               </span>
             </div>
             <div className="flex items-center gap-3 font-mono tabular-nums text-xs sm:text-sm">
-              <span className="text-[#F2F4F8] font-semibold">
+              <span className="text-ink font-semibold">
                 {activeBar.steps.toLocaleString()} {t.weather.stepsUnit}
               </span>
-              <span aria-hidden="true" className="text-[#262A34]">
+              <span aria-hidden="true" className="text-line-strong">
                 /
               </span>
-              <span className="text-[#9AA3B5]">{activeBar.target.toLocaleString()}</span>
-              <span aria-hidden="true" className="text-[#262A34]">
+              <span className="text-ink-muted">{activeBar.target.toLocaleString()}</span>
+              <span aria-hidden="true" className="text-line-strong">
                 ·
               </span>
-              <span className="text-[#F9D00E] font-semibold">+{activeBar.pts} PTS</span>
+              <span className="text-brand-amber font-semibold">+{activeBar.pts} PTS</span>
             </div>
           </div>
         )}
 
-        <div className="mt-2 pt-4">
+        {/* Interactive Hover & Touch Personal Bar Chart */}
+        <div
+          className="mt-2 pt-24"
+          onMouseLeave={() => {
+            if (pinnedTooltipIndex === null) setHoveredIndex(null);
+          }}
+        >
           <div className="h-56 sm:h-64 flex items-end gap-2 sm:gap-3 px-1">
             {chartBars.map((bar, idx) => {
               const heightPct = Math.max(8, Math.round((bar.steps / maxBarVal) * 100));
               const targetLinePct = Math.min(100, Math.round((bar.target / maxBarVal) * 100));
               const hitTarget = bar.steps >= bar.target;
+              const pctOfTarget =
+                bar.target > 0 ? Math.round((bar.steps / bar.target) * 100) : 0;
               const isSelected = activeBar?.key === bar.key;
+              const isTooltipOpen = activeTooltipIdx === idx;
+
+              const barFillColor = bar.isCurrent
+                ? theme === 'light'
+                  ? '#008FB8'
+                  : '#00ADE3'
+                : hitTarget
+                ? theme === 'light'
+                  ? '#5D8A1E'
+                  : '#8FC341'
+                : theme === 'light'
+                ? '#94A3B8'
+                : '#3B4254';
+
+              const tooltipAlignClass =
+                chartBars.length <= 2
+                  ? 'left-1/2 -translate-x-1/2'
+                  : idx === 0
+                  ? 'left-0 translate-x-0'
+                  : idx === chartBars.length - 1
+                  ? 'right-0 translate-x-0'
+                  : 'left-1/2 -translate-x-1/2';
 
               return (
                 <button
                   key={bar.key}
                   type="button"
-                  onClick={() => setSelectedIndex(idx)}
-                  className="flex-1 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none"
+                  data-progress-chart-bar
+                  onMouseEnter={() => {
+                    if (pinnedTooltipIndex === null) setHoveredIndex(idx);
+                  }}
+                  onClick={() => {
+                    setSelectedIndex(idx);
+                    setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
+                    setHoveredIndex(idx);
+                  }}
+                  className="relative flex-1 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none select-none"
                 >
+                  {/* Floating Pop-up Tooltip */}
+                  {isTooltipOpen && (
+                    <div
+                      role="tooltip"
+                      className={`absolute bottom-[calc(100%+8px)] ${tooltipAlignClass} z-30 w-52 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-xl px-3 py-2.5 text-left`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold font-mono text-ink-gold">
+                          {bar.label}
+                        </span>
+                        <span className="text-[11px] font-mono text-ink-muted">
+                          {bar.sublabel}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
+                        {bar.steps.toLocaleString()} / {bar.target.toLocaleString()} bước
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                        <span
+                          className={
+                            hitTarget
+                              ? 'text-brand-green font-semibold'
+                              : 'text-ink-muted'
+                          }
+                        >
+                          {pctOfTarget}% mục tiêu
+                        </span>
+                        <span className="font-bold text-brand-amber">+{bar.pts} PTS</span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="w-full h-full relative flex items-end justify-center">
                     <div
                       style={{ bottom: `${targetLinePct}%` }}
-                      className="absolute inset-x-0 border-t border-dashed border-[#F9E8C4]/25 pointer-events-none"
+                      className="absolute inset-x-0 border-t border-dashed border-ink-gold/35 pointer-events-none"
                     />
                     <div
                       style={{
                         height: `${heightPct}%`,
-                        backgroundColor: bar.isCurrent
-                          ? '#00ADE3'
-                          : hitTarget
-                          ? '#8FC341'
-                          : '#3B4254',
+                        backgroundColor: barFillColor,
                       }}
                       className={`w-full max-w-[44px] rounded-t-lg transition-all duration-200 ${
-                        isSelected
-                          ? 'ring-2 ring-[#F9E8C4] opacity-100'
-                          : 'opacity-80 group-hover:opacity-100'
+                        isTooltipOpen
+                          ? 'ring-2 ring-brand-cyan opacity-100 scale-[1.03]'
+                          : isSelected
+                          ? 'ring-2 ring-ink-gold opacity-100'
+                          : 'opacity-85 group-hover:opacity-100'
                       }`}
                     />
                   </div>
                   <span
                     className={`mt-2.5 text-[11px] font-mono tabular-nums ${
-                      isSelected ? 'text-[#F9E8C4] font-bold' : 'text-[#9AA3B5]'
+                      isTooltipOpen
+                        ? 'text-brand-cyan font-bold'
+                        : isSelected
+                        ? 'text-ink-gold font-bold'
+                        : 'text-ink-muted'
                     }`}
                   >
                     {bar.label}
@@ -419,19 +520,22 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             })}
           </div>
         </div>
+        <p className="mt-2 text-[11px] text-ink-muted">
+          Chạm hoặc rê chuột vào từng cột để xem chi tiết số bước thực tế / mục tiêu &amp; điểm PTS.
+        </p>
       </section>
 
       {/* 12 Wacom Badges Collection */}
-      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[#262A34]">
+      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-line">
           <div>
             <div className="flex items-center gap-2">
-              <Award className="w-5 h-5 text-[#F9D00E]" />
-              <h2 className="text-base font-semibold text-[#F2F4F8]">{t.progress.badgesTitle}</h2>
+              <Award className="w-5 h-5 text-brand-amber" />
+              <h2 className="text-base font-semibold text-ink">{t.progress.badgesTitle}</h2>
             </div>
-            <p className="text-xs text-[#9AA3B5] mt-1">{t.progress.badgesSubtitle}</p>
+            <p className="text-xs text-ink-muted mt-1">{t.progress.badgesSubtitle}</p>
           </div>
-          <div className="text-sm font-mono tabular-nums text-[#F9E8C4] font-semibold">
+          <div className="text-sm font-mono tabular-nums text-ink-gold font-semibold">
             {t.progress.unlockedCount}: {member.unlockedBadgeIds.length} / {WACOM_BADGES.length}
           </div>
         </div>
@@ -446,14 +550,14 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                 key={badge.id}
                 className={`p-4 rounded-xl border transition-colors flex items-start gap-3.5 ${
                   unlocked
-                    ? 'bg-[#0F1115] border-[#262A34] hover:border-[#3A4152]'
-                    : 'bg-[#0F1115]/50 border-[#262A34]/60 opacity-65'
+                    ? 'bg-surface-sub border-line hover:border-line-strong'
+                    : 'bg-surface-sub/55 border-line/70 opacity-65'
                 }`}
               >
                 <WacomBadgeGlyph badge={badge} unlocked={unlocked} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-[#F2F4F8] truncate">{copy.name}</h3>
+                    <h3 className="text-sm font-semibold text-ink truncate">{copy.name}</h3>
                     {unlocked ? (
                       <button
                         type="button"
@@ -462,29 +566,32 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                             title: `${member.name} · ${copy.name}`,
                             highlight: `+${badge.ptsReward} PTS · ${t.progress.badgesTitle}`,
                             summary: `${copy.desc} · The Walking Wacom — "${t.slogan}"`,
+                            member,
+                            theme,
+                            fileName: `TheWalkingWacom_Badge_${badge.id}.png`,
                           })
                         }
-                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9AA3B5] hover:text-[#00ADE3] cursor-pointer shrink-0"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
                         title={t.feed.shareZalo}
                         aria-label={t.feed.shareZalo}
                       >
                         <Share2 className="w-3.5 h-3.5" />
                       </button>
                     ) : (
-                      <Lock className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
+                      <Lock className="w-3.5 h-3.5 text-ink-faint shrink-0" />
                     )}
                   </div>
-                  <p className="text-xs text-[#9AA3B5] mt-1 leading-relaxed">{copy.desc}</p>
+                  <p className="text-xs text-ink-muted mt-1 leading-relaxed">{copy.desc}</p>
                   <div className="mt-2 flex items-center gap-2 text-xs font-mono tabular-nums">
                     <span
                       className={
-                        unlocked ? 'text-[#8FC341] flex items-center gap-1' : 'text-[#6B7280]'
+                        unlocked ? 'text-brand-green flex items-center gap-1' : 'text-ink-faint'
                       }
                     >
                       {unlocked && <CheckCircle2 className="w-3 h-3" />}
                       {unlocked ? t.progress.unlocked : t.progress.locked}
                     </span>
-                    <span aria-hidden="true" className="text-[#262A34]">
+                    <span aria-hidden="true" className="text-line-strong">
                       ·
                     </span>
                     <span style={{ color: unlocked ? badge.accent : '#6B7280' }}>
@@ -505,16 +612,15 @@ const KpiBox: React.FC<{
   label: string;
   value: string;
   sub: string;
-  accent: string;
-}> = ({ label, value, sub, accent }) => (
-  <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-4 sm:p-5">
-    <div className="text-xs text-[#9AA3B5]">{label}</div>
+  accentClass: string;
+}> = ({ label, value, sub, accentClass }) => (
+  <div className="bg-surface-card border border-line rounded-2xl p-4 sm:p-5">
+    <div className="text-xs text-ink-muted">{label}</div>
     <div
-      style={{ color: accent }}
-      className="mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums"
+      className={`mt-1.5 text-2xl sm:text-3xl font-bold font-mono tabular-nums ${accentClass}`}
     >
       {value}
     </div>
-    <div className="mt-1 text-xs text-[#9AA3B5] font-mono tabular-nums">{sub}</div>
+    <div className="mt-1 text-xs text-ink-muted font-mono tabular-nums">{sub}</div>
   </div>
 );

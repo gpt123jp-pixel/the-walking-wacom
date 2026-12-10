@@ -9,6 +9,7 @@ import {
   Flame,
   Footprints,
   MapPin,
+  Moon,
   Newspaper,
   RefreshCw,
   Shield,
@@ -77,6 +78,7 @@ import {
   SharePayload,
   SquadId,
   TabId,
+  ThemeMode,
   TierId,
   WeatherData,
 } from './types/wacom';
@@ -112,6 +114,7 @@ import {
 import { shareOneTapToZaloTeams } from './utils/shareOneTap';
 
 const PREFS_KEY = 'the_walking_wacom_ui_prefs_v3';
+const THEME_KEY = 'wacom_theme';
 const LANGUAGES: Language[] = ['VN', 'EN', 'ZH', 'JA'];
 
 interface UiPrefs {
@@ -145,6 +148,14 @@ function loadUiPrefs(): UiPrefs {
 
 export default function App() {
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [impersonatedMemberId, setImpersonatedMemberId] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
   const prevOnlineRef = useRef(isOnline);
 
@@ -212,6 +223,21 @@ export default function App() {
       // ignore
     }
   }, [prefs]);
+
+  // Synchronize Dark / Light theme class, meta theme-color, and localStorage
+  useEffect(() => {
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#0F1115' : '#F6F4EF');
+    }
+  }, [theme]);
 
   // Boot Firebase Auth (browserLocalPersistence) & verify Cloud Firestore reachability
   useEffect(() => {
@@ -395,23 +421,36 @@ export default function App() {
   }, [authReady, localTime.dateKey, momentsLimit, retryNonce, syncMembersFromCloudSnapshots]);
 
   const t = TRANSLATIONS[prefs.language];
-  const activeMember: Member | null = useMemo(() => {
+
+  // Root logged-in session (NEVER overwritten when Admin Alex uses View-As impersonation)
+  const loggedInMember: Member | null = useMemo(() => {
     if (!prefs.onboardingCompleted || !prefs.activeMemberId) return null;
     return members.find((m) => m.id === prefs.activeMemberId) || null;
   }, [members, prefs.activeMemberId, prefs.onboardingCompleted]);
 
   const isOnboarded = Boolean(
-    activeMember && activeMember.name.trim().length >= 2 && activeMember.week1Capacity >= 1000
+    loggedInMember && loggedInMember.name.trim().length >= 2 && loggedInMember.week1Capacity >= 1000
   );
 
-  // Strictly show 🛡️ Admin Panel only for canonical Root Admin Alex (role === 'admin' or Alex)
+  // Strictly show 🛡️ Admin Panel only for canonical Root Admin Alex (evaluated on loggedInMember)
   const canAccessAdmin = Boolean(
-    activeMember && (activeMember.accessRole === 'admin' || isAlexAdminName(activeMember.name))
+    loggedInMember && (loggedInMember.accessRole === 'admin' || isAlexAdminName(loggedInMember.name))
   );
+
+  // Active impersonated target when Root Admin Alex triggers "👁️ Truy cập acc"
+  const impersonatedMember: Member | null = useMemo(() => {
+    if (!canAccessAdmin || !impersonatedMemberId) return null;
+    if (loggedInMember && impersonatedMemberId === loggedInMember.id) return null;
+    return members.find((m) => m.id === impersonatedMemberId) || null;
+  }, [canAccessAdmin, impersonatedMemberId, loggedInMember, members]);
+
+  // Effective viewed/acting member across all 4 tabs & modals
+  const activeMember: Member | null = impersonatedMember ?? loggedInMember;
 
   const showNewWeekBanner = Boolean(
     isOnboarded &&
       activeMember &&
+      !impersonatedMember &&
       prefs.acknowledgedWeekKey &&
       prefs.acknowledgedWeekKey !== localTime.weekKey
   );
@@ -429,6 +468,17 @@ export default function App() {
       teamPassRate: total > 0 ? passed / total : 0,
     };
   }, [members, weather, localTime.dateKey]);
+
+  const activeMemberRank = useMemo(() => {
+    if (!activeMember || members.length === 0) return 1;
+    const sorted = [...members].sort(
+      (a, b) =>
+        getMemberTotalPts(b, weather, teamPassRate, localTime.dateKey) -
+        getMemberTotalPts(a, weather, teamPassRate, localTime.dateKey)
+    );
+    const idx = sorted.findIndex((m) => m.id === activeMember.id);
+    return idx >= 0 ? idx + 1 : 1;
+  }, [activeMember, members, weather, teamPassRate, localTime.dateKey]);
 
   // Dynamic Season 2 Buddy Pairs
   const buddyPairs: BuddyPair[] = useMemo(() => {
@@ -489,6 +539,7 @@ export default function App() {
     if (newPinHashIfLegacy) {
       await adminUpdateUserInFirestore(memberId, { pinHash: newPinHashIfLegacy });
     }
+    setImpersonatedMemberId(null);
     setPrefs((prev) => ({
       ...prev,
       activeMemberId: memberId,
@@ -503,6 +554,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    setImpersonatedMemberId(null);
     setPrefs((prev) => ({
       ...prev,
       activeMemberId: '',
@@ -1150,21 +1202,22 @@ export default function App() {
     }
   };
 
-  // 1-Tap Share simultaneously sending .PNG image + text to Zalo / Microsoft Teams
+  // Strictly image-only 1-Tap Share (.PNG file only — zero text payload)
   const handleOneTapShare = useCallback(
     async (payload: SharePayload) => {
+      const enriched: SharePayload = { ...payload, theme: payload.theme ?? theme };
       try {
         const result = await shareOneTapToZaloTeams({
-          payload,
-          canvas: payload.canvas,
-          fileName: payload.fileName,
+          payload: enriched,
+          canvas: enriched.canvas,
+          fileName: enriched.fileName,
         });
         showToast(result.message);
       } catch {
-        setSharePayload(payload);
+        setSharePayload(enriched);
       }
     },
-    [showToast]
+    [showToast, theme]
   );
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
@@ -1175,9 +1228,9 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-dvh bg-[#0F1115] text-[#F2F4F8] flex flex-col overflow-x-hidden">
-      {/* Compact Sticky Top Header (56px height) — NO `+` button! Replaced by Personal Profile Badge */}
-      <header className="sticky top-0 z-30 h-14 bg-[#0F1115]/92 backdrop-blur-md border-b border-[#262A34]">
+    <div className="min-h-dvh bg-surface-app text-ink flex flex-col overflow-x-hidden transition-colors duration-200">
+      {/* Compact Sticky Top Header (56px height) */}
+      <header className="sticky top-0 z-30 h-14 bg-surface-app/92 backdrop-blur-md border-b border-line transition-colors duration-200">
         <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
           {/* Brand Zone */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
@@ -1187,7 +1240,7 @@ export default function App() {
               className="flex items-center gap-2 min-w-0 cursor-pointer shrink-0"
             >
               <WacomFiveConesLogo size={36} />
-              <span className="font-handwritten text-[21px] sm:text-[26px] leading-none font-bold text-[#F9E8C4] whitespace-nowrap tracking-wide">
+              <span className="font-handwritten text-[20px] sm:text-[26px] leading-none font-bold text-ink-gold whitespace-nowrap tracking-wide">
                 The Walking Wacom
               </span>
             </button>
@@ -1195,7 +1248,7 @@ export default function App() {
 
           {/* Desktop Center Nav Links (Unlocked only after login/onboarding) */}
           {isOnboarded && (
-            <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-[#9AA3B5]">
+            <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-ink-muted">
               {navItems.map((item) => {
                 const active = prefs.activeTab === item.id;
                 return (
@@ -1205,8 +1258,8 @@ export default function App() {
                     onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
                     className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'border-[#00ADE3] text-[#F2F4F8] font-semibold'
-                        : 'border-transparent hover:text-[#F2F4F8]'
+                        ? 'border-brand-cyan text-ink font-semibold'
+                        : 'border-transparent hover:text-ink'
                     }`}
                   >
                     {item.label}
@@ -1216,31 +1269,50 @@ export default function App() {
             </nav>
           )}
 
-          {/* Right Action Controls: Bac Ninh Weather Badge | Language | Weekly Tier (⚡) | Profile Badge | Admin (Alex only) */}
+          {/* Right Action Controls: Bac Ninh Weather | Theme Switcher | Language | Weekly Tier (⚡) | Profile Badge | Admin (Alex only) */}
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Subtle compact TP. Bắc Ninh weather badge (reference only) */}
             <button
               type="button"
               onClick={refreshLiveWeather}
               disabled={isRefreshingWeather}
-              className="min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[11px] font-mono tabular-nums text-[#D5DCE8] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-2 sm:px-2.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-[11px] font-mono tabular-nums text-ink-body flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs dark:shadow-none"
               title="Thời tiết tham khảo tại TP. Bắc Ninh (GMT+7) — Bấm để làm mới"
             >
               {weather.isRain ? (
-                <CloudRain className="w-3.5 h-3.5 text-[#00ADE3] shrink-0" />
+                <CloudRain className="w-3.5 h-3.5 text-brand-cyan shrink-0" />
               ) : weather.isExtremeHeat ? (
-                <Flame className="w-3.5 h-3.5 text-[#E10E75] shrink-0" />
+                <Flame className="w-3.5 h-3.5 text-brand-magenta shrink-0" />
               ) : (
-                <Sun className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
+                <Sun className="w-3.5 h-3.5 text-brand-amber shrink-0" />
               )}
-              <MapPin className="hidden sm:inline w-3 h-3 text-[#E10E75] shrink-0" />
-              <span className="hidden sm:inline text-[#9AA3B5]">Bắc Ninh</span>
-              <span className="font-semibold text-[#F9E8C4]">
+              <MapPin className="hidden sm:inline w-3 h-3 text-brand-magenta shrink-0" />
+              <span className="hidden sm:inline text-ink-muted">Bắc Ninh</span>
+              <span className="font-semibold text-ink-gold">
                 {isRefreshingWeather ? '...' : `${Math.round(weather.temperature)}°C`}
               </span>
             </button>
 
-            <div className="hidden xl:inline-flex items-center p-0.5 rounded-lg bg-[#171A21] border border-[#262A34]">
+            {/* Quick Dark / Light Mode Toggle (🌙 / ☀️) */}
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-brand-amber cursor-pointer shadow-xs dark:shadow-none transition-colors"
+              title={
+                theme === 'dark'
+                  ? 'Chuyển sang giao diện Sáng (Wacom Art Paper)'
+                  : 'Chuyển sang giao diện Tối (Dark Mode)'
+              }
+              aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-brand-amber" />
+              ) : (
+                <Moon className="w-4 h-4 text-brand-cyan" />
+              )}
+            </button>
+
+            <div className="hidden xl:inline-flex items-center p-0.5 rounded-lg bg-surface-card border border-line">
               {LANGUAGES.map((lang) => (
                 <button
                   key={lang}
@@ -1248,8 +1320,8 @@ export default function App() {
                   onClick={() => setPrefs((prev) => ({ ...prev, language: lang }))}
                   className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                     prefs.language === lang
-                      ? 'bg-[#00ADE3] text-[#0F1115]'
-                      : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                      ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
                   {lang}
@@ -1259,7 +1331,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleCycleLanguage}
-              className="xl:hidden min-h-[40px] min-w-[40px] px-2 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-mono font-bold text-[#00ADE3] cursor-pointer whitespace-nowrap"
+              className="xl:hidden min-h-[40px] min-w-[40px] px-2 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-xs font-mono font-bold text-brand-cyan cursor-pointer whitespace-nowrap shadow-xs dark:shadow-none"
               title="VN | EN | ZH | JA"
               aria-label="Switch language"
             >
@@ -1276,35 +1348,39 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setTierModalOpen(true)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#F9D00E] cursor-pointer"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-brand-amber cursor-pointer shadow-xs dark:shadow-none"
                   title={t.header.selectTier}
                   aria-label={t.header.selectTier}
                 >
                   <Zap className="w-4 h-4" />
                 </button>
 
-                {/* Personal Profile Badge (Replaces `+` button on Home Header) */}
+                {/* Personal Profile Badge */}
                 <button
                   type="button"
                   onClick={() => setProfileModalOpen(true)}
-                  className="min-h-[40px] pl-1.5 pr-2.5 sm:pr-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] flex items-center gap-2 cursor-pointer max-w-[140px] sm:max-w-[180px]"
+                  className={`min-h-[40px] pl-1.5 pr-2.5 sm:pr-3 rounded-xl bg-surface-card hover:bg-surface-hover border flex items-center gap-2 cursor-pointer max-w-[130px] sm:max-w-[180px] shadow-xs dark:shadow-none ${
+                    impersonatedMember
+                      ? 'border-brand-magenta ring-1 ring-brand-magenta/40'
+                      : 'border-line hover:border-brand-cyan'
+                  }`}
                   title="Hồ sơ cá nhân, đổi Avatar, liên kết Google & Đăng xuất"
                 >
                   <MemberAvatar member={activeMember} size={26} />
-                  <span className="text-xs font-semibold text-[#F2F4F8] truncate">
+                  <span className="text-xs font-semibold text-ink truncate">
                     {activeMember.name}
                   </span>
                 </button>
 
-                {/* Admin Console (Strictly visible to root Admin Alex only) */}
+                {/* Admin Console (Strictly visible to root Admin Alex only — remains active during View-As) */}
                 {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => setAdminModalOpen(true)}
-                    className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#E10E75]/45 text-xs font-semibold text-[#F9E8C4] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-surface-card hover:bg-surface-hover border border-brand-magenta/50 text-xs font-semibold text-ink-gold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs dark:shadow-none"
                     title="Quản Trị Hội (Admin Panel)"
                   >
-                    <Shield className="w-3.5 h-3.5 text-[#E10E75] shrink-0" />
+                    <Shield className="w-3.5 h-3.5 text-brand-magenta shrink-0" />
                     <span className="hidden sm:inline">Admin</span>
                   </button>
                 )}
@@ -1314,26 +1390,53 @@ export default function App() {
         </div>
       </header>
 
+      {/* Sticky Admin View-As / Impersonation Banner (Strictly when Root Admin Alex views as a member) */}
+      {impersonatedMember && (
+        <div
+          role="status"
+          className="sticky top-14 z-30 w-full bg-[#E10E75] text-white px-3 sm:px-6 py-2 shadow-lg border-b border-white/15"
+        >
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div className="font-semibold flex items-center gap-2 min-w-0">
+              <Shield className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                🛡️ Đang xem dưới quyền: <strong>{impersonatedMember.name}</strong> (Phiên Admin Alex vẫn đang hoạt động)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setImpersonatedMemberId(null);
+                showToast('Đã quay về tài khoản gốc Admin Alex');
+              }}
+              className="min-h-[36px] px-3 rounded-lg bg-white text-[#E10E75] hover:bg-white/90 font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+            >
+              <span>↩️ Quay về acc Alex</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Offline Connectivity Banner */}
       <OfflineIndicator isOnline={isOnline} />
 
       {/* Main Content Workspace */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-12">
         {syncStatus === 'error' && isOnline && (
-          <div className="mb-5 p-4 rounded-2xl bg-[#171A21] border border-[#E10E75]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="mb-5 p-4 rounded-2xl bg-surface-card border border-brand-magenta/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm dark:shadow-none">
             <div className="flex items-start gap-3 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-[#E10E75] shrink-0 mt-0.5" />
+              <AlertTriangle className="w-5 h-5 text-brand-magenta shrink-0 mt-0.5" />
               <div className="min-w-0 text-xs space-y-1">
-                <div className="font-semibold text-[#F2F4F8]">
+                <div className="font-semibold text-ink">
                   Chưa thể đồng bộ Cloud Firestore (project: the-walking-wacom)
                 </div>
-                <p className="text-[#9AA3B5] font-mono break-words">{syncError}</p>
+                <p className="text-ink-muted font-mono break-words">{syncError}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setRetryNonce((n) => n + 1)}
-              className="min-h-[40px] px-4 rounded-xl bg-[#E10E75] hover:bg-[#F12286] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="min-h-[40px] px-4 rounded-xl bg-brand-magenta hover:opacity-90 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Thử kết nối lại</span>
@@ -1342,12 +1445,12 @@ export default function App() {
         )}
 
         {!initialCloudLoaded ? (
-          <div className="bg-[#171A21] border border-[#262A34] rounded-2xl p-10 text-center space-y-3">
-            <Cloud className="w-8 h-8 text-[#00ADE3] mx-auto" />
-            <div className="text-base font-semibold text-[#F2F4F8]">
+          <div className="bg-surface-card border border-line rounded-2xl p-10 text-center space-y-3 shadow-sm dark:shadow-none">
+            <Cloud className="w-8 h-8 text-brand-cyan mx-auto" />
+            <div className="text-base font-semibold text-ink">
               Đang kết nối Cloud Firestore...
             </div>
-            <p className="text-xs font-mono text-[#9AA3B5]">
+            <p className="text-xs font-mono text-ink-muted">
               The Walking Wacom · Real-time Sync
             </p>
           </div>
@@ -1365,16 +1468,16 @@ export default function App() {
         ) : (
           <>
             {showNewWeekBanner && (
-              <div className="mb-5 p-4 rounded-2xl bg-[#171A21] border border-[#F9D00E]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="mb-5 p-4 rounded-2xl bg-surface-card border border-brand-amber/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm dark:shadow-none">
                 <div className="flex items-start gap-3 min-w-0">
-                  <Zap className="w-5 h-5 text-[#F9D00E] shrink-0 mt-0.5" />
+                  <Zap className="w-5 h-5 text-brand-amber shrink-0 mt-0.5" />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#F9E8C4]">
+                    <div className="text-sm font-semibold text-ink-gold">
                       {t.newWeekBanner.title} {localTime.isoWeekLabel}
                     </div>
-                    <p className="text-xs text-[#9AA3B5] mt-0.5">
+                    <p className="text-xs text-ink-muted mt-0.5">
                       {t.newWeekBanner.keptPrefix}{' '}
-                      <span className="font-mono font-semibold text-[#F2F4F8]">
+                      <span className="font-mono font-semibold text-ink">
                         {t.tiers[activeMember.currentTier].name} (+
                         {activeMember.tierGrowthPct.toFixed(1)}%)
                       </span>
@@ -1388,7 +1491,7 @@ export default function App() {
                       setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }));
                       setTierModalOpen(true);
                     }}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#F9D00E] hover:bg-[#FFE047] text-[#0F1115] text-xs font-bold cursor-pointer whitespace-nowrap"
+                    className="min-h-[44px] px-4 rounded-xl bg-brand-amber hover:opacity-90 text-white dark:text-[#0F1115] text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
                     {t.newWeekBanner.changeTierBtn}
                   </button>
@@ -1397,7 +1500,7 @@ export default function App() {
                     onClick={() =>
                       setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }))
                     }
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink-body cursor-pointer whitespace-nowrap"
                   >
                     {t.newWeekBanner.keepTierBtn}
                   </button>
@@ -1409,6 +1512,9 @@ export default function App() {
               <TodayTab
                 t={t}
                 member={activeMember}
+                memberRank={activeMemberRank}
+                totalMembersCount={members.length}
+                theme={theme}
                 weather={weather}
                 isoWeekLabel={localTime.isoWeekLabel}
                 localTime={localTime}
@@ -1431,6 +1537,7 @@ export default function App() {
                 isoYear={localTime.isoYear}
                 todayDateKey={localTime.dateKey}
                 teamPassRate={teamPassRate}
+                theme={theme}
                 onShare={handleOneTapShare}
               />
             )}
@@ -1446,6 +1553,7 @@ export default function App() {
                 activities={activities}
                 buddyPairs={buddyPairs}
                 isoWeekLabel={localTime.isoWeekLabel}
+                theme={theme}
                 onSelectSeason={(season: SeasonId) =>
                   setPrefs((prev) => ({ ...prev, activeSeason: season }))
                 }
@@ -1463,6 +1571,7 @@ export default function App() {
                 weather={weather}
                 rsvpMeetupIds={prefs.rsvpMeetupIds}
                 hasMoreMoments={moments.length >= momentsLimit}
+                theme={theme}
                 onLoadMoreMoments={() => setMomentsLimit((n) => n + 30)}
                 onCreateMoment={handleCreateMoment}
                 onToggleLike={handleToggleLike}
@@ -1478,7 +1587,7 @@ export default function App() {
       {isOnboarded && (
         <nav
           aria-label="Primary"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0F1115]/95 backdrop-blur-md border-t border-[#262A34] pb-safe"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface-card/95 dark:bg-[#0F1115]/95 backdrop-blur-md border-t border-line pb-safe transition-colors duration-200"
         >
           <div className="grid grid-cols-4 h-[58px]">
             {navItems.map((item) => {
@@ -1489,7 +1598,7 @@ export default function App() {
                   type="button"
                   onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
                   className={`flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-                    active ? 'text-[#00ADE3]' : 'text-[#9AA3B5]'
+                    active ? 'text-brand-cyan font-semibold' : 'text-ink-muted'
                   }`}
                 >
                   {item.icon}
@@ -1507,7 +1616,7 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-[#171A21] border border-[#8FC341]/60 text-sm font-medium text-[#F9E8C4] shadow-xl max-w-[92vw] text-center"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-surface-card border border-brand-green/60 text-sm font-medium text-ink-gold shadow-xl max-w-[92vw] text-center"
         >
           {toastMsg}
         </div>
@@ -1551,7 +1660,8 @@ export default function App() {
         <AdminConsoleModal
           t={t}
           members={members}
-          activeMember={activeMember}
+          activeMember={loggedInMember}
+          impersonatedMemberId={impersonatedMember?.id ?? null}
           weather={weather}
           todayDateKey={localTime.dateKey}
           currentWeekKey={localTime.weekKey}
@@ -1560,13 +1670,21 @@ export default function App() {
           onClose={() => setAdminModalOpen(false)}
           onOpenAddMember={() => setAdminAddMemberOpen(true)}
           onSeedCloud={handleSeedCloud}
-          onSwitchMember={(memberId) => {
+          onImpersonateMember={(memberId) => {
+            if (loggedInMember && memberId === loggedInMember.id) {
+              setImpersonatedMemberId(null);
+              showToast('Đã quay về tài khoản gốc Admin Alex');
+              return;
+            }
+            const target = members.find((m) => m.id === memberId);
+            setImpersonatedMemberId(memberId);
             setPrefs((prev) => ({
               ...prev,
-              activeMemberId: memberId,
-              onboardingCompleted: true,
               activeTab: 'today',
             }));
+            if (target) {
+              showToast(`🛡️ Đang xem dưới quyền: ${target.name} (Phiên Admin Alex vẫn đang hoạt động)`);
+            }
           }}
           onAdminUpdateMember={handleAdminUpdateMember}
           onAdminResetPin={handleAdminResetPin}

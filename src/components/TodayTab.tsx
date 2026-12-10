@@ -26,6 +26,7 @@ import {
   OcrVerificationResult,
   ScoreBreakdown,
   SharePayload,
+  ThemeMode,
   WeatherData,
 } from '../types/wacom';
 import { verifyStepScreenshot } from '../utils/ocrVerifier';
@@ -71,6 +72,9 @@ interface TodayTabProps {
   teamPassedCount: number;
   teamTotalCount: number;
   teamFrozenCount: number;
+  memberRank: number;
+  totalMembersCount: number;
+  theme: ThemeMode;
   onSubmitSteps: (payload: StepSubmissionPayload) => Promise<void>;
   onOpenTierModal: () => void;
   onOpenFreezeModal: () => void;
@@ -86,6 +90,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   teamPassedCount,
   teamTotalCount,
   teamFrozenCount,
+  memberRank,
+  totalMembersCount,
+  theme,
   onSubmitSteps,
   onOpenTierModal,
   onOpenFreezeModal,
@@ -208,7 +215,6 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const rookieDayNum = getDaysSinceJoined(member.joinedAtDate, localTime.dateKey);
 
   // Mathematical post-filter: flag abnormally high counts (> 35,000 steps/day OR > 400% daily target)
-  // to prevent watch clock/date concatenation mistakes (like 49,149 steps) from being logged accidentally.
   const detectedPctOfTarget =
     ocrDetectedSteps !== null && todayTarget > 0
       ? Math.round((ocrDetectedSteps / todayTarget) * 100)
@@ -264,7 +270,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     }
   };
 
-  // STEP 1: Resize via <canvas> to 1280px JPEG 0.82 (~180KB-350KB) for crisp AI Vision OCR under Vercel 4.5MB limit
+  // STEP 1: Resize via <canvas> to 1280px JPEG 0.82 (~180KB-350KB) for crisp AI Vision OCR
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -340,9 +346,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     }
   };
 
-  const handleExportPng = () => {
+  const handleExportPng = async () => {
     const totalCareerPts = getMemberTotalPts(member, weather, teamPassRate, localTime.dateKey);
-    const dataUrl = exportAchievementCardDataUrl({
+    const dataUrl = await exportAchievementCardDataUrl({
       member,
       weather,
       breakdown: liveBreakdown,
@@ -350,6 +356,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       tierName: tierInfo.name,
       dateKey: localTime.dateKey,
       totalCareerPts,
+      rank: memberRank,
+      totalMembers: totalMembersCount,
+      theme,
     });
     if (!dataUrl) return;
     const link = document.createElement('a');
@@ -360,9 +369,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     document.body.removeChild(link);
   };
 
-  const handleShareToday = () => {
+  const handleShareToday = async () => {
     const totalCareerPts = getMemberTotalPts(member, weather, teamPassRate, localTime.dateKey);
-    const cardCanvas = buildAchievementCardCanvas({
+    const cardCanvas = await buildAchievementCardCanvas({
       member,
       weather,
       breakdown: liveBreakdown,
@@ -370,6 +379,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       tierName: tierInfo.name,
       dateKey: localTime.dateKey,
       totalCareerPts,
+      rank: memberRank,
+      totalMembers: totalMembersCount,
+      theme,
     });
     const cardPng = cardCanvas.toDataURL('image/png');
     onShare({
@@ -378,6 +390,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       summary: `${liveBreakdown.passed ? 'PASS' : t.today.inProgressStatus} · +${liveBreakdown.totalTodayPts} PTS (${tierInfo.name}) · "${t.slogan}"`,
       imageDataUrl: cardPng,
       canvas: cardCanvas,
+      member,
+      theme,
       fileName: `TheWalkingWacom_${member.name.replace(/\s+/g, '_')}_${localTime.dateKey}.png`,
     });
   };
@@ -394,23 +408,28 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     <div className="space-y-6">
       {/* Top 2-column desktop / single-column mobile hero */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Focal Anchor Card: GPS Weather & Today's Target + Live Progress */}
-        <section className="lg:col-span-7 bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
+        {/* Focal Anchor Card: Today's Target + Live Progress */}
+        <section className="lg:col-span-7 bg-surface-card border border-line rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
           <div>
             {/* Member & Slogan Quiet Metadata Row */}
-            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#262A34]">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-line">
               <div className="flex items-start gap-3 min-w-0">
                 <MemberAvatar member={member} size={42} />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base font-semibold text-[#F2F4F8] truncate">
+                    <h2 className="text-base font-semibold text-ink truncate">
                       {member.name}
                     </h2>
-                    <span className="text-xs text-[#9AA3B5] font-mono tabular-nums shrink-0">
+                    <span className="text-xs text-ink-muted font-mono tabular-nums shrink-0">
                       {isoWeekLabel}
                     </span>
+                    {memberRank > 0 && totalMembersCount > 0 && (
+                      <span className="text-xs font-mono font-bold text-brand-amber shrink-0">
+                        #{memberRank}/{totalMembersCount}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2 text-xs text-[#9AA3B5]">
+                  <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
                     <button
                       type="button"
                       onClick={onOpenTierModal}
@@ -420,11 +439,11 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                       {tierInfo.name} ({tierInfo.range})
                     </button>
                     <span aria-hidden="true">·</span>
-                    <span className="italic text-[#F9E8C4]/85">{t.slogan}</span>
+                    <span className="italic text-ink-gold/90">{t.slogan}</span>
                     {joinedFormatted && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums text-[#9AA3B5]">
+                        <span className="font-mono tabular-nums text-ink-muted">
                           Gia nhập: {joinedFormatted}
                         </span>
                       </>
@@ -433,12 +452,12 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
                   {/* Friendly Rookie Grace & Freeze Mode Status Labels */}
                   {inRookieGrace && (
-                    <div className="mt-1 text-xs font-medium text-[#8FC341]">
+                    <div className="mt-1 text-xs font-medium text-brand-green">
                       🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {rookieDayNum}/3)
                     </div>
                   )}
                   {isFrozenToday && (
-                    <div className="mt-1 text-xs font-semibold text-[#00ADE3] flex items-center gap-1.5">
+                    <div className="mt-1 text-xs font-semibold text-brand-cyan flex items-center gap-1.5">
                       <Snowflake className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         ❄️ Đang đóng băng thành tích (Bảo lưu Streak · Không tính mẫu số Team 80%)
@@ -454,27 +473,27 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   onClick={onOpenFreezeModal}
                   className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                     isFrozenToday
-                      ? 'bg-[#00ADE3]/15 border-[#00ADE3] text-[#00ADE3]'
-                      : 'bg-[#0F1115] hover:bg-[#1D212B] border-[#262A34] text-[#D5DCE8]'
+                      ? 'bg-brand-cyan/15 border-brand-cyan text-brand-cyan'
+                      : 'bg-surface-sub hover:bg-surface-hover border-line text-ink-body'
                   }`}
                   title="Xin đóng băng thành tích / Nghỉ phép"
                 >
-                  <Snowflake className="w-3.5 h-3.5 text-[#00ADE3] shrink-0" />
+                  <Snowflake className="w-3.5 h-3.5 text-brand-cyan shrink-0" />
                   <span>Đóng băng</span>
                 </button>
               </div>
             </div>
 
             {/* Clean, Transparent Today's Target Hero (Decoupled from Weather) */}
-            <div className="py-5 border-b border-[#262A34]">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9AA3B5] mb-2">
-                <div className="flex items-center gap-1.5 font-medium text-[#F9E8C4]">
-                  <Target className="w-4 h-4 text-[#00ADE3] shrink-0" />
+            <div className="py-5 border-b border-line">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted mb-2">
+                <div className="flex items-center gap-1.5 font-medium text-ink-gold">
+                  <Target className="w-4 h-4 text-brand-cyan shrink-0" />
                   <span>{t.weather.todayTarget}</span>
                 </div>
                 <div className="flex items-center gap-2 font-mono tabular-nums">
-                  <span className="inline-flex items-center gap-1 text-[#D5DCE8]">
-                    <MapPin className="w-3.5 h-3.5 text-[#00ADE3]" />
+                  <span className="inline-flex items-center gap-1 text-ink-body">
+                    <MapPin className="w-3.5 h-3.5 text-brand-cyan" />
                     TP. Bắc Ninh
                   </span>
                   <span aria-hidden="true">·</span>
@@ -486,17 +505,17 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 bg-[#0F1115] border border-[#262A34] rounded-2xl p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 bg-surface-sub border border-line rounded-2xl p-4 sm:p-5">
                 <div>
                   <div className="flex items-baseline gap-2.5">
-                    <span className="text-4xl sm:text-5xl font-bold font-mono tabular-nums text-[#F9E8C4] tracking-tight">
+                    <span className="text-4xl sm:text-5xl font-bold font-mono tabular-nums text-ink-gold tracking-tight">
                       {todayTarget.toLocaleString()}
                     </span>
-                    <span className="text-sm font-medium text-[#9AA3B5]">{t.weather.stepsUnit}</span>
+                    <span className="text-sm font-medium text-ink-muted">{t.weather.stepsUnit}</span>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-[#9AA3B5]">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-ink-muted">
                     <span>
-                      Base <strong className="text-[#F2F4F8]">{member.week1Capacity.toLocaleString()}</strong>
+                      Base <strong className="text-ink">{member.week1Capacity.toLocaleString()}</strong>
                     </span>
                     <span>×</span>
                     <span style={{ color: tierCfg.accentColor }} className="font-semibold">
@@ -506,15 +525,15 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     <button
                       type="button"
                       onClick={onOpenTierModal}
-                      className="text-[#00ADE3] hover:underline cursor-pointer"
+                      className="text-brand-cyan hover:underline cursor-pointer"
                     >
                       {tierInfo.name}
                     </button>
                   </div>
                 </div>
 
-                <div className="text-left sm:text-right text-xs text-[#9AA3B5] space-y-1 shrink-0">
-                  <div className="font-mono text-[#8FC341] font-semibold">
+                <div className="text-left sm:text-right text-xs text-ink-muted space-y-1 shrink-0">
+                  <div className="font-mono text-brand-green font-semibold">
                     {tierInfo.bonusLabel}
                   </div>
                   <div>Mục tiêu cố định minh bạch theo Hệ tuần</div>
@@ -526,16 +545,16 @@ export const TodayTab: React.FC<TodayTabProps> = ({
             <div className="pt-5">
               <div className="flex items-end justify-between gap-3 mb-2.5">
                 <div>
-                  <div className="text-xs text-[#9AA3B5] mb-0.5">{t.today.yourProgress}</div>
+                  <div className="text-xs text-ink-muted mb-0.5">{t.today.yourProgress}</div>
                   <div className="flex items-baseline gap-2.5">
                     <span
                       className={`text-3xl sm:text-4xl font-bold font-mono tabular-nums ${
-                        liveBreakdown.passed ? 'text-[#8FC341]' : 'text-[#F2F4F8]'
+                        liveBreakdown.passed ? 'text-brand-green' : 'text-ink'
                       }`}
                     >
                       {member.todaySteps.toLocaleString()}
                     </span>
-                    <span className="text-sm font-mono tabular-nums text-[#9AA3B5]">
+                    <span className="text-sm font-mono tabular-nums text-ink-muted">
                       / {todayTarget.toLocaleString()} ({liveBreakdown.percent}%)
                     </span>
                   </div>
@@ -543,11 +562,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 <div className="text-right shrink-0">
                   <div
                     className={`text-xs font-semibold flex items-center justify-end gap-1.5 ${
-                      liveBreakdown.passed
-                        ? 'text-[#8FC341]'
-                        : isFrozenToday
-                        ? 'text-[#00ADE3]'
-                        : 'text-[#00ADE3]'
+                      liveBreakdown.passed ? 'text-brand-green' : 'text-brand-cyan'
                     }`}
                   >
                     {liveBreakdown.passed ? (
@@ -565,7 +580,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                         : t.today.inProgressStatus}
                     </span>
                   </div>
-                  <div className="text-xs text-[#9AA3B5] font-mono tabular-nums mt-0.5">
+                  <div className="text-xs text-ink-muted font-mono tabular-nums mt-0.5">
                     {liveBreakdown.passed
                       ? `${t.today.exceededBy} +${stepsExceeded.toLocaleString()}`
                       : `${t.today.remainingSteps} ${stepsRemaining.toLocaleString()}`}
@@ -573,30 +588,29 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 </div>
               </div>
 
-              <div className="h-3.5 w-full bg-[#0F1115] rounded-full overflow-hidden border border-[#262A34]">
+              <div className="h-3.5 w-full bg-surface-sub rounded-full overflow-hidden border border-line">
                 <div
-                  style={{
-                    width: `${progressVisualPct}%`,
-                    backgroundColor: liveBreakdown.passed ? '#8FC341' : '#00ADE3',
-                  }}
-                  className="h-full rounded-full transition-all duration-300"
+                  style={{ width: `${progressVisualPct}%` }}
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    liveBreakdown.passed ? 'bg-brand-green' : 'bg-brand-cyan'
+                  }`}
                 />
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9AA3B5]">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                 <div className="flex items-center gap-2 font-mono tabular-nums">
                   <span>{t.today.teamProgressShort}:</span>
                   <span
                     className={
                       teamPassRate >= TEAM_BONUS_THRESHOLD
-                        ? 'text-[#8FC341] font-semibold'
-                        : 'text-[#F2F4F8] font-semibold'
+                        ? 'text-brand-green font-semibold'
+                        : 'text-ink font-semibold'
                     }
                   >
                     {teamPassedCount}/{teamTotalCount} ({Math.round(teamPassRate * 100)}%)
                   </span>
                   {teamFrozenCount > 0 && (
-                    <span className="text-[#00ADE3]">· ❄️ {teamFrozenCount} nghỉ phép</span>
+                    <span className="text-brand-cyan">· ❄️ {teamFrozenCount} nghỉ phép</span>
                   )}
                 </div>
                 <div className="flex items-center gap-2 font-mono tabular-nums">
@@ -611,33 +625,37 @@ export const TodayTab: React.FC<TodayTabProps> = ({
           </div>
 
           {/* Primary Export .PNG & Share Actions */}
-          <div className="mt-6 pt-4 border-t border-[#262A34] flex flex-col sm:flex-row gap-3">
+          <div className="mt-6 pt-4 border-t border-line flex flex-col sm:flex-row gap-3">
             <button
               type="button"
-              onClick={handleExportPng}
-              className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] active:scale-[0.99] text-[#0F1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                handleExportPng().catch(() => {});
+              }}
+              className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-brand-cyan hover:opacity-90 active:scale-[0.99] text-white dark:text-[#0F1115] font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>{t.today.exportPngBtn}</span>
             </button>
             <button
               type="button"
-              onClick={handleShareToday}
-              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-[#F2F4F8] font-medium text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                handleShareToday().catch(() => {});
+              }}
+              className="min-h-[46px] px-4 py-2.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-ink font-medium text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Share2 className="w-4 h-4 text-[#F9E8C4] shrink-0" />
+              <Share2 className="w-4 h-4 text-ink-gold shrink-0" />
               <span>{t.today.shareResultBtn}</span>
             </button>
           </div>
         </section>
 
         {/* Step Submission & AI Vision OCR Proof Upload Card */}
-        <section className="lg:col-span-5 bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
+        <section className="lg:col-span-5 bg-surface-card border border-line rounded-2xl p-5 sm:p-6 flex flex-col justify-between">
           <form onSubmit={handleSubmit} className="space-y-4 flex-1 flex flex-col justify-between">
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-base font-semibold text-[#F2F4F8]">{t.today.submitHeading}</h3>
-                <span className="text-xs font-mono tabular-nums text-[#9AA3B5]">
+                <h3 className="text-base font-semibold text-ink">{t.today.submitHeading}</h3>
+                <span className="text-xs font-mono tabular-nums text-ink-muted">
                   {localTime.displayDateDM} · {localTime.formattedTime}
                 </span>
               </div>
@@ -646,31 +664,31 @@ export const TodayTab: React.FC<TodayTabProps> = ({
               <div
                 className={`flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border ${
                   isGoldenHourNow
-                    ? 'bg-[#F9D00E]/8 border-[#F9D00E]/25 text-[#F9E8C4]'
-                    : 'bg-[#0F1115] border-[#262A34] text-[#9AA3B5]'
+                    ? 'bg-brand-amber/10 border-brand-amber/35 text-ink-gold'
+                    : 'bg-surface-sub border-line text-ink-muted'
                 }`}
               >
                 <Clock
                   className={`w-4 h-4 mt-0.5 shrink-0 ${
-                    isGoldenHourNow ? 'text-[#F9D00E]' : 'text-[#9AA3B5]'
+                    isGoldenHourNow ? 'text-brand-amber' : 'text-ink-muted'
                   }`}
                 />
                 <span>{isGoldenHourNow ? t.today.goldenHourActive : t.today.lateWindowActive}</span>
               </div>
 
-              {/* Two-step AI Vision OCR Proof Photo Upload (HD for AI -> 600px JPEG on Firestore save) */}
+              {/* Two-step AI Vision OCR Proof Photo Upload */}
               <div>
-                <div className="flex items-center justify-between text-xs text-[#9AA3B5] mb-1.5">
+                <div className="flex items-center justify-between text-xs text-ink-muted mb-1.5">
                   <span className="flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[#00ADE3]" />
+                    <Sparkles className="w-3.5 h-3.5 text-brand-cyan" />
                     <span>{t.today.proofPhotoLabel} (Gemini AI Vision)</span>
                   </span>
                   {pendingAiImageInfo ? (
-                    <span className="font-mono tabular-nums text-[#00ADE3]">
+                    <span className="font-mono tabular-nums text-brand-cyan">
                       {pendingAiImageInfo.width}px HD · {pendingAiImageInfo.sizeKB} KB → Nén 600px khi lưu
                     </span>
                   ) : proofSizeKB !== undefined ? (
-                    <span className="font-mono tabular-nums text-[#8FC341]">
+                    <span className="font-mono tabular-nums text-brand-green">
                       600px · {proofSizeKB} KB
                     </span>
                   ) : null}
@@ -686,10 +704,10 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
                 {proofPreview ? (
                   <div className="space-y-2.5">
-                    {/* Dedicated Full-View Evidence Frame: Top toolbar separated from clickable full-height image */}
-                    <div className="rounded-xl overflow-hidden border border-[#262A34] bg-[#0B0D10]">
-                      <div className="px-3 py-2 bg-[#12151B] border-b border-[#262A34] flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-[#9AA3B5] font-mono tabular-nums truncate">
+                    {/* Dedicated Full-View Evidence Frame on uniform #0B0D10 dark matte backdrop */}
+                    <div className="rounded-xl overflow-hidden border border-line bg-[#0B0D10]">
+                      <div className="px-3 py-2 bg-surface-sub border-b border-line flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-ink-muted font-mono tabular-nums truncate">
                           {pendingAiImageInfo
                             ? `Ảnh AI sắc nét (${pendingAiImageInfo.width}px · ${pendingAiImageInfo.sizeKB} KB)`
                             : `${t.today.compressedInfo} · ${proofSizeKB ?? 55} KB`}
@@ -698,28 +716,27 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={() => setIsLightboxOpen(true)}
-                            className="min-h-[40px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#00ADE3] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] px-2.5 rounded-lg bg-surface-card hover:bg-surface-hover border border-line hover:border-brand-cyan text-xs font-medium text-ink-body flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
-                            <ZoomIn className="w-3.5 h-3.5 text-[#00ADE3] shrink-0" />
+                            <ZoomIn className="w-3.5 h-3.5 text-brand-cyan shrink-0" />
                             <span>Phóng to</span>
                           </button>
                           <button
                             type="button"
                             disabled={isCompressing || isScanningOcr}
                             onClick={() => fileInputRef.current?.click()}
-                            className="min-h-[40px] px-2.5 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] disabled:opacity-50 text-xs font-medium text-[#F9E8C4] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            className="min-h-[40px] px-2.5 rounded-lg bg-surface-card hover:bg-surface-hover border border-line hover:border-brand-amber disabled:opacity-50 text-xs font-medium text-ink-gold flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
-                            <RefreshCw className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
+                            <RefreshCw className="w-3.5 h-3.5 text-brand-amber shrink-0" />
                             <span>Đổi ảnh khác</span>
                           </button>
                         </div>
                       </div>
 
-                      {/* Tap directly on image to open Full-screen Lightbox — 100% uncropped vertical screenshot */}
                       <button
                         type="button"
                         onClick={() => setIsLightboxOpen(true)}
-                        className="w-full bg-[#0B0D10] p-2 sm:p-3 flex items-center justify-center cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00ADE3]"
+                        className="w-full bg-[#0B0D10] p-2 sm:p-3 flex items-center justify-center cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan"
                         title="Chạm vào ảnh để xem toàn màn hình"
                       >
                         <ResilientImage
@@ -732,19 +749,19 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
                     {/* AI Vision OCR Scanning & Verification Status Badge */}
                     {isScanningOcr ? (
-                      <div className="p-2.5 rounded-xl bg-[#00ADE3]/10 border border-[#00ADE3]/35 text-xs text-[#00ADE3] flex items-center gap-2">
+                      <div className="p-2.5 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 text-xs text-brand-cyan flex items-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>Đang gửi ảnh 1280px cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
-                      <div className="p-3 rounded-xl bg-[#F9D00E]/12 border border-[#F9D00E]/45 text-xs text-[#F9E8C4] space-y-2.5">
+                      <div className="p-3 rounded-xl bg-brand-amber/12 border border-brand-amber/45 text-xs text-ink-gold space-y-2.5">
                         <div className="flex items-start gap-2">
-                          <AlertTriangle className="w-4 h-4 text-[#F9D00E] shrink-0 mt-0.5" />
+                          <AlertTriangle className="w-4 h-4 text-brand-amber shrink-0 mt-0.5" />
                           <div className="space-y-1">
-                            <div className="font-semibold text-[#F2F4F8]">
+                            <div className="font-semibold text-ink">
                               {ocrResult.errorMessage || '⚠️ Mất kết nối AI, vui lòng thử lại sau vài giây'}
                             </div>
-                            <p className="text-[#D5DCE8] leading-relaxed">
+                            <p className="text-ink-body leading-relaxed">
                               Đã tự động thử lại nhưng máy chủ AI chưa phản hồi. Với ảnh mặt đồng hồ thể thao, hệ thống không đoán ngoại tuyến để tránh ghép nhầm giờ/ngày.
                             </p>
                           </div>
@@ -753,7 +770,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={handleRetryAiScan}
-                            className="min-h-[40px] px-3.5 rounded-lg bg-[#F9D00E] hover:bg-[#FFE047] text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-brand-amber hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>Thử quét AI lại</span>
@@ -761,13 +778,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                         )}
                       </div>
                     ) : ocrFailedUnreadable || (ocrResult && (!ocrResult.steps || ocrResult.steps <= 0)) ? (
-                      <div className="p-3 rounded-xl bg-[#E10E75]/12 border border-[#E10E75]/45 text-xs text-[#F9E8C4] flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
+                      <div className="p-3 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink-body flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
                         <div className="space-y-1">
-                          <div className="font-semibold text-[#F2F4F8]">
+                          <div className="font-semibold text-ink">
                             AI chưa đọc được số bước trên ảnh này
                           </div>
-                          <p className="text-[#D5DCE8] leading-relaxed">
+                          <p className="text-ink-body leading-relaxed">
                             Vui lòng bấm <strong>Đổi ảnh khác</strong> và chụp lại màn hình bước chân rõ nét hơn (hiển thị rõ tổng số bước và ngày). Chỉ Admin Alex mới có quyền điều chỉnh nếu có sự cố kỹ thuật.
                           </p>
                         </div>
@@ -775,7 +792,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     ) : ocrResult ? (
                       <div className="space-y-2">
                         {ocrResult.dateStatus === 'MATCH' ? (
-                          <div className="p-2.5 rounded-xl bg-[#8FC341]/12 border border-[#8FC341]/40 text-xs text-[#8FC341] flex items-start gap-2">
+                          <div className="p-2.5 rounded-xl bg-brand-green/12 border border-brand-green/40 text-xs text-brand-green flex items-start gap-2">
                             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                             <span>
                               ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Đúng ngày hôm nay ({localTime.displayDateDM})
@@ -786,11 +803,11 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                             </span>
                           </div>
                         ) : ocrResult.dateStatus === 'MISMATCH' ? (
-                          <div className="p-2.5 rounded-xl bg-[#E10E75]/12 border border-[#E10E75]/45 text-xs text-[#F9E8C4] flex items-start gap-2">
-                            <AlertTriangle className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
+                          <div className="p-2.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink-body flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
                             <span>
                               ⚠️ Cảnh báo: Ảnh ghi ngày{' '}
-                              <strong className="text-[#E10E75]">
+                              <strong className="text-brand-magenta">
                                 {ocrResult.detectedDateText || 'khác'}
                               </strong>{' '}
                               (khác hôm nay {localTime.displayDateDM}) — sẽ gắn cờ chưa xác thực ngày
@@ -798,8 +815,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                             </span>
                           </div>
                         ) : (
-                          <div className="p-2.5 rounded-xl bg-[#0F1115] border border-[#262A34] text-xs text-[#9AA3B5] flex items-start gap-2">
-                            <Info className="w-4 h-4 text-[#F9D00E] shrink-0 mt-0.5" />
+                          <div className="p-2.5 rounded-xl bg-surface-sub border border-line text-xs text-ink-muted flex items-start gap-2">
+                            <Info className="w-4 h-4 text-brand-amber shrink-0 mt-0.5" />
                             <span>
                               ℹ️ Không rõ ngày trên ảnh (Vui lòng chụp rõ ngày trên màn hình bước chân)
                               {ocrResult.steps
@@ -809,13 +826,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           </div>
                         )}
                         {ocrResult.fallbackNotice && (
-                          <div className="px-2.5 py-2 rounded-lg bg-[#F9D00E]/10 border border-[#F9D00E]/30 text-[11px] text-[#F9E8C4] flex items-center justify-between gap-2">
+                          <div className="px-2.5 py-2 rounded-lg bg-brand-amber/10 border border-brand-amber/30 text-[11px] text-ink-gold flex items-center justify-between gap-2">
                             <span>⚡ {ocrResult.fallbackNotice}</span>
                             {pendingAiDataUrlRef.current && (
                               <button
                                 type="button"
                                 onClick={handleRetryAiScan}
-                                className="shrink-0 underline text-[#F9D00E] hover:text-[#FFE047] font-semibold cursor-pointer"
+                                className="shrink-0 underline text-brand-amber font-semibold cursor-pointer"
                               >
                                 Quét lại AI
                               </button>
@@ -825,20 +842,20 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                       </div>
                     ) : null}
 
-                    {/* Mathematical Post-Filter Anomaly Warning (> 35,000 steps OR > 400% daily target) */}
+                    {/* Mathematical Post-Filter Anomaly Warning */}
                     {isAnomalousStepCount && ocrDetectedSteps !== null && !isScanningOcr && (
-                      <div className="p-3.5 rounded-xl bg-[#E10E75]/15 border border-[#E10E75]/60 text-xs text-[#F9E8C4] space-y-2.5">
+                      <div className="p-3.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/55 text-xs text-ink-body space-y-2.5">
                         <div className="flex items-start gap-2">
-                          <AlertTriangle className="w-4 h-4 text-[#E10E75] shrink-0 mt-0.5" />
+                          <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
                           <div className="space-y-1">
-                            <div className="font-bold text-[#F2F4F8]">
+                            <div className="font-bold text-ink">
                               ⚠️ Cảnh báo số bước bất thường:{' '}
-                              <span className="font-mono text-[#F9D00E]">
+                              <span className="font-mono text-brand-amber">
                                 {ocrDetectedSteps.toLocaleString()} bước
                               </span>{' '}
                               ({detectedPctOfTarget}% mục tiêu ngày)
                             </div>
-                            <p className="text-[#D5DCE8] leading-relaxed">
+                            <p className="text-ink-body leading-relaxed">
                               Số bước vượt ngưỡng kiểm tra an toàn (<strong>&gt; 35.000 bước/ngày</strong> hoặc <strong>&gt; 400% mục tiêu</strong>), có thể do AI đọc nhầm hoặc ghép chuỗi giờ/ngày trên mặt đồng hồ. Vui lòng kiểm tra kỹ ảnh trước khi nộp!
                             </p>
                           </div>
@@ -848,13 +865,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            className="min-h-[40px] px-3 rounded-lg bg-[#0F1115] hover:bg-[#1D212B] border border-[#F9D00E]/60 text-xs font-semibold text-[#F9E8C4] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="min-h-[40px] px-3 rounded-lg bg-surface-card hover:bg-surface-hover border border-brand-amber/60 text-xs font-semibold text-ink-gold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            <RefreshCw className="w-3.5 h-3.5 text-[#F9D00E]" />
+                            <RefreshCw className="w-3.5 h-3.5 text-brand-amber" />
                             <span>Chụp / Đổi ảnh rõ hơn</span>
                           </button>
 
-                          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[11px] text-[#F2F4F8] bg-[#0F1115]/80 px-3 py-2 rounded-lg border border-[#262A34]">
+                          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[11px] text-ink bg-surface-card/90 px-3 py-2 rounded-lg border border-line">
                             <input
                               type="checkbox"
                               checked={anomalyConfirmed}
@@ -863,7 +880,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                             />
                             <span>
                               Tôi xác nhận thực tế là{' '}
-                              <strong className="font-mono text-[#F9D00E]">
+                              <strong className="font-mono text-brand-amber">
                                 {ocrDetectedSteps.toLocaleString()}
                               </strong>{' '}
                               bước
@@ -878,28 +895,28 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isCompressing}
-                    className="w-full min-h-[108px] px-4 py-4 rounded-xl border border-dashed border-[#00ADE3]/45 hover:border-[#00ADE3] bg-[#0B0D10] flex flex-col items-center justify-center gap-2 text-xs text-[#D5DCE8] hover:text-white transition-colors cursor-pointer"
+                    className="w-full min-h-[108px] px-4 py-4 rounded-xl border border-dashed border-brand-cyan/50 hover:border-brand-cyan bg-surface-sub flex flex-col items-center justify-center gap-2 text-xs text-ink-body hover:text-ink transition-colors cursor-pointer"
                   >
-                    <Camera className="w-6 h-6 text-[#00ADE3]" />
+                    <Camera className="w-6 h-6 text-brand-cyan" />
                     <span className="font-medium text-center">
                       {isCompressing
                         ? 'Đang tối ưu ảnh 1280px sắc nét cho AI...'
                         : 'Tải ảnh màn hình bước chân hoặc mặt đồng hồ (1280px HD cho AI)'}
                     </span>
-                    <span className="text-[11px] text-[#9AA3B5]">
+                    <span className="text-[11px] text-ink-muted">
                       Hỗ trợ Garmin, Mi Band, Apple Watch, Garmin Connect, Apple Health, Samsung Health...
                     </span>
                   </button>
                 )}
               </div>
 
-              {/* Locked Read-Only Step Count Field (100% Evidence-Only Anti-Cheat) */}
+              {/* Locked Read-Only Step Count Field */}
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
-                  <label htmlFor="steps-input" className="text-xs font-medium text-[#9AA3B5]">
+                  <label htmlFor="steps-input" className="text-xs font-medium text-ink-muted">
                     {t.today.stepsInputLabel}
                   </label>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#F9D00E]">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono text-brand-amber">
                     <Lock className="w-3 h-3 shrink-0" />
                     <span>Chỉ nhận số liệu từ ảnh Evidence</span>
                   </span>
@@ -912,23 +929,19 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     readOnly
                     disabled
                     tabIndex={-1}
-                    value={
-                      parsedSteps > 0
-                        ? parsedSteps.toLocaleString('en-US')
-                        : ''
-                    }
+                    value={parsedSteps > 0 ? parsedSteps.toLocaleString('en-US') : ''}
                     onChange={() => {}}
                     placeholder="Chờ AI đọc từ ảnh Evidence..."
                     aria-readonly="true"
-                    className="w-full min-h-[50px] pl-4 pr-11 rounded-xl bg-[#0B0D10] border border-[#262A34] text-2xl font-bold font-mono tabular-nums text-[#F2F4F8] placeholder:text-sm placeholder:font-sans placeholder:font-normal placeholder:text-[#6B7280] cursor-not-allowed select-none opacity-95"
+                    className="w-full min-h-[50px] pl-4 pr-11 rounded-xl bg-surface-sub border border-line text-2xl font-bold font-mono tabular-nums text-ink placeholder:text-sm placeholder:font-sans placeholder:font-normal placeholder:text-ink-faint cursor-not-allowed select-none opacity-95"
                   />
                   <Lock
-                    className="w-4 h-4 text-[#6B7280] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    className="w-4 h-4 text-ink-faint absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   />
                 </div>
 
-                <p className="mt-1.5 text-[11px] text-[#9AA3B5] leading-relaxed">
+                <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
                   {canSubmitEvidence
                     ? `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước từ ảnh bằng chứng — sẵn sàng nộp lên Cloud.`
                     : member.todaySteps > 0 && proofPreview && !ocrFailedUnreadable
@@ -939,10 +952,10 @@ export const TodayTab: React.FC<TodayTabProps> = ({
             </div>
 
             <div className="pt-2 space-y-2">
-              <div className="flex items-center justify-between text-xs text-[#9AA3B5] font-mono tabular-nums">
+              <div className="flex items-center justify-between text-xs text-ink-muted font-mono tabular-nums">
                 <span>Preview: {draftBreakdown.percent}%</span>
                 <span
-                  className={draftBreakdown.totalTodayPts > 0 ? 'text-[#8FC341] font-semibold' : ''}
+                  className={draftBreakdown.totalTodayPts > 0 ? 'text-brand-green font-semibold' : ''}
                 >
                   {draftBreakdown.totalTodayPts >= 0 ? '+' : ''}
                   {draftBreakdown.totalTodayPts} PTS
@@ -951,7 +964,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
               <button
                 type="submit"
                 disabled={isSubmitting || !canSubmitEvidence}
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:bg-[#262A34] disabled:text-[#6B7280] disabled:opacity-80 disabled:cursor-not-allowed active:scale-[0.99] text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-brand-green hover:opacity-90 disabled:bg-line disabled:text-ink-faint disabled:opacity-80 disabled:cursor-not-allowed active:scale-[0.99] text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
                 {isSubmitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -986,16 +999,16 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       </div>
 
       {/* Gamification PTS Breakdown Table */}
-      <section className="bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#262A34]">
-          <h3 className="text-base font-semibold text-[#F2F4F8]">{t.today.ptsBreakdownTitle}</h3>
-          <span className="text-sm font-bold font-mono tabular-nums text-[#F9D00E]">
+      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-line">
+          <h3 className="text-base font-semibold text-ink">{t.today.ptsBreakdownTitle}</h3>
+          <span className="text-sm font-bold font-mono tabular-nums text-brand-amber">
             {liveBreakdown.totalTodayPts >= 0 ? '+' : ''}
             {liveBreakdown.totalTodayPts} PTS
           </span>
         </div>
 
-        <div className="divide-y divide-[#262A34]">
+        <div className="divide-y divide-line">
           <PtsRow
             label={t.today.basePassRow}
             detail={
@@ -1004,13 +1017,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 : `${liveBreakdown.percent}% / 100%`
             }
             value={liveBreakdown.basePassPts}
-            accent="#8FC341"
+            accentClass="text-brand-green"
           />
           <PtsRow
             label={`${t.today.tierBonusRow} · ${tierInfo.name}`}
             detail={tierInfo.bonusLabel}
             value={liveBreakdown.tierBonusPts}
-            accent={tierCfg.accentColor}
+            accentColor={tierCfg.accentColor}
           />
           <PtsRow
             label={t.today.breakthroughRow}
@@ -1020,7 +1033,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 : '120% / 140% / 160%'
             }
             value={liveBreakdown.breakthroughPts}
-            accent="#F9D00E"
+            accentClass="text-brand-amber"
           />
           <PtsRow
             label={t.today.goldenHourRow}
@@ -1030,41 +1043,41 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 : localTime.formattedTime
             }
             value={liveBreakdown.goldenHourPts}
-            accent="#F9D00E"
+            accentClass="text-brand-amber"
           />
           <PtsRow
             label={t.today.teamBonusRow}
             detail={`${teamPassedCount}/${teamTotalCount} (${Math.round(teamPassRate * 100)}%)`}
             value={liveBreakdown.teamBonusPts}
-            accent="#E10E75"
+            accentClass="text-brand-magenta"
           />
           <PtsRow
             label={t.today.weeklyStreakRow}
             detail={`${member.weekPassDays}/7 ${t.progress.daysUnit}`}
             value={liveBreakdown.weeklyStreakPts}
-            accent="#8FC341"
+            accentClass="text-brand-green"
           />
           <PtsRow
             label={t.today.badgeUnlockRow}
             detail={`${member.unlockedBadgeIds.length}/12`}
             value={liveBreakdown.badgeBonusPts}
-            accent="#00ADE3"
+            accentClass="text-brand-cyan"
           />
           <div className="py-3 flex items-center justify-between gap-4 text-sm">
             <div className="min-w-0">
-              <div className="text-[#D5DCE8]">{t.today.penaltyRow}</div>
+              <div className="text-ink-body">{t.today.penaltyRow}</div>
               {liveBreakdown.isRookieGrace && (
-                <div className="text-xs text-[#8FC341] mt-0.5">
+                <div className="text-xs text-brand-green mt-0.5">
                   🌱 Tân binh (Miễn trừ điểm 3 ngày đầu · Ngày {rookieDayNum}/3)
                 </div>
               )}
               {liveBreakdown.isFrozenToday && (
-                <div className="text-xs text-[#00ADE3] mt-0.5">
+                <div className="text-xs text-brand-cyan mt-0.5">
                   ❄️ Chế độ Đóng Băng đang bật (Miễn trừ -5 PTS & bảo lưu Streak)
                 </div>
               )}
               {member.shieldActiveToday && (
-                <div className="text-xs text-[#8FC341] flex items-center gap-1 mt-0.5">
+                <div className="text-xs text-brand-green flex items-center gap-1 mt-0.5">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>{t.today.shieldProtectedNote}</span>
                 </div>
@@ -1072,7 +1085,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
             </div>
             <span
               className={`font-mono font-semibold tabular-nums shrink-0 ${
-                liveBreakdown.penaltyPts < 0 ? 'text-[#E10E75]' : 'text-[#6B7280]'
+                liveBreakdown.penaltyPts < 0 ? 'text-brand-magenta' : 'text-ink-faint'
               }`}
             >
               {liveBreakdown.penaltyPts < 0 ? `${liveBreakdown.penaltyPts} PTS` : '0 PTS'}
@@ -1091,7 +1104,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
           onClick={() => setIsLightboxOpen(false)}
         >
           <div
-            className="px-4 sm:px-6 py-3.5 bg-[#0F1115]/90 border-b border-[#262A34] flex items-center justify-between gap-3 shrink-0"
+            className="px-4 sm:px-6 py-3.5 bg-[#0F1115]/95 border-b border-[#262A34] flex items-center justify-between gap-3 shrink-0"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="min-w-0">
@@ -1146,17 +1159,20 @@ const PtsRow: React.FC<{
   label: string;
   detail: string;
   value: number;
-  accent: string;
-}> = ({ label, detail, value, accent }) => {
+  accentClass?: string;
+  accentColor?: string;
+}> = ({ label, detail, value, accentClass, accentColor }) => {
   return (
     <div className="py-3 flex items-center justify-between gap-4 text-sm">
       <div className="min-w-0">
-        <div className="text-[#D5DCE8] truncate">{label}</div>
-        <div className="text-xs text-[#9AA3B5] font-mono tabular-nums">{detail}</div>
+        <div className="text-ink-body truncate">{label}</div>
+        <div className="text-xs text-ink-muted font-mono tabular-nums">{detail}</div>
       </div>
       <span
-        style={{ color: value > 0 ? accent : '#6B7280' }}
-        className="font-mono font-semibold tabular-nums shrink-0"
+        style={value > 0 && accentColor ? { color: accentColor } : undefined}
+        className={`font-mono font-semibold tabular-nums shrink-0 ${
+          value > 0 ? accentClass || '' : 'text-ink-faint'
+        }`}
       >
         {value > 0 ? `+${value} PTS` : '0 PTS'}
       </span>

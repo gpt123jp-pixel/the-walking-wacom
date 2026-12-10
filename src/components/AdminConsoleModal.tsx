@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Cloud,
   Download,
+  Eye,
   KeyRound,
   Lock,
   LogOut,
@@ -50,6 +51,7 @@ export interface AdminConsoleModalProps {
   t: Translations;
   members: Member[];
   activeMember: Member | null;
+  impersonatedMemberId: string | null;
   weather: WeatherData;
   todayDateKey: string;
   currentWeekKey: string;
@@ -58,7 +60,7 @@ export interface AdminConsoleModalProps {
   onClose: () => void;
   onOpenAddMember: () => void;
   onSeedCloud: () => Promise<void>;
-  onSwitchMember: (memberId: string) => void;
+  onImpersonateMember: (memberId: string) => void;
   onAdminUpdateMember: (
     memberId: string,
     patch: {
@@ -114,6 +116,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   t,
   members,
   activeMember,
+  impersonatedMemberId,
   weather,
   todayDateKey,
   currentWeekKey,
@@ -122,7 +125,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   onClose,
   onOpenAddMember,
   onSeedCloud,
-  onSwitchMember,
+  onImpersonateMember,
   onAdminUpdateMember,
   onAdminResetPin,
   onAdminSaveSpecialLimits,
@@ -452,45 +455,45 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Quản Trị Hội (Admin Console)"
     >
-      <div className="w-full h-full sm:h-[94dvh] sm:max-w-5xl bg-[#171A21] sm:border border-[#262A34] sm:rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full h-full sm:h-[94dvh] sm:max-w-5xl bg-surface-card sm:border border-line sm:rounded-2xl flex flex-col overflow-hidden shadow-2xl">
         {/* Top Admin Console Bar */}
-        <header className="px-4 sm:px-6 py-4 bg-[#0F1115] border-b border-[#262A34] flex items-center justify-between gap-3 shrink-0">
+        <header className="px-4 sm:px-6 py-4 bg-surface-sub border-b border-line flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#E10E75]/15 border border-[#E10E75]/40 flex items-center justify-center shrink-0">
-              <Shield className="w-5 h-5 text-[#E10E75]" />
+            <div className="w-10 h-10 rounded-xl bg-brand-magenta/15 border border-brand-magenta/40 flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5 text-brand-magenta" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-base sm:text-lg font-bold text-[#F9E8C4] truncate">
+                <h2 className="text-base sm:text-lg font-bold text-ink-gold truncate">
                   🛡️ Admin Panel · Quản Trị Hội
                 </h2>
                 <span
                   className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold whitespace-nowrap ${
                     syncStatus === 'live'
-                      ? 'text-[#8FC341]'
+                      ? 'text-brand-green'
                       : syncStatus === 'error'
-                      ? 'text-[#E10E75]'
-                      : 'text-[#F9D00E]'
+                      ? 'text-brand-magenta'
+                      : 'text-brand-amber'
                   }`}
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
                       syncStatus === 'live'
-                        ? 'bg-[#8FC341]'
+                        ? 'bg-brand-green'
                         : syncStatus === 'error'
-                        ? 'bg-[#E10E75]'
-                        : 'bg-[#F9D00E]'
+                        ? 'bg-brand-magenta'
+                        : 'bg-brand-amber'
                     }`}
                   />
                   {syncStatus === 'live' ? 'Live Sync' : syncStatus === 'error' ? 'Error' : 'Syncing'}
                 </span>
               </div>
-              <p className="text-xs text-[#9AA3B5] truncate font-mono">
+              <p className="text-xs text-ink-muted truncate font-mono">
                 Admin gốc: {activeMember?.name} · {members.length} thành viên trên Cloud
               </p>
             </div>
@@ -501,7 +504,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               type="button"
               onClick={handleBackupClick}
               disabled={exportingBackup}
-              className="hidden md:inline-flex min-h-[42px] px-3.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#00ADE3]/45 text-xs font-semibold text-[#00ADE3] items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="hidden md:inline-flex min-h-[42px] px-3.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-brand-cyan/45 text-xs font-semibold text-brand-cyan items-center gap-1.5 cursor-pointer whitespace-nowrap"
               title="Xuất Backup toàn bộ dữ liệu Firestore (.JSON)"
             >
               <Download className="w-4 h-4 shrink-0" />
@@ -511,7 +514,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={onOpenAddMember}
-              className="min-h-[42px] px-3.5 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[42px] px-3.5 rounded-xl bg-brand-green hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <UserPlus className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">+ Thêm thành viên mới</span>
@@ -521,7 +524,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-[#9AA3B5] hover:text-[#F2F4F8] cursor-pointer"
+              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-ink-muted hover:text-ink cursor-pointer"
               aria-label="Đóng bảng Admin"
             >
               <X className="w-5 h-5" />
@@ -530,15 +533,15 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         </header>
 
         {/* 3-Tab Sub-Navigation */}
-        <div className="px-4 sm:px-6 py-2.5 bg-[#0F1115]/70 border-b border-[#262A34] flex items-center justify-between gap-2 overflow-x-auto shrink-0">
-          <div className="inline-flex items-center p-1 rounded-xl bg-[#171A21] border border-[#262A34] shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 bg-surface-sub/70 border-b border-line flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+          <div className="inline-flex items-center p-1 rounded-xl bg-surface-card border border-line shrink-0">
             <button
               type="button"
               onClick={() => setSection('members')}
               className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'members'
-                  ? 'bg-[#00ADE3] text-[#0F1115]'
-                  : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                  : 'text-ink-muted hover:text-ink'
               }`}
             >
               <Users className="w-3.5 h-3.5 shrink-0" />
@@ -550,8 +553,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               onClick={() => setSection('freeze')}
               className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'freeze'
-                  ? 'bg-[#F9D00E] text-[#0F1115]'
-                  : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  ? 'bg-brand-amber text-white dark:text-[#0F1115]'
+                  : 'text-ink-muted hover:text-ink'
               }`}
             >
               <Snowflake className="w-3.5 h-3.5 shrink-0" />
@@ -566,8 +569,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               onClick={() => setSection('season')}
               className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                 section === 'season'
-                  ? 'bg-[#E10E75] text-white'
-                  : 'text-[#9AA3B5] hover:text-[#F2F4F8]'
+                  ? 'bg-brand-magenta text-white'
+                  : 'text-ink-muted hover:text-ink'
               }`}
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
@@ -579,23 +582,23 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         {/* Scrollable Workspace */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 pb-28 space-y-5">
           {syncError && (
-            <div className="p-3.5 rounded-xl bg-[#E10E75]/10 border border-[#E10E75]/40 text-xs text-[#F2F4F8] font-mono">
+            <div className="p-3.5 rounded-xl bg-brand-magenta/10 border border-brand-magenta/40 text-xs text-ink font-mono">
               {syncError}
             </div>
           )}
 
-          {/* TAB 1: MEMBERS MANAGEMENT (Quyền 2 & 3) */}
+          {/* TAB 1: MEMBERS MANAGEMENT (Quyền 2 & 3 + View-As Impersonation) */}
           {section === 'members' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#9AA3B5] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Tìm tên thành viên hoặc vai trò..."
-                    className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-[#0F1115] border border-[#262A34] focus:border-[#00ADE3] focus:outline-none text-base sm:text-sm text-[#F2F4F8]"
+                    className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-surface-sub border border-line focus:border-brand-cyan focus:outline-none text-base sm:text-sm text-ink"
                   />
                 </div>
 
@@ -611,8 +614,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     }}
                     className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                       multiSelectMode
-                        ? 'bg-[#00ADE3]/15 border-[#00ADE3] text-[#00ADE3]'
-                        : 'bg-[#0F1115] border-[#262A34] text-[#D5DCE8] hover:border-[#3A4152]'
+                        ? 'bg-brand-cyan/15 border-brand-cyan text-brand-cyan'
+                        : 'bg-surface-sub border-line text-ink-body hover:border-line-strong'
                     }`}
                   >
                     <CheckSquare className="w-4 h-4 shrink-0" />
@@ -623,7 +626,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     <button
                       type="button"
                       onClick={handleToggleSelectAll}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#0F1115] hover:bg-[#1D212B] border border-[#262A34] text-xs font-semibold text-[#F9E8C4] cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-semibold text-ink-gold cursor-pointer whitespace-nowrap"
                     >
                       {allDeletableSelected
                         ? 'Bỏ chọn tất cả'
@@ -633,25 +636,25 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9AA3B5]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                 <span>
                   Mẹo:{' '}
-                  <strong className="text-[#D5DCE8]">
-                    Chạm giữ (~300ms) và gạt ngang sang trái
+                  <strong className="text-ink-body">
+                    Bấm "👁️ Truy cập acc"
                   </strong>{' '}
-                  để mở nút Xóa nhanh, hoặc bật{' '}
-                  <strong className="text-[#D5DCE8]">Chọn nhiều</strong> để xóa hàng loạt.
+                  để xem & thao tác dưới quyền thành viên (giữ nguyên phiên Admin Alex), hoặc{' '}
+                  <strong className="text-ink-body">gạt ngang sang trái</strong> để mở nút Xóa nhanh.
                 </span>
-                <span className="font-mono text-[#8FC341]">
+                <span className="font-mono text-brand-green">
                   🔒 Admin gốc Alex được khóa bảo vệ tuyệt đối
                 </span>
               </div>
 
               {/* Inline Quick Edit Today's Steps Panel (✏️ Sửa bước) */}
               {stepEditTarget && stepEditPreview && (
-                <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#8FC341]/55 space-y-3">
+                <div className="p-4 rounded-2xl bg-surface-sub border border-brand-green/55 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#8FC341] flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-brand-green flex items-center gap-1.5">
                       <Pencil className="w-4 h-4" />
                       <span>
                         ✏️ Sửa nhanh số bước hôm nay · {stepEditTarget.name}
@@ -663,22 +666,22 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         setStepEditTarget(null);
                         setStepEditValue('');
                       }}
-                      className="text-xs text-[#9AA3B5] hover:text-white cursor-pointer"
+                      className="text-xs text-ink-muted hover:text-ink cursor-pointer"
                     >
                       Đóng
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#9AA3B5]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-ink-muted">
                     <span>
                       Hiện tại:{' '}
-                      <strong className="text-[#F2F4F8]">
+                      <strong className="text-ink">
                         {stepEditTarget.todaySteps.toLocaleString()} bước
                       </strong>
                     </span>
                     <span>
                       Target hôm nay:{' '}
-                      <strong className="text-[#F9E8C4]">
+                      <strong className="text-ink-gold">
                         {stepEditPreview.targetSteps.toLocaleString()} bước
                       </strong>
                     </span>
@@ -693,13 +696,13 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       value={stepEditValue}
                       onChange={(e) => setStepEditValue(e.target.value)}
                       placeholder="Nhập số bước chính xác (vd: 3621)"
-                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#8FC341] focus:outline-none text-base font-mono font-bold tabular-nums text-[#F2F4F8]"
+                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-green focus:outline-none text-base font-mono font-bold tabular-nums text-ink"
                     />
                     <button
                       type="button"
                       disabled={savingStepEdit}
                       onClick={handleSaveStepEdit}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#8FC341] hover:bg-[#9FD351] disabled:opacity-50 text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-4 rounded-xl bg-brand-green hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
                       <Save className="w-4 h-4" />
                       <span>
@@ -708,21 +711,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#171A21] border border-[#262A34] text-xs font-mono tabular-nums">
-                    <span className="text-[#9AA3B5]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-card border border-line text-xs font-mono tabular-nums">
+                    <span className="text-ink-muted">
                       Tính lại % Target:{' '}
                       <strong
                         className={
-                          stepEditPreview.breakdown.passed ? 'text-[#8FC341]' : 'text-[#F9D00E]'
+                          stepEditPreview.breakdown.passed ? 'text-brand-green' : 'text-brand-amber'
                         }
                       >
                         {stepEditPreview.breakdown.percent}%{' '}
                         {stepEditPreview.breakdown.passed ? '(PASS)' : '(Chưa đạt)'}
                       </strong>
                     </span>
-                    <span className="text-[#9AA3B5]">
+                    <span className="text-ink-muted">
                       Điểm PTS hôm nay:{' '}
-                      <strong className="text-[#00ADE3]">
+                      <strong className="text-brand-cyan">
                         {stepEditPreview.breakdown.totalTodayPts >= 0 ? '+' : ''}
                         {stepEditPreview.breakdown.totalTodayPts} PTS
                       </strong>
@@ -733,9 +736,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
               {/* Inline PIN Reset Panel */}
               {pinResetTarget && (
-                <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#F9D00E]/50 space-y-3">
+                <div className="p-4 rounded-2xl bg-surface-sub border border-brand-amber/50 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#F9D00E] flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-brand-amber flex items-center gap-1.5">
                       <KeyRound className="w-4 h-4" />
                       <span>Đặt lại Mã PIN 4 số cho {pinResetTarget.name}</span>
                     </span>
@@ -745,7 +748,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         setPinResetTarget(null);
                         setPinResetValue('');
                       }}
-                      className="text-xs text-[#9AA3B5] hover:text-white cursor-pointer"
+                      className="text-xs text-ink-muted hover:text-ink cursor-pointer"
                     >
                       Đóng
                     </button>
@@ -761,13 +764,13 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         setPinResetValue(e.target.value.replace(/\D/g, '').slice(0, 4))
                       }
                       placeholder="Nhập 4 số PIN mới (vd: 2026)"
-                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#F9D00E] focus:outline-none text-base font-mono tracking-[0.35em] text-center text-[#F2F4F8]"
+                      className="flex-1 min-h-[44px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-amber focus:outline-none text-base font-mono tracking-[0.35em] text-center text-ink"
                     />
                     <button
                       type="button"
                       disabled={savingPin || !isValidPinFormat(pinResetValue)}
                       onClick={() => handleSavePinReset(false)}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#F9D00E] hover:bg-[#FFE047] disabled:opacity-45 text-[#0F1115] font-bold text-xs cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-4 rounded-xl bg-brand-amber hover:opacity-90 disabled:opacity-45 text-white dark:text-[#0F1115] font-bold text-xs cursor-pointer whitespace-nowrap"
                     >
                       {savingPin ? '...' : 'Lưu PIN mới'}
                     </button>
@@ -775,7 +778,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       type="button"
                       disabled={savingPin}
                       onClick={() => handleSavePinReset(true)}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#171A21] border border-[#262A34] hover:border-[#E10E75] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-surface-card border border-line hover:border-brand-magenta text-xs font-medium text-ink-body cursor-pointer whitespace-nowrap"
                     >
                       Xóa PIN (Cho tự đặt lại)
                     </button>
@@ -785,9 +788,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
               {/* Inline Role & Stats Editor */}
               {editingMemberId && editingTargetMember && (
-                <div className="p-4 rounded-2xl bg-[#0F1115] border border-[#00ADE3]/50 space-y-3">
+                <div className="p-4 rounded-2xl bg-surface-sub border border-brand-cyan/50 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#00ADE3] flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-brand-cyan flex items-center gap-1.5">
                       <UserCog className="w-4 h-4" />
                       <span>
                         Chỉnh sửa: {editingTargetMember.name}
@@ -797,7 +800,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setEditingMemberId(null)}
-                      className="text-xs text-[#9AA3B5] hover:text-[#F2F4F8] cursor-pointer"
+                      className="text-xs text-ink-muted hover:text-ink cursor-pointer"
                     >
                       Đóng
                     </button>
@@ -814,8 +817,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           editingTargetIsRootAlex ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                         } ${
                           (editingTargetIsRootAlex ? 'admin' : editRole) === r
-                            ? 'bg-[#00ADE3] text-[#0F1115] border-[#00ADE3]'
-                            : 'bg-[#171A21] text-[#9AA3B5] border-[#262A34]'
+                            ? 'bg-brand-cyan text-white dark:text-[#0F1115] border-brand-cyan'
+                            : 'bg-surface-card text-ink-muted border-line'
                         }`}
                       >
                         {r}
@@ -825,43 +828,43 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                     <div>
-                      <label className="text-[#9AA3B5] block mb-1">Base Steps (≥1000)</label>
+                      <label className="text-ink-muted block mb-1">Base Steps (≥1000)</label>
                       <input
                         type="number"
                         min={MIN_BASE_STEPS}
                         value={editBaseSteps}
                         onChange={(e) => setEditBaseSteps(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                       />
                     </div>
                     <div>
-                      <label className="text-[#9AA3B5] block mb-1">Total PTS</label>
+                      <label className="text-ink-muted block mb-1">Total PTS</label>
                       <input
                         type="number"
                         min={0}
                         value={editPts}
                         onChange={(e) => setEditPts(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                       />
                     </div>
                     <div>
-                      <label className="text-[#9AA3B5] block mb-1">Streak Days</label>
+                      <label className="text-ink-muted block mb-1">Streak Days</label>
                       <input
                         type="number"
                         min={0}
                         value={editStreak}
                         onChange={(e) => setEditStreak(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                       />
                     </div>
                     <div>
-                      <label className="text-[#9AA3B5] block mb-1">Shields</label>
+                      <label className="text-ink-muted block mb-1">Shields</label>
                       <input
                         type="number"
                         min={0}
                         value={editShields}
                         onChange={(e) => setEditShields(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                       />
                     </div>
                   </div>
@@ -870,7 +873,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     type="button"
                     onClick={handleSaveMemberEdit}
                     disabled={savingEdit}
-                    className="w-full min-h-[44px] rounded-xl bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full min-h-[44px] rounded-xl bg-brand-green hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Save className="w-4 h-4" />
                     <span>{savingEdit ? 'Đang lưu Firestore...' : 'Lưu vai trò & chỉ số'}</span>
@@ -880,14 +883,15 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
               {/* Members Roster */}
               {filteredMembers.length === 0 ? (
-                <div className="p-8 rounded-2xl bg-[#0F1115] border border-[#262A34] text-center text-sm text-[#9AA3B5]">
+                <div className="p-8 rounded-2xl bg-surface-sub border border-line text-center text-sm text-ink-muted">
                   Không tìm thấy thành viên phù hợp trên Cloud Firestore.
                 </div>
               ) : (
                 <div className="space-y-2.5">
                   {filteredMembers.map((m) => {
                     const isProtected = isProtectedRootAlexMember(m);
-                    const isCurrentUser = m.id === activeMember?.id;
+                    const isRootSelf = m.id === activeMember?.id;
+                    const isImpersonated = impersonatedMemberId === m.id;
                     const isSelected = selectedIds.includes(m.id);
                     const isSwiped = swipedMemberId === m.id;
                     return (
@@ -898,7 +902,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         weather={weather}
                         todayDateKey={todayDateKey}
                         isProtected={isProtected}
-                        isCurrentUser={isCurrentUser}
+                        isRootSelf={isRootSelf}
+                        isImpersonated={isImpersonated}
+                        hasActiveImpersonation={Boolean(impersonatedMemberId)}
                         multiSelectMode={multiSelectMode}
                         isSelected={isSelected}
                         isSwipedOpen={isSwiped}
@@ -908,8 +914,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           )
                         }
                         onToggleSelect={() => toggleSelectOne(m)}
-                        onSwitchMember={() => {
-                          onSwitchMember(m.id);
+                        onImpersonate={() => {
+                          onImpersonateMember(m.id);
                           onClose();
                         }}
                         onEditTodaySteps={() => openStepEditorFor(m)}
@@ -934,16 +940,16 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           {section === 'freeze' && (
             <div className="space-y-5">
               {/* Pending Freeze Approval Queue */}
-              <section className="p-5 rounded-2xl bg-[#0F1115] border border-[#F9D00E]/40 space-y-3">
+              <section className="p-5 rounded-2xl bg-surface-sub border border-brand-amber/40 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-[#F9E8C4] flex items-center gap-2">
-                    <Snowflake className="w-4 h-4 text-[#00ADE3]" />
+                  <h3 className="text-sm font-bold text-ink-gold flex items-center gap-2">
+                    <Snowflake className="w-4 h-4 text-brand-cyan" />
                     <span>Yêu cầu Đóng Băng vượt hạn mức chờ duyệt ({pendingFreezeList.length})</span>
                   </h3>
                 </div>
 
                 {pendingFreezeList.length === 0 ? (
-                  <p className="text-xs text-[#9AA3B5]">
+                  <p className="text-xs text-ink-muted">
                     Hiện chưa có yêu cầu đóng băng vượt hạn mức nào đang chờ duyệt.
                   </p>
                 ) : (
@@ -951,32 +957,32 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     {pendingFreezeList.map(({ member, req }) => (
                       <div
                         key={req.id}
-                        className="p-3.5 rounded-xl bg-[#171A21] border border-[#262A34] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className="p-3.5 rounded-xl bg-surface-card border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
                           <MemberAvatar member={member} size={34} />
                           <div className="min-w-0 text-xs">
-                            <div className="font-semibold text-[#F2F4F8]">{member.name}</div>
-                            <div className="font-mono text-[#00ADE3] mt-0.5">
+                            <div className="font-semibold text-ink">{member.name}</div>
+                            <div className="font-mono text-brand-cyan mt-0.5">
                               {req.startDate}
                               {req.endDate !== req.startDate ? ` → ${req.endDate}` : ''} (
                               {req.dates.length} ngày)
                             </div>
-                            <div className="text-[#9AA3B5] mt-0.5">Lý do: {req.reason}</div>
+                            <div className="text-ink-muted mt-0.5">Lý do: {req.reason}</div>
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
                             onClick={() => onAdminReviewFreezeRequest(member, req, true)}
-                            className="min-h-[40px] px-3.5 rounded-lg bg-[#8FC341] hover:bg-[#9FD351] text-[#0F1115] font-bold text-xs cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-brand-green hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs cursor-pointer"
                           >
                             Duyệt ❄️
                           </button>
                           <button
                             type="button"
                             onClick={() => onAdminReviewFreezeRequest(member, req, false)}
-                            className="min-h-[40px] px-3.5 rounded-lg bg-[#171A21] border border-[#E10E75]/50 text-[#E10E75] font-semibold text-xs cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-surface-card border border-brand-magenta/50 text-brand-magenta font-semibold text-xs cursor-pointer"
                           >
                             Từ chối
                           </button>
@@ -988,9 +994,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               </section>
 
               {/* Direct Admin Freeze Toggle */}
-              <section className="p-5 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-3">
-                <h3 className="text-sm font-bold text-[#F9E8C4] flex items-center gap-2">
-                  <Snowflake className="w-4 h-4 text-[#00ADE3]" />
+              <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
+                <h3 className="text-sm font-bold text-ink-gold flex items-center gap-2">
+                  <Snowflake className="w-4 h-4 text-brand-cyan" />
                   <span>Bật / Tắt Đóng Băng trực tiếp cho thành viên</span>
                 </h3>
 
@@ -998,10 +1004,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   <select
                     value={freezeTargetId}
                     onChange={(e) => setFreezeTargetId(e.target.value)}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm text-ink"
                   >
                     {members.map((m) => (
-                      <option key={m.id} value={m.id}>
+                      <option key={m.id} value={m.id} className="bg-surface-card text-ink">
                         {m.name} (❄️ {getMonthlyFrozenCount(m, monthKey)}/{m.customFreezeQuota ?? 3})
                       </option>
                     ))}
@@ -1013,14 +1019,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       setFreezeStart(e.target.value);
                       if (e.target.value > freezeEnd) setFreezeEnd(e.target.value);
                     }}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                   />
                   <input
                     type="date"
                     min={freezeStart}
                     value={freezeEnd}
                     onChange={(e) => setFreezeEnd(e.target.value)}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#171A21] border border-[#262A34] text-base sm:text-sm font-mono text-[#F2F4F8]"
+                    className="min-h-[44px] px-3 rounded-xl bg-surface-card border border-line text-base sm:text-sm font-mono text-ink"
                   />
                 </div>
 
@@ -1029,7 +1035,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     type="button"
                     disabled={savingFreeze}
                     onClick={() => handleDirectAdminFreeze(true)}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] text-[#0F1115] font-bold text-xs cursor-pointer"
+                    className="min-h-[42px] px-4 rounded-xl bg-brand-cyan hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs cursor-pointer"
                   >
                     + Bật Đóng Băng khoảng ngày này
                   </button>
@@ -1037,7 +1043,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     type="button"
                     disabled={savingFreeze}
                     onClick={() => handleDirectAdminFreeze(false)}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] hover:border-[#E10E75] text-xs font-medium text-[#D5DCE8] cursor-pointer"
+                    className="min-h-[42px] px-4 rounded-xl bg-surface-card border border-line hover:border-brand-magenta text-xs font-medium text-ink-body cursor-pointer"
                   >
                     Gỡ Đóng Băng khoảng ngày này
                   </button>
@@ -1045,15 +1051,15 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               </section>
 
               {/* Per-Member Special Limits: Freeze Quota, Step Base Flex %, Unlock Weekly Edit */}
-              <section className="p-5 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-3">
+              <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-[#F9E8C4] flex items-center gap-2">
-                    <Sliders className="w-4 h-4 text-[#8FC341]" />
+                  <h3 className="text-sm font-bold text-ink-gold flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-brand-green" />
                     <span>Hạn mức Đóng Băng, Biên độ Step Base & Mở khóa sửa tuần ({currentWeekKey})</span>
                   </h3>
                 </div>
 
-                <div className="divide-y divide-[#262A34]">
+                <div className="divide-y divide-line">
                   {members.map((m) => {
                     const usedFreeze = getMonthlyFrozenCount(m, monthKey);
                     const quota = m.customFreezeQuota ?? 3;
@@ -1070,16 +1076,16 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           <MemberAvatar member={m} size={34} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-sm font-semibold text-[#F2F4F8] truncate">
+                              <span className="text-sm font-semibold text-ink truncate">
                                 {m.name}
                               </span>
                               {isFrozenNow && (
-                                <span className="text-[11px] font-mono text-[#00ADE3]">
+                                <span className="text-[11px] font-mono text-brand-cyan">
                                   ❄️ Đóng băng hôm nay
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] font-mono text-[#9AA3B5]">
+                            <div className="text-[11px] font-mono text-ink-muted">
                               Đóng băng tháng {monthKey}: {usedFreeze}/{quota} ngày · Sửa tuần:{' '}
                               {m.weeklyEditWeekKey === currentWeekKey ? m.weeklyEditCount || 0 : 0}/2
                             </div>
@@ -1088,8 +1094,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
                         <div className="flex flex-wrap items-center gap-2">
                           {/* Freeze Quota Picker */}
-                          <div className="flex items-center gap-1.5 text-xs bg-[#171A21] border border-[#262A34] rounded-xl px-2.5 py-1.5">
-                            <span className="text-[#9AA3B5]">❄️ Quota:</span>
+                          <div className="flex items-center gap-1.5 text-xs bg-surface-card border border-line rounded-xl px-2.5 py-1.5">
+                            <span className="text-ink-muted">❄️ Quota:</span>
                             <select
                               value={quota}
                               onChange={(e) =>
@@ -1097,10 +1103,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                   customFreezeQuota: Number(e.target.value),
                                 })
                               }
-                              className="bg-transparent font-mono font-bold text-[#00ADE3] focus:outline-none cursor-pointer"
+                              className="bg-transparent font-mono font-bold text-brand-cyan focus:outline-none cursor-pointer"
                             >
                               {[0, 1, 2, 3, 5, 7, 10, 15, 31].map((q) => (
-                                <option key={q} value={q} className="bg-[#171A21] text-white">
+                                <option key={q} value={q} className="bg-surface-card text-ink">
                                   {q} ngày/tháng
                                 </option>
                               ))}
@@ -1108,8 +1114,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           </div>
 
                           {/* Step Base Flex % Picker */}
-                          <div className="flex items-center gap-1.5 text-xs bg-[#171A21] border border-[#262A34] rounded-xl px-2.5 py-1.5">
-                            <span className="text-[#9AA3B5]">Base:</span>
+                          <div className="flex items-center gap-1.5 text-xs bg-surface-card border border-line rounded-xl px-2.5 py-1.5">
+                            <span className="text-ink-muted">Base:</span>
                             <select
                               value={flexPct >= 100 ? 100 : flexPct}
                               onChange={(e) =>
@@ -1117,13 +1123,13 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                                   customBaseFlexPct: Number(e.target.value),
                                 })
                               }
-                              className="bg-transparent font-mono font-bold text-[#8FC341] focus:outline-none cursor-pointer"
+                              className="bg-transparent font-mono font-bold text-brand-green focus:outline-none cursor-pointer"
                             >
                               {FLEX_OPTIONS.map((opt) => (
                                 <option
                                   key={opt.value}
                                   value={opt.value}
-                                  className="bg-[#171A21] text-white"
+                                  className="bg-surface-card text-ink"
                                 >
                                   {opt.label}
                                 </option>
@@ -1142,8 +1148,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             }
                             className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                               isUnlocked
-                                ? 'bg-[#8FC341]/15 border-[#8FC341] text-[#8FC341]'
-                                : 'bg-[#171A21] border-[#262A34] hover:border-[#F9D00E] text-[#F9E8C4]'
+                                ? 'bg-brand-green/15 border-brand-green text-brand-green'
+                                : 'bg-surface-card border-line hover:border-brand-amber text-ink-gold'
                             }`}
                           >
                             <Unlock className="w-3.5 h-3.5" />
@@ -1162,13 +1168,13 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           {section === 'season' && (
             <div className="space-y-6">
               {/* Quyền 5: Export Full JSON Backup */}
-              <section className="p-5 sm:p-6 rounded-2xl bg-[#0F1115] border border-[#00ADE3]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <section className="p-5 sm:p-6 rounded-2xl bg-surface-sub border border-brand-cyan/45 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1">
-                  <h3 className="text-base font-bold text-[#F9E8C4] flex items-center gap-2">
-                    <Download className="w-5 h-5 text-[#00ADE3]" />
+                  <h3 className="text-base font-bold text-ink-gold flex items-center gap-2">
+                    <Download className="w-5 h-5 text-brand-cyan" />
                     <span>Sao lưu toàn bộ dữ liệu Cloud Firestore (.JSON)</span>
                   </h3>
-                  <p className="text-xs text-[#9AA3B5] leading-relaxed">
+                  <p className="text-xs text-ink-muted leading-relaxed">
                     Tải xuống bản sao lưu đầy đủ gồm danh sách thành viên (users), nhật ký bước
                     (dailyLogs), bảng tin (activityFeed) và khoảnh khắc (moments) trước mỗi lần chốt
                     tháng hoặc Reset mùa giải.
@@ -1178,7 +1184,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   type="button"
                   disabled={exportingBackup}
                   onClick={handleBackupClick}
-                  className="min-h-[48px] px-5 rounded-xl bg-[#00ADE3] hover:bg-[#19BCEF] disabled:opacity-50 text-[#0F1115] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-[48px] px-5 rounded-xl bg-brand-cyan hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Download className="w-4 h-4" />
                   <span>
@@ -1188,33 +1194,33 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               </section>
 
               {/* Quyền 1: Global Season Reset */}
-              <section className="p-5 sm:p-6 rounded-2xl bg-[#0F1115] border border-[#E10E75]/50 space-y-4">
+              <section className="p-5 sm:p-6 rounded-2xl bg-surface-sub border border-brand-magenta/50 space-y-4">
                 <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#E10E75]/15 border border-[#E10E75]/40 flex items-center justify-center shrink-0">
-                    <AlertTriangle className="w-5 h-5 text-[#E10E75]" />
+                  <div className="w-10 h-10 rounded-xl bg-brand-magenta/15 border border-brand-magenta/40 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5 text-brand-magenta" />
                   </div>
                   <div className="space-y-1">
-                    <h3 className="text-base font-bold text-[#F2F4F8]">
+                    <h3 className="text-base font-bold text-ink">
                       Reset Dữ Liệu Toàn Hội (Global Season Reset)
                     </h3>
-                    <p className="text-xs text-[#9AA3B5] leading-relaxed">
+                    <p className="text-xs text-ink-muted leading-relaxed">
                       Đặt lại{' '}
-                      <span className="font-mono text-[#F9E8C4]">
+                      <span className="font-mono text-ink-gold">
                         totalPts, monthlyPts, currentStreak, maxStreak, shieldsCount = 0
                       </span>
                       , làm sạch ngày đóng băng, cập nhật{' '}
-                      <span className="font-mono text-[#8FC341]">joinedAt = hôm nay</span> (kích
+                      <span className="font-mono text-brand-green">joinedAt = hôm nay</span> (kích
                       hoạt lại 3 ngày miễn trừ) và xóa toàn bộ{' '}
-                      <span className="font-mono text-[#F9E8C4]">dailyLogs</span> &{' '}
-                      <span className="font-mono text-[#F9E8C4]">activityFeed</span>.
+                      <span className="font-mono text-ink-gold">dailyLogs</span> &{' '}
+                      <span className="font-mono text-ink-gold">activityFeed</span>.
                     </p>
-                    <p className="text-xs text-[#8FC341]">
+                    <p className="text-xs text-brand-green">
                       Giữ nguyên 100% tài khoản, Avatar, Mã PIN, Google liên kết và Step Base.
                     </p>
                   </div>
                 </div>
 
-                <label className="flex items-center gap-3 p-3.5 rounded-xl bg-[#171A21] border border-[#262A34] cursor-pointer">
+                <label className="flex items-center gap-3 p-3.5 rounded-xl bg-surface-card border border-line cursor-pointer">
                   <input
                     type="checkbox"
                     checked={deleteMomentsOnReset}
@@ -1222,10 +1228,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     className="w-4 h-4 accent-[#E10E75] cursor-pointer"
                   />
                   <div className="text-xs">
-                    <div className="font-medium text-[#F2F4F8]">
+                    <div className="font-medium text-ink">
                       Xóa luôn toàn bộ ảnh Khoảnh Khắc (moments)
                     </div>
-                    <div className="text-[#9AA3B5]">
+                    <div className="text-ink-muted">
                       Bỏ tick để giữ lại kỷ niệm đường chạy cũ của đội
                     </div>
                   </div>
@@ -1234,10 +1240,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 <div className="space-y-2 pt-1">
                   <label
                     htmlFor="global-reset-keyword"
-                    className="block text-xs font-medium text-[#D5DCE8]"
+                    className="block text-xs font-medium text-ink-body"
                   >
                     Nhập chính xác chữ{' '}
-                    <span className="font-mono font-bold text-[#F9D00E]">RESET</span> để mở khóa nút
+                    <span className="font-mono font-bold text-brand-amber">RESET</span> để mở khóa nút
                     thực thi:
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2.5">
@@ -1247,7 +1253,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       value={resetKeyword}
                       onChange={(e) => setResetKeyword(e.target.value)}
                       placeholder="Nhập chữ RESET..."
-                      className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#171A21] border border-[#262A34] focus:border-[#E10E75] focus:outline-none text-base sm:text-sm font-mono uppercase tracking-wider text-[#F2F4F8]"
+                      className="flex-1 min-h-[46px] px-4 rounded-xl bg-surface-card border border-line focus:border-brand-magenta focus:outline-none text-base sm:text-sm font-mono uppercase tracking-wider text-ink"
                     />
                     <button
                       type="button"
@@ -1266,26 +1272,26 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
               {/* Fixed TP. Bac Ninh Status & Utility Controls */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <section className="p-5 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#F9E8C4]">
-                    <MapPin className="w-4 h-4 text-[#E10E75]" />
+                <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold">
+                    <MapPin className="w-4 h-4 text-brand-magenta" />
                     <span>Khu vực cố định & Công thức Mục tiêu</span>
                   </div>
-                  <div className="space-y-1.5 text-xs text-[#9AA3B5] font-mono">
-                    <div className="text-[#F2F4F8] font-semibold">
+                  <div className="space-y-1.5 text-xs text-ink-muted font-mono">
+                    <div className="text-ink font-semibold">
                       📍 TP. Bắc Ninh (21.1861° N, 106.0763° E · GMT+7)
                     </div>
                     <div>
                       Thời tiết tham khảo: {weather.temperature.toFixed(1)}°C (Không ảnh hưởng Target)
                     </div>
-                    <div className="text-[#8FC341]">
+                    <div className="text-brand-green">
                       Target = Step Base × (1 + %Hệ đầu tuần)
                     </div>
                   </div>
                 </section>
 
-                <section className="p-5 rounded-2xl bg-[#0F1115] border border-[#262A34] space-y-3">
-                  <div className="text-xs font-semibold text-[#F9E8C4]">
+                <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
+                  <div className="text-xs font-semibold text-ink-gold">
                     Tiện ích Cloud Firestore & Phiên đăng nhập
                   </div>
                   <div className="space-y-2.5">
@@ -1293,7 +1299,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       type="button"
                       onClick={handleSeedClick}
                       disabled={seedingCloud}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#00ADE3]/15 hover:bg-[#00ADE3]/25 border border-[#00ADE3]/40 text-xs font-semibold text-[#00ADE3] flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-brand-cyan/15 hover:bg-brand-cyan/25 border border-brand-cyan/40 text-xs font-semibold text-brand-cyan flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Cloud className="w-4 h-4 shrink-0" />
                       <span>
@@ -1309,9 +1315,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         onClose();
                         onResetToOnboarding();
                       }}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] text-xs font-medium text-[#D5DCE8] flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-xs font-medium text-ink-body flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      <LogOut className="w-4 h-4 text-[#E10E75] shrink-0" />
+                      <LogOut className="w-4 h-4 text-brand-magenta shrink-0" />
                       <span>Đăng xuất / Chuyển tài khoản</span>
                     </button>
                   </div>
@@ -1323,17 +1329,17 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
         {/* Floating Bulk Delete Bar */}
         {section === 'members' && selectedIds.length > 0 && (
-          <div className="px-4 sm:px-6 py-3.5 bg-[#0F1115] border-t border-[#E10E75]/45 flex items-center justify-between gap-3 shrink-0">
-            <div className="text-xs sm:text-sm text-[#F2F4F8] font-medium">
+          <div className="px-4 sm:px-6 py-3.5 bg-surface-sub border-t border-brand-magenta/45 flex items-center justify-between gap-3 shrink-0">
+            <div className="text-xs sm:text-sm text-ink font-medium">
               Đã chọn{' '}
-              <span className="font-mono font-bold text-[#F9E8C4]">{selectedIds.length}</span> thành
+              <span className="font-mono font-bold text-ink-gold">{selectedIds.length}</span> thành
               viên
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#171A21] border border-[#262A34] text-xs font-medium text-[#9AA3B5] hover:text-[#F2F4F8] cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-3.5 rounded-xl bg-surface-card border border-line text-xs font-medium text-ink-muted hover:text-ink cursor-pointer whitespace-nowrap"
               >
                 Bỏ chọn
               </button>
@@ -1357,7 +1363,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
           onClick={() => !confirmBusy && setConfirmDialog(null)}
         >
           <div
-            className="w-full max-w-md bg-[#171A21] border border-[#262A34] rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-md bg-surface-card border border-line rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
@@ -1365,8 +1371,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 <AlertTriangle className="w-5 h-5 text-[#EF4444]" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-bold text-[#F2F4F8]">{confirmDialog.title}</h3>
-                <p className="text-xs text-[#9AA3B5] leading-relaxed">
+                <h3 className="text-base font-bold text-ink">{confirmDialog.title}</h3>
+                <p className="text-xs text-ink-muted leading-relaxed">
                   {confirmDialog.description}
                 </p>
               </div>
@@ -1377,7 +1383,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 type="button"
                 disabled={confirmBusy}
                 onClick={() => setConfirmDialog(null)}
-                className="min-h-[44px] px-4 rounded-xl bg-[#0F1115] border border-[#262A34] text-xs font-medium text-[#D5DCE8] hover:text-white cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-surface-sub border border-line text-xs font-medium text-ink-body hover:text-ink cursor-pointer"
               >
                 Hủy bỏ
               </button>
@@ -1403,13 +1409,15 @@ const SwipeableMemberRow: React.FC<{
   weather: WeatherData;
   todayDateKey: string;
   isProtected: boolean;
-  isCurrentUser: boolean;
+  isRootSelf: boolean;
+  isImpersonated: boolean;
+  hasActiveImpersonation: boolean;
   multiSelectMode: boolean;
   isSelected: boolean;
   isSwipedOpen: boolean;
   onSwipeOpenChange: (open: boolean) => void;
   onToggleSelect: () => void;
-  onSwitchMember: () => void;
+  onImpersonate: () => void;
   onEditTodaySteps: () => void;
   onEdit: () => void;
   onResetPin: () => void;
@@ -1421,13 +1429,15 @@ const SwipeableMemberRow: React.FC<{
   weather,
   todayDateKey,
   isProtected,
-  isCurrentUser,
+  isRootSelf,
+  isImpersonated,
+  hasActiveImpersonation,
   multiSelectMode,
   isSelected,
   isSwipedOpen,
   onSwipeOpenChange,
   onToggleSelect,
-  onSwitchMember,
+  onImpersonate,
   onEditTodaySteps,
   onEdit,
   onResetPin,
@@ -1567,12 +1577,14 @@ const SwipeableMemberRow: React.FC<{
         }}
         className={`relative z-10 p-3.5 sm:p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
           longPressArmed
-            ? 'bg-[#1D212B] border-[#E10E75]'
+            ? 'bg-surface-hover border-brand-magenta'
+            : isImpersonated
+            ? 'bg-surface-sub border-brand-magenta ring-1 ring-brand-magenta/40'
             : isSelected
-            ? 'bg-[#0F1115] border-[#00ADE3]'
-            : isCurrentUser
-            ? 'bg-[#0F1115] border-[#00ADE3]/50'
-            : 'bg-[#0F1115] border-[#262A34]'
+            ? 'bg-surface-sub border-brand-cyan'
+            : isRootSelf
+            ? 'bg-surface-sub border-brand-cyan/50'
+            : 'bg-surface-sub border-line'
         }`}
       >
         <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
@@ -1587,53 +1599,58 @@ const SwipeableMemberRow: React.FC<{
               title={isProtected ? 'Tài khoản gốc Alex được bảo vệ' : 'Chọn thành viên'}
             >
               {isProtected ? (
-                <Lock className="w-4 h-4 text-[#F9D00E]" />
+                <Lock className="w-4 h-4 text-brand-amber" />
               ) : isSelected ? (
-                <CheckSquare className="w-5 h-5 text-[#00ADE3]" />
+                <CheckSquare className="w-5 h-5 text-brand-cyan" />
               ) : (
-                <Square className="w-5 h-5 text-[#6B7280]" />
+                <Square className="w-5 h-5 text-ink-faint" />
               )}
             </button>
           )}
 
           <button
             type="button"
-            onClick={multiSelectMode ? onToggleSelect : onSwitchMember}
+            onClick={multiSelectMode ? onToggleSelect : onImpersonate}
             className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
           >
             <MemberAvatar member={member} size={40} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="text-sm font-semibold text-[#F2F4F8] truncate">
+                <span className="text-sm font-semibold text-ink truncate">
                   {member.name}
                 </span>
                 {roleLabel !== 'member' && (
-                  <span className="text-[11px] font-mono font-semibold text-[#E10E75]">
+                  <span className="text-[11px] font-mono font-semibold text-brand-magenta">
                     {roleLabel}
                   </span>
                 )}
                 {isProtected && (
-                  <span className="text-[11px] font-mono text-[#F9D00E] inline-flex items-center gap-1">
+                  <span className="text-[11px] font-mono text-brand-amber inline-flex items-center gap-1">
                     <Lock className="w-3 h-3" /> Admin Gốc
                   </span>
                 )}
                 {frozenToday && (
-                  <span className="text-[11px] font-mono text-[#00ADE3]">❄️ Đóng băng</span>
+                  <span className="text-[11px] font-mono text-brand-cyan">❄️ Đóng băng</span>
                 )}
-                {isCurrentUser && (
-                  <span className="text-[11px] font-mono text-[#00ADE3] inline-flex items-center gap-0.5">
+                {isImpersonated && (
+                  <span className="text-[11px] font-mono font-bold text-brand-magenta inline-flex items-center gap-0.5">
+                    <Eye className="w-3 h-3" /> Đang xem dưới quyền
+                  </span>
+                )}
+                {isRootSelf && !hasActiveImpersonation && (
+                  <span className="text-[11px] font-mono text-brand-cyan inline-flex items-center gap-0.5">
                     <Check className="w-3 h-3" /> Đang dùng
                   </span>
                 )}
               </div>
 
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#9AA3B5]">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-ink-muted">
                 <span
                   className={
                     hasAnomalousTodaySteps
-                      ? 'text-[#E10E75] font-bold'
+                      ? 'text-brand-magenta font-bold'
                       : member.todaySteps > 0
-                      ? 'text-[#00ADE3] font-semibold'
+                      ? 'text-brand-cyan font-semibold'
                       : ''
                   }
                 >
@@ -1645,7 +1662,7 @@ const SwipeableMemberRow: React.FC<{
                 <span aria-hidden="true">·</span>
                 <span>Base {member.week1Capacity.toLocaleString()}</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-[#F9D00E]">{member.baseCareerPts} PTS</span>
+                <span className="text-brand-amber">{member.baseCareerPts} PTS</span>
                 <span aria-hidden="true">·</span>
                 <span>Streak {member.streakDays}d</span>
                 {joinedFormatted && (
@@ -1657,7 +1674,7 @@ const SwipeableMemberRow: React.FC<{
                 {inRookieGrace && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[#8FC341]">🌱 Tân binh ({rookieDayNum}/3)</span>
+                    <span className="text-brand-green">🌱 Tân binh ({rookieDayNum}/3)</span>
                   </>
                 )}
               </div>
@@ -1666,10 +1683,35 @@ const SwipeableMemberRow: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+          {/* Admin Quick View-As / Impersonate button */}
+          {(!isRootSelf || hasActiveImpersonation) && (
+            <button
+              type="button"
+              onClick={onImpersonate}
+              className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                isImpersonated
+                  ? 'bg-brand-magenta text-white border-brand-magenta'
+                  : isRootSelf
+                  ? 'bg-brand-cyan text-white dark:text-[#0F1115] border-brand-cyan'
+                  : 'bg-brand-cyan/15 hover:bg-brand-cyan/25 border-brand-cyan/55 text-brand-cyan'
+              }`}
+              title={
+                isRootSelf
+                  ? 'Quay về tài khoản gốc Admin Alex'
+                  : `Xem và thao tác giao diện dưới quyền ${member.name} mà vẫn giữ nguyên phiên Admin Alex`
+              }
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isRootSelf ? '↩️ Về acc Alex' : isImpersonated ? 'Đang xem' : '👁️ Truy cập acc'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onEditTodaySteps}
-            className="min-h-[40px] px-2.5 rounded-xl bg-[#8FC341]/15 hover:bg-[#8FC341]/25 border border-[#8FC341]/55 text-xs font-semibold text-[#8FC341] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/55 text-xs font-semibold text-brand-green flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Sửa trực tiếp số bước hôm nay và tự động tính lại % Target + điểm PTS"
           >
             <Pencil className="w-3.5 h-3.5 shrink-0" />
@@ -1679,17 +1721,17 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onResetPin}
-            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#262A34] hover:border-[#F9D00E] text-xs font-medium text-[#D5DCE8] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-line hover:border-brand-amber text-xs font-medium text-ink-body flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Đặt lại Mã PIN 4 số"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#F9D00E] shrink-0" />
+            <KeyRound className="w-3.5 h-3.5 text-brand-amber shrink-0" />
             <span>PIN</span>
           </button>
 
           <button
             type="button"
             onClick={onResetPoints}
-            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:bg-[#1D212B] border border-[#F9D00E]/40 text-xs font-semibold text-[#F9D00E] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-brand-amber/40 text-xs font-semibold text-brand-amber flex items-center gap-1 cursor-pointer whitespace-nowrap"
             title="Reset điểm & đặt lại 3 ngày đầu tân binh cho riêng thành viên này"
           >
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
@@ -1699,7 +1741,7 @@ const SwipeableMemberRow: React.FC<{
           <button
             type="button"
             onClick={onEdit}
-            className="min-h-[40px] px-2.5 rounded-xl bg-[#171A21] hover:border-[#00ADE3] border border-[#262A34] text-xs font-medium text-[#D5DCE8] cursor-pointer whitespace-nowrap"
+            className="min-h-[40px] px-2.5 rounded-xl bg-surface-card hover:border-brand-cyan border border-line text-xs font-medium text-ink-body cursor-pointer whitespace-nowrap"
           >
             Sửa
           </button>

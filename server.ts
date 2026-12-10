@@ -16,7 +16,6 @@ const OCR_MODEL_CHAIN = [
   'gemini-3.5-flash-lite',
 ] as const;
 const SERVER_RETRY_DELAYS_MS = [0, 1500, 3000] as const;
-let keyRotationCursor = 0;
 
 interface OcrVerifyResponse {
   deviceType: 'watch_photo' | 'app_screenshot';
@@ -33,6 +32,8 @@ function sleep(ms: number): Promise<void> {
 function getGeminiApiKeys(): string[] {
   const rawCandidates: Array<string | undefined> = [
     process.env.GEMINI_API_KEY,
+    process.env.API_KEY_2,
+    process.env.API_KEY_3,
     process.env.GEMINI_API_KEY_2,
     process.env.GEMINI_API_KEY_3,
     process.env.GEMINI_API_KEY_4,
@@ -48,6 +49,15 @@ function getGeminiApiKeys(): string[] {
     keys.push(key);
   }
   return keys;
+}
+
+function fisherYatesShuffle<T>(items: readonly T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
@@ -312,10 +322,8 @@ async function createServer() {
         ],
       };
 
-      // Rotate starting key across requests so peak-hour traffic balances evenly across backup keys
-      const startIndex = keyRotationCursor % apiKeys.length;
-      keyRotationCursor = (keyRotationCursor + 1) % apiKeys.length;
-      const orderedKeys = [...apiKeys.slice(startIndex), ...apiKeys.slice(0, startIndex)];
+      // Fisher-Yates random shuffle per request so traffic balances 1/3 evenly across all keys even on cold starts
+      const orderedKeys = fisherYatesShuffle(apiKeys);
 
       const invalidKeyIndexes = new Set<number>();
       const unavailableModels = new Set<string>();

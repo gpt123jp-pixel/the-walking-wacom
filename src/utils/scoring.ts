@@ -568,57 +568,106 @@ export async function fetchBacNinhWeather(): Promise<WeatherData> {
   }
 }
 
+function isHeicOrHeifFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  if (
+    mime === 'image/heic' ||
+    mime === 'image/heif' ||
+    mime === 'image/heic-sequence' ||
+    mime === 'image/heif-sequence'
+  ) {
+    return true;
+  }
+  return /\.(heic|heif)$/i.test(file.name || '');
+}
+
+/**
+ * Decode any uploaded image file (including iPhone .HEIC / .HEIF) into a browser-renderable HTMLImageElement.
+ * Tries native decoding first (fast on iOS Safari), and falls back to lazy-loaded `heic2any`
+ * on browsers without native HEIC support (Chrome/Edge/Firefox/Android).
+ */
+async function loadNormalizedImage(file: File): Promise<HTMLImageElement> {
+  const loadFromBlob = (blob: Blob): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Image decode failed'));
+      };
+      img.src = objectUrl;
+    });
+
+  if (!isHeicOrHeifFile(file)) {
+    try {
+      return await loadFromBlob(file);
+    } catch {
+      // Some iOS browsers strip MIME type/extension on HEIC files — fall through to heic2any conversion
+    }
+  } else {
+    try {
+      return await loadFromBlob(file);
+    } catch {
+      // Browser lacks native HEIC decoding — convert via heic2any below
+    }
+  }
+
+  const heicModule = await import('heic2any');
+  const heic2any = heicModule.default;
+  const converted = await heic2any({
+    blob: file,
+    toType: 'image/jpeg',
+    quality: 0.92,
+  });
+  const jpegBlob = Array.isArray(converted) ? converted[0] : converted;
+  if (!(jpegBlob instanceof Blob)) {
+    throw new Error('Failed to convert HEIC image');
+  }
+  return loadFromBlob(jpegBlob);
+}
+
 /**
  * Tier 1 Image Compression (Avatar): 240x240px square cover crop, JPEG (~14KB - 22KB).
- * Releases offscreen canvas immediately after export.
+ * Supports all image formats including iPhone .HEIC/.HEIF and releases canvas immediately.
  */
-export function compressAvatarFile(
+export async function compressAvatarFile(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read avatar'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid avatar image'));
-      img.onload = () => {
-        const size = IMAGE_PIPELINE_LIMITS.avatarMaxSizePx;
-        const canvas = document.createElement('canvas');
-        try {
-          canvas.width = size;
-          canvas.height = size;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reject(new Error('Canvas unavailable'));
-            return;
-          }
-          const side = Math.min(img.width, img.height);
-          const sx = Math.floor((img.width - side) / 2);
-          const sy = Math.floor((img.height - side) / 2);
-          ctx.fillStyle = '#0F1115';
-          ctx.fillRect(0, 0, size, size);
-          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+  const img = await loadNormalizedImage(file);
+  const size = IMAGE_PIPELINE_LIMITS.avatarMaxSizePx;
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
 
-          let quality: number = IMAGE_PIPELINE_LIMITS.avatarInitialQuality;
-          let dataUrl = canvas.toDataURL('image/jpeg', quality);
-          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-          while (
-            sizeKB > IMAGE_PIPELINE_LIMITS.avatarMaxKB &&
-            quality > IMAGE_PIPELINE_LIMITS.avatarMinQuality
-          ) {
-            quality = Number((quality - 0.06).toFixed(2));
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-          }
-          resolve({ dataUrl, sizeKB, width: size, height: size });
-        } finally {
-          releaseCanvas(canvas);
-        }
-      };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
-  });
+    const side = Math.min(img.width, img.height);
+    const sx = Math.floor((img.width - side) / 2);
+    const sy = Math.floor((img.height - side) / 2);
+    ctx.fillStyle = '#0F1115';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+
+    let quality: number = IMAGE_PIPELINE_LIMITS.avatarInitialQuality;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+    while (
+      sizeKB > IMAGE_PIPELINE_LIMITS.avatarMaxKB &&
+      quality > IMAGE_PIPELINE_LIMITS.avatarMinQuality
+    ) {
+      quality = Number((quality - 0.06).toFixed(2));
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+      sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+    }
+    return { dataUrl, sizeKB, width: size, height: size };
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 /**
@@ -636,124 +685,148 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1024px,
- * image/jpeg quality 0.82 (~100KB - 180KB, avg ~120KB) so watch-face digits/footprint icons stay
- * razor-sharp while uploading rapidly over 4G and staying far below Vercel's 4.5MB body limit.
+ * Step 1 (AI Vision OCR input): Normalize ANY image format (including iPhone .HEIC/.HEIF)
+ * via <canvas> into standardized image/jpeg (maxWidth 1024px, quality 0.85) so watch-face
+ * digits/footprint icons stay razor-sharp while uploading rapidly over 4G.
  */
-export function compressForAiVision(
+export async function compressForAiVision(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const targetW = Math.max(1, Math.round(img.width * scale));
-        const targetH = Math.max(1, Math.round(img.height * scale));
+  const img = await loadNormalizedImage(file);
+  const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
+  const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+  const targetW = Math.max(1, Math.round(img.width * scale));
+  const targetH = Math.max(1, Math.round(img.height * scale));
 
-        const canvas = document.createElement('canvas');
-        try {
-          canvas.width = targetW;
-          canvas.height = targetH;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reject(new Error('Canvas unavailable'));
-            return;
-          }
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
 
-          ctx.fillStyle = '#0F1115';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#0F1115';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
 
-          let quality: number = IMAGE_PIPELINE_LIMITS.aiVisionInitialQuality;
-          let dataUrl = canvas.toDataURL('image/jpeg', quality);
-          let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+    let quality: number = IMAGE_PIPELINE_LIMITS.aiVisionInitialQuality;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
 
-          while (
-            sizeKB > IMAGE_PIPELINE_LIMITS.aiVisionMaxKB &&
-            quality > IMAGE_PIPELINE_LIMITS.aiVisionMinQuality
-          ) {
-            quality = Math.max(
-              IMAGE_PIPELINE_LIMITS.aiVisionMinQuality,
-              Number((quality - 0.04).toFixed(2))
-            );
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
-          }
+    while (
+      sizeKB > IMAGE_PIPELINE_LIMITS.aiVisionMaxKB &&
+      quality > IMAGE_PIPELINE_LIMITS.aiVisionMinQuality
+    ) {
+      quality = Math.max(
+        IMAGE_PIPELINE_LIMITS.aiVisionMinQuality,
+        Number((quality - 0.04).toFixed(2))
+      );
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+      sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+    }
 
-          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
-        } finally {
-          releaseCanvas(canvas);
+    return { dataUrl, sizeKB, width: targetW, height: targetH };
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+/**
+ * Auto-Zoom Watch-Face Cropper:
+ * Crops the centered 65% region (where the smartwatch dial sits) and upscales crisply
+ * to high-res JPEG so tiny digits glued to footprint icons (e.g. 👣6517) become large & unmistakable.
+ */
+export function cropCenterWatchFace(
+  imageDataUrl: string,
+  cropRatio: number = 0.65
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(null);
+    img.onload = () => {
+      const clampedRatio = Math.max(0.4, Math.min(0.85, cropRatio));
+      const cropW = Math.max(1, Math.round(img.width * clampedRatio));
+      const cropH = Math.max(1, Math.round(img.height * clampedRatio));
+      const sx = Math.max(0, Math.round((img.width - cropW) / 2));
+      const sy = Math.max(0, Math.round((img.height - cropH) / 2));
+
+      // Scale zoomed watch dial cleanly up to ~900px wide (capped at 1024px) for sharp AI Vision digits
+      const targetW = Math.min(1024, Math.max(768, cropW));
+      const targetH = Math.max(1, Math.round((cropH / cropW) * targetW));
+
+      const canvas = document.createElement('canvas');
+      try {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
         }
-      };
-      img.src = reader.result as string;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.fillStyle = '#0F1115';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, targetW, targetH);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        resolve({ dataUrl, width: targetW, height: targetH });
+      } finally {
+        releaseCanvas(canvas);
+      }
     };
-    reader.readAsDataURL(file);
+    img.src = imageDataUrl;
   });
 }
 
 /**
  * General HTML5 <canvas> compressor safe for 4G & Cloud Firestore (<1MB doc limit).
- * Releases offscreen canvas immediately after export.
+ * Supports all image formats including iPhone .HEIC/.HEIF and releases canvas immediately.
  */
-export function compressImageFile(
+export async function compressImageFile(
   file: File,
   maxWidth: number = IMAGE_PIPELINE_LIMITS.firestoreProofMaxWidthPx,
   targetKB: number = IMAGE_PIPELINE_LIMITS.firestoreProofTargetKB,
   initialQuality: number = IMAGE_PIPELINE_LIMITS.firestoreProofInitialQuality
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const targetW = Math.max(1, Math.round(img.width * scale));
-        const targetH = Math.max(1, Math.round(img.height * scale));
+  const img = await loadNormalizedImage(file);
+  const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+  const targetW = Math.max(1, Math.round(img.width * scale));
+  const targetH = Math.max(1, Math.round(img.height * scale));
 
-        const canvas = document.createElement('canvas');
-        try {
-          canvas.width = targetW;
-          canvas.height = targetH;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reject(new Error('Canvas unavailable'));
-            return;
-          }
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
 
-          ctx.fillStyle = '#0F1115';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#0F1115';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
 
-          let quality = initialQuality;
-          let dataUrl = canvas.toDataURL('image/jpeg', quality);
-          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+    let quality = initialQuality;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
 
-          while (
-            sizeKB > targetKB &&
-            quality > IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality
-          ) {
-            quality = Math.max(
-              IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality,
-              Number((quality - 0.06).toFixed(2))
-            );
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-          }
+    while (
+      sizeKB > targetKB &&
+      quality > IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality
+    ) {
+      quality = Math.max(
+        IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality,
+        Number((quality - 0.06).toFixed(2))
+      );
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+      sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+    }
 
-          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
-        } finally {
-          releaseCanvas(canvas);
-        }
-      };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
-  });
+    return { dataUrl, sizeKB, width: targetW, height: targetH };
+  } finally {
+    releaseCanvas(canvas);
+  }
 }

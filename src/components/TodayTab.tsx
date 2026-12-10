@@ -103,6 +103,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const [proofSizeKB, setProofSizeKB] = useState<number | undefined>(member.todayProofSizeKB);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isScanningOcr, setIsScanningOcr] = useState(false);
+  const [ocrStatusText, setOcrStatusText] = useState<string>('');
   const [ocrResult, setOcrResult] = useState<OcrVerificationResult | null>(() =>
     member.todayOcrDateStatus
       ? {
@@ -239,6 +240,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     if (isScanningAiRef.current) return;
     isScanningAiRef.current = true;
     setIsScanningOcr(true);
+    setOcrStatusText('Đang gửi ảnh JPEG 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...');
     setOcrResult(null);
     setOcrDetectedSteps(null);
     setOcrFailedUnreadable(false);
@@ -249,6 +251,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
         imageDataUrl: aiImageDataUrl,
         todayDate: localTime.dateKey,
         timezone: weather.timezone,
+        onStatusChange: (msg) => setOcrStatusText(msg),
       });
       setOcrResult(verification);
       if (verification.aiUnavailable) {
@@ -271,6 +274,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     } finally {
       isScanningAiRef.current = false;
       setIsScanningOcr(false);
+      setOcrStatusText('');
     }
   };
 
@@ -702,7 +706,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.heic,.heif"
                   disabled={isCompressing || isScanningOcr}
                   onChange={handleFileChange}
                   className="hidden"
@@ -757,7 +761,10 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     {isScanningOcr ? (
                       <div className="p-2.5 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 text-xs text-brand-cyan flex items-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>Đang gửi ảnh 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
+                        <span>
+                          {ocrStatusText ||
+                            'Đang gửi ảnh JPEG 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...'}
+                        </span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
                       <div className="p-3 rounded-xl bg-brand-amber/12 border border-brand-amber/45 text-xs text-ink-gold space-y-2.5">

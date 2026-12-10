@@ -1,5 +1,5 @@
 import { OcrDateStatus, OcrDeviceType, OcrVerificationResult } from '../types/wacom';
-import { releaseCanvas } from './scoring';
+import { cropCenterWatchFace, releaseCanvas } from './scoring';
 
 export const AI_DISCONNECTED_PREFIX = '⚠️ Mất kết nối AI';
 
@@ -747,67 +747,127 @@ async function runLocalAppScreenshotOcr(params: {
   }
 }
 
+function parseGeminiOcrData(data: Partial<OcrVerificationResult>): OcrVerificationResult {
+  const deviceType: OcrDeviceType =
+    data.deviceType === 'watch_photo' || data.deviceType === 'app_screenshot'
+      ? data.deviceType
+      : 'app_screenshot';
+
+  const steps =
+    typeof data.steps === 'number' && Number.isFinite(data.steps) && data.steps > 0
+      ? Math.round(data.steps)
+      : null;
+
+  const dateStatus: OcrDateStatus =
+    data.dateStatus === 'MATCH' ||
+    data.dateStatus === 'MISMATCH' ||
+    data.dateStatus === 'UNREADABLE'
+      ? data.dateStatus
+      : 'UNREADABLE';
+
+  const detectedDateText =
+    typeof data.detectedDateText === 'string' ? data.detectedDateText.trim() : '';
+
+  const confidence =
+    typeof data.confidence === 'number' && Number.isFinite(data.confidence)
+      ? Math.max(0, Math.min(1, data.confidence))
+      : 0.9;
+
+  return {
+    deviceType,
+    steps,
+    detectedDateText,
+    dateStatus,
+    confidence,
+    source: 'gemini',
+    aiUnavailable: false,
+  };
+}
+
+function getImageAspectRatio(imageDataUrl: string): Promise<number> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(1);
+    img.onload = () => resolve(img.width > 0 ? img.height / img.width : 1);
+    img.src = imageDataUrl;
+  });
+}
+
+async function callGeminiWithSilentRetry(params: {
+  imageDataUrl: string;
+  todayDate: string;
+  timezone: string;
+}): Promise<GeminiFetchResult> {
+  let attemptResult = await callGeminiOcrOnce(params);
+
+  // Silent client-side backoff retry:
+  // - On transient network / 502 / 504: up to 2 silent retries (1.5s -> 3s)
+  // - On 429 / 503 (server already ran multi-key + model fallback rounds): 1 brief retry after 1.5s
+  if (!attemptResult.ok && attemptResult.retryable) {
+    const retryDelays =
+      attemptResult.status === 429 || attemptResult.status === 503 ? [1500] : [1500, 3000];
+    for (const delayMs of retryDelays) {
+      await sleep(delayMs);
+      attemptResult = await callGeminiOcrOnce(params);
+      if (attemptResult.ok || !attemptResult.retryable) break;
+    }
+  }
+  return attemptResult;
+}
+
 async function executeVerificationFlow(params: {
   imageDataUrl: string;
   todayDate: string;
   timezone: string;
+  onStatusChange?: (statusText: string) => void;
 }): Promise<OcrVerificationResult> {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
   let lastErrorDetail = 'Lỗi mạng: Thiết bị đang ngoại tuyến';
 
   if (isOnline) {
-    let attemptResult = await callGeminiOcrOnce(params);
-
-    // Silent client-side backoff retry:
-    // - On transient network / 502 / 504: up to 2 silent retries (1.5s -> 3s)
-    // - On 429 / 503 (server already ran multi-key + model fallback rounds): 1 brief retry after 1.5s
-    if (!attemptResult.ok && attemptResult.retryable) {
-      const retryDelays =
-        attemptResult.status === 429 || attemptResult.status === 503 ? [1500] : [1500, 3000];
-      for (const delayMs of retryDelays) {
-        await sleep(delayMs);
-        attemptResult = await callGeminiOcrOnce(params);
-        if (attemptResult.ok || !attemptResult.retryable) break;
-      }
-    }
+    const attemptResult = await callGeminiWithSilentRetry(params);
 
     if (attemptResult.ok && attemptResult.data) {
-      const data = attemptResult.data;
-      const deviceType: OcrDeviceType =
-        data.deviceType === 'watch_photo' || data.deviceType === 'app_screenshot'
-          ? data.deviceType
-          : 'app_screenshot';
+      const firstResult = parseGeminiOcrData(attemptResult.data);
 
-      const steps =
-        typeof data.steps === 'number' && Number.isFinite(data.steps) && data.steps > 0
-          ? Math.round(data.steps)
-          : null;
+      // AUTO-ZOOM PASS 2 (Smartwatch Center 65% Crop):
+      // If Pass 1 returns steps: null on a smartwatch photo (or camera aspect ratio < 1.38),
+      // crop the centered 65% watch-dial area and rescan once so tiny footprint digits (e.g. 👣6517) are read accurately.
+      if (firstResult.steps === null) {
+        const aspectHOverW = await getImageAspectRatio(params.imageDataUrl);
+        const likelyWatchPhoto = firstResult.deviceType === 'watch_photo' || aspectHOverW < 1.38;
 
-      const dateStatus: OcrDateStatus =
-        data.dateStatus === 'MATCH' ||
-        data.dateStatus === 'MISMATCH' ||
-        data.dateStatus === 'UNREADABLE'
-          ? data.dateStatus
-          : 'UNREADABLE';
+        if (likelyWatchPhoto) {
+          params.onStatusChange?.(
+            'Đang tự động phóng to vùng mặt đồng hồ (65% trung tâm) để quét lại số bước...'
+          );
+          const zoomed = await cropCenterWatchFace(params.imageDataUrl, 0.65);
+          if (zoomed?.dataUrl) {
+            const zoomAttempt = await callGeminiWithSilentRetry({
+              imageDataUrl: zoomed.dataUrl,
+              todayDate: params.todayDate,
+              timezone: params.timezone,
+            });
+            if (zoomAttempt.ok && zoomAttempt.data) {
+              const zoomedResult = parseGeminiOcrData(zoomAttempt.data);
+              if (zoomedResult.steps !== null && zoomedResult.steps > 0) {
+                const useZoomDate = zoomedResult.dateStatus !== 'UNREADABLE';
+                return {
+                  ...zoomedResult,
+                  deviceType: 'watch_photo',
+                  detectedDateText: useZoomDate
+                    ? zoomedResult.detectedDateText
+                    : firstResult.detectedDateText,
+                  dateStatus: useZoomDate ? zoomedResult.dateStatus : firstResult.dateStatus,
+                };
+              }
+            }
+          }
+        }
+      }
 
-      const detectedDateText =
-        typeof data.detectedDateText === 'string' ? data.detectedDateText.trim() : '';
-
-      const confidence =
-        typeof data.confidence === 'number' && Number.isFinite(data.confidence)
-          ? Math.max(0, Math.min(1, data.confidence))
-          : 0.9;
-
-      return {
-        deviceType,
-        steps,
-        detectedDateText,
-        dateStatus,
-        confidence,
-        source: 'gemini',
-        aiUnavailable: false,
-      };
+      return firstResult;
     }
 
     lastErrorDetail = attemptResult.errorDetail || 'Lỗi không xác định từ máy chủ AI';
@@ -843,6 +903,7 @@ async function executeVerificationFlow(params: {
 /**
  * Primary Gemini Vision OCR via `/api/ocr/verify-steps`:
  * - Guarantees strictly 1 network request per image payload via in-flight deduplication.
+ * - Auto-zooms the centered 65% watch-face region and rescans once if pass 1 returns steps: null.
  * - Server rotates backup API keys + lighter models + silent retries on 429/503.
  * - Client performs silent backoff retries and smartly falls back to local OCR for phone health
  *   app screenshots while locking physical watch photos to prevent clock/date digit merging.
@@ -851,6 +912,7 @@ export function verifyStepScreenshot(params: {
   imageDataUrl: string;
   todayDate: string; // YYYY-MM-DD
   timezone: string;
+  onStatusChange?: (statusText: string) => void;
 }): Promise<OcrVerificationResult> {
   const fingerprint = computePayloadFingerprint(params.imageDataUrl, params.todayDate);
   if (inFlightScanPromise && inFlightScanKey === fingerprint) {

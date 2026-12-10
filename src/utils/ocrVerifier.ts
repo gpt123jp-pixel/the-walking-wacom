@@ -11,6 +11,27 @@ interface GeminiFetchResult {
   data?: Partial<OcrVerificationResult>;
 }
 
+interface OcrLineRecord {
+  raw: string;
+  norm: string;
+  y0: number;
+  y1: number;
+  height: number;
+}
+
+interface HeroCandidate {
+  value: number;
+  lineIndex: number;
+  y0: number;
+  height: number;
+  hasStepLabel: boolean;
+  hasSeparator: boolean;
+}
+
+// Module-level deduplication lock: guarantees strictly 1 network request per image payload
+let inFlightScanKey: string | null = null;
+let inFlightScanPromise: Promise<OcrVerificationResult> | null = null;
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -21,6 +42,14 @@ function stripDiacritics(input: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D');
+}
+
+function computePayloadFingerprint(imageDataUrl: string, todayDate: string): string {
+  const len = imageDataUrl.length;
+  const head = imageDataUrl.slice(0, 64);
+  const mid = imageDataUrl.slice(Math.floor(len / 2), Math.floor(len / 2) + 48);
+  const tail = imageDataUrl.slice(-48);
+  return `${todayDate}:${len}:${head}:${mid}:${tail}`;
 }
 
 function formatHttpErrorDetail(status: number, rawBodyText: string): string {
@@ -47,10 +76,20 @@ function formatHttpErrorDetail(status: number, rawBodyText: string): string {
   if (status === 413 || combinedUpper.includes('PAYLOAD_TOO_LARGE') || combinedUpper.includes('TOO LARGE')) {
     return 'Lỗi 413: Ảnh vượt giới hạn dung lượng';
   }
-  if (status === 429 || combinedUpper.includes('RATE_LIMITED') || combinedUpper.includes('RESOURCE_EXHAUSTED') || combinedUpper.includes('QUOTA')) {
+  if (
+    status === 429 ||
+    combinedUpper.includes('RATE_LIMITED') ||
+    combinedUpper.includes('RESOURCE_EXHAUSTED') ||
+    combinedUpper.includes('QUOTA')
+  ) {
     return 'Lỗi 429: Quá tải lượt gọi';
   }
-  if (status === 403 || status === 401 || serverCode === 'INVALID_API_KEY' || combinedUpper.includes('API_KEY_INVALID')) {
+  if (
+    status === 403 ||
+    status === 401 ||
+    serverCode === 'INVALID_API_KEY' ||
+    combinedUpper.includes('API_KEY_INVALID')
+  ) {
     return `Lỗi ${status}: API Key không hợp lệ`;
   }
   if (status === 404) {
@@ -66,9 +105,7 @@ function formatHttpErrorDetail(status: number, rawBodyText: string): string {
     return `Lỗi ${status}: Máy chủ AI phản hồi quá chậm`;
   }
 
-  const shortReason = serverError
-    ? serverError.slice(0, 68)
-    : 'Lỗi máy chủ xử lý AI';
+  const shortReason = serverError ? serverError.slice(0, 68) : 'Lỗi máy chủ xử lý AI';
   return `Lỗi ${status || 500}: ${shortReason}`;
 }
 
@@ -78,7 +115,7 @@ async function callGeminiOcrOnce(params: {
   timezone: string;
 }): Promise<GeminiFetchResult> {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
   try {
     const res = await fetch('/api/ocr/verify-steps', {
       method: 'POST',
@@ -127,7 +164,7 @@ async function callGeminiOcrOnce(params: {
 /**
  * Preprocess dark-mode fitness app screenshots (e.g., Garmin Connect / Samsung Health dark theme)
  * by inverting luminance & boosting contrast on an offscreen canvas so Tesseract reads white-on-black
- * digits like "5.891" and "4.560" accurately.
+ * digits like "6.517", "5.891", and "4.700" cleanly.
  */
 function preprocessForLocalAppOcr(
   imageDataUrl: string
@@ -136,7 +173,7 @@ function preprocessForLocalAppOcr(
     const img = new Image();
     img.onerror = () => resolve({ canvasDataUrl: imageDataUrl, width: 0, height: 0 });
     img.onload = () => {
-      const maxW = 1100;
+      const maxW = 1024;
       const scale = img.width > maxW ? maxW / img.width : 1;
       const w = Math.max(1, Math.round(img.width * scale));
       const h = Math.max(1, Math.round(img.height * scale));
@@ -156,7 +193,7 @@ function preprocessForLocalAppOcr(
         const pixels = imageData.data;
 
         let lumaSum = 0;
-        const sampleStep = 16; // sample every 4th pixel
+        const sampleStep = 16;
         let sampleCount = 0;
         for (let i = 0; i < pixels.length; i += sampleStep) {
           lumaSum += 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
@@ -165,12 +202,10 @@ function preprocessForLocalAppOcr(
         const avgLuma = sampleCount > 0 ? lumaSum / sampleCount : 128;
         const isDarkTheme = avgLuma < 115;
 
-        // Convert to high-contrast grayscale (and invert dark-mode screenshots so text is dark on light)
         for (let i = 0; i < pixels.length; i += 4) {
           let gray = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
           if (isDarkTheme) gray = 255 - gray;
-          // Gentle contrast boost around midpoint
-          gray = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
+          gray = Math.max(0, Math.min(255, (gray - 128) * 1.4 + 128));
           pixels[i] = gray;
           pixels[i + 1] = gray;
           pixels[i + 2] = gray;
@@ -190,9 +225,21 @@ function preprocessForLocalAppOcr(
   });
 }
 
+/**
+ * Normalize spaced thousand separators produced by Tesseract on bold white app fonts
+ * (e.g. "6 . 517" or "6, 517" -> "6.517", standalone "6 517" -> "6.517").
+ */
+function normalizeThousandSpacing(line: string): string {
+  const tightened = line.replace(/(\d{1,2})\s*([.,])\s*(\d{3})(?=$|[^\d])/g, '$1$2$3');
+  if (/^[^\da-z]*\d{1,2}\s+\d{3}[^\da-z]*$/i.test(tightened)) {
+    return tightened.replace(/(\d{1,2})\s+(\d{3})/, '$1.$2');
+  }
+  return tightened;
+}
+
 function parseStepIntegerToken(raw: string): number | null {
   const cleaned = raw.trim();
-  // Formatted thousands: 5.891, 5,891, 12.450, 100.000
+  // Formatted thousands: 6.517, 5,891, 12.450, 100.000
   if (/^\d{1,3}(?:[.,]\d{3})+$/.test(cleaned)) {
     const val = parseInt(cleaned.replace(/[.,]/g, ''), 10);
     return val >= 100 && val <= 100000 ? val : null;
@@ -206,14 +253,19 @@ function parseStepIntegerToken(raw: string): number | null {
 }
 
 /**
- * Determine whether OCR text unmistakably belongs to a mobile fitness app screenshot
- * (Garmin Connect, Samsung Health, Apple Health, Mi Fitness, Huawei Health, Zepp, Google Fit, Strava).
- * Physical smartwatch photos do NOT match these rich app UI strings, keeping them safely protected
- * from clock/date digit concatenation.
+ * Classify Phone Health App Screenshot (Case A) vs Physical Watch Photo (Case B).
+ * - Phone health app screenshots (Garmin Connect, Samsung Health, Apple Health, Mi Fitness,
+ *   Huawei Health, Zepp, Strava, Google Fit) carry rich app UI labels and tall portrait ratios.
+ * - Physical smartwatch/fitness-band photos (GARMIN bezel, VO2, stacked watch clock, square/camera ratio)
+ *   are strictly blocked from local OCR so hours/dates are never concatenated into fake steps.
  */
-function isMobileFitnessAppText(normalizedLower: string, aspectRatioHOverW: number): boolean {
-  const strongPhrases = [
+function classifyLocalScreenshotType(
+  normalizedLower: string,
+  aspectRatioHOverW: number
+): 'app_screenshot' | 'watch_photo' {
+  const strongAppPhrases = [
     'muc tieu hang ngay',
+    'muc tieu',
     'dong thoi gian',
     'diem noi bat',
     'daily goal',
@@ -226,13 +278,35 @@ function isMobileFitnessAppText(normalizedLower: string, aspectRatioHOverW: numb
     'google fit',
     'trung binh',
     'khoang cach',
-    'muc tieu',
     '% goal',
+    '% target',
     'highlights',
     'steps today',
+    '1d 7ng',
+    '7ng 4t',
+    '4t 1n',
   ];
-  for (const phrase of strongPhrases) {
-    if (normalizedLower.includes(phrase)) return true;
+
+  const hasStrongAppUi =
+    strongAppPhrases.some((phrase) => normalizedLower.includes(phrase)) ||
+    /\d{1,3}\s*%\s*m[uo]c\s*ti/.test(normalizedLower);
+
+  if (hasStrongAppUi) {
+    return 'app_screenshot';
+  }
+
+  // Case B — Physical watch face / bezel markers without mobile app chrome
+  const hasWatchHardwareMarkers =
+    /\b(vo2|forerunner|fenix|instinct|coros|amazfit|epix)\b/.test(normalizedLower) ||
+    (/\bgarmin\b/.test(normalizedLower) && !normalizedLower.includes('connect'));
+
+  if (hasWatchHardwareMarkers) {
+    return 'watch_photo';
+  }
+
+  // Camera photos of watches are usually square/4:3/landscape (< 1.35)
+  if (aspectRatioHOverW > 0 && aspectRatioHOverW < 1.32) {
+    return 'watch_photo';
   }
 
   const secondaryMarkers = [
@@ -251,17 +325,31 @@ function isMobileFitnessAppText(normalizedLower: string, aspectRatioHOverW: numb
     'km',
     'phut',
   ];
+
   let hitCount = 0;
   for (const marker of secondaryMarkers) {
     const re = new RegExp(`(?:^|[^a-z])${marker.replace(/\s+/g, '\\s+')}(?:$|[^a-z])`, 'i');
     if (re.test(normalizedLower)) hitCount += 1;
   }
+  // Also count Tesseract Vietnamese-in-eng variants of "Hôm nay" ("hém nay", "h6m nay")
+  if (/\bh[o0e6au]m\s+nay\b/.test(normalizedLower) && !normalizedLower.includes('hom nay')) {
+    hitCount += 1;
+  }
 
-  // Phone screenshots are tall portrait (>= 1.35) and carry at least 2 fitness app markers
-  if (aspectRatioHOverW >= 1.35 && hitCount >= 2) return true;
-  return hitCount >= 3;
+  if (aspectRatioHOverW >= 1.35 && hitCount >= 2) {
+    return 'app_screenshot';
+  }
+  if (hitCount >= 3) {
+    return 'app_screenshot';
+  }
+
+  return 'watch_photo';
 }
 
+/**
+ * Local Rule 3: Match visible date / "Hôm nay" / "Today" / DD/MM / DD-MM / "DD thg MM" / "Mon DD"
+ * against todayDate (YYYY-MM-DD in TP. Bắc Ninh GMT+7).
+ */
 function detectDateFromAppText(
   normalizedLower: string,
   todayDate: string
@@ -270,47 +358,86 @@ function detectDateFromAppText(
   const todayMonth = Number(monthStr);
   const todayDay = Number(dayStr);
 
-  if (/\b(hom nay|today)\b/.test(normalizedLower)) {
+  // Match "Hôm nay" (including common Tesseract 'eng' OCR diacritic variants like Hém/H6m nay) & "Today"
+  if (/\b(h[o0e6au]m\s+nay|today)\b/.test(normalizedLower)) {
+    const isTodayEn = /\btoday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+nay\b/.test(normalizedLower);
     return {
-      detectedDateText: normalizedLower.includes('hom nay') ? 'Hôm nay' : 'Today',
+      detectedDateText: isTodayEn ? 'Today' : 'Hôm nay',
       dateStatus: 'MATCH',
     };
   }
-  if (/\b(hom qua|yesterday)\b/.test(normalizedLower)) {
+  if (/\b(h[o0e6au]m\s+qua|yesterday)\b/.test(normalizedLower)) {
+    const isYesterdayEn =
+      /\byesterday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+qua\b/.test(normalizedLower);
     return {
-      detectedDateText: normalizedLower.includes('hom qua') ? 'Hôm qua' : 'Yesterday',
+      detectedDateText: isYesterdayEn ? 'Yesterday' : 'Hôm qua',
       dateStatus: 'MISMATCH',
     };
   }
 
-  // Remove metric units like "3.16 km" or "4,0 km" before scanning calendar dates
-  const withoutMetrics = normalizedLower.replace(/\d+[.,]\d+\s*(km|m|kcal|calo|cal|%)/g, ' ');
+  // Strip distance/metric decimals ("3.16 km", "4,0 km") and step fractions ("4.060/10.000") before date parsing
+  const withoutMetrics = normalizedLower
+    .replace(/\d+[.,]\d+\s*(km|m|kcal|calo|cal|%)/g, ' ')
+    .replace(/\d{1,3}[.,]\d{3}\s*\/\s*\d{1,3}[.,]\d{3}/g, ' ')
+    .replace(/\b\d{3,6}\s*\/\s*\d{3,6}\b/g, ' ');
 
-  // Vietnamese "9 thg 12" or "09 thang 12"
-  const viDateMatch = /(\d{1,2})\s*(?:thg|thang)\s*(\d{1,2})/.exec(withoutMetrics);
+  // Vietnamese: "10 thg 12", "10 thang 12" (plus OCR typo "th9" / "thq")
+  const viDateMatch = /(\d{1,2})\s*(?:th[gq9]|thang)\s*(\d{1,2})/.exec(withoutMetrics);
   if (viDateMatch) {
     const d = Number(viDateMatch[1]);
     const m = Number(viDateMatch[2]);
     if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
       return {
-        detectedDateText: `${d}/${m}`,
+        detectedDateText: `${d} thg ${m}`,
         dateStatus: d === todayDay && m === todayMonth ? 'MATCH' : 'MISMATCH',
       };
     }
   }
 
-  // Explicit DD/MM or MM/DD (ignoring step fractions like 5.662/10.000)
-  const slashMatch = /(?:^|[^0-9.])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?=$|[^0-9.])/.exec(
+  // English month names: "Dec 10", "10 Dec", "December 10"
+  const monthNames = [
+    ['jan', 'january'],
+    ['feb', 'february'],
+    ['mar', 'march'],
+    ['apr', 'april'],
+    ['may'],
+    ['jun', 'june'],
+    ['jul', 'july'],
+    ['aug', 'august'],
+    ['sep', 'sept', 'september'],
+    ['oct', 'october'],
+    ['nov', 'november'],
+    ['dec', 'december'],
+  ];
+  for (let mIdx = 0; mIdx < monthNames.length; mIdx += 1) {
+    const mPattern = monthNames[mIdx].join('|');
+    const enMatchA = new RegExp(`\\b(?:${mPattern})\\.?\\s+(\\d{1,2})\\b`).exec(withoutMetrics);
+    const enMatchB = new RegExp(`\\b(\\d{1,2})\\s+(?:${mPattern})\\.?\\b`).exec(withoutMetrics);
+    const enMatch = enMatchA || enMatchB;
+    if (enMatch) {
+      const d = Number(enMatch[1]);
+      const m = mIdx + 1;
+      if (d >= 1 && d <= 31) {
+        return {
+          detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
+          dateStatus: d === todayDay && m === todayMonth ? 'MATCH' : 'MISMATCH',
+        };
+      }
+    }
+  }
+
+  // Explicit DD/MM, MM/DD, DD-MM, MM-DD (2-digit day/month only)
+  const sepMatch = /(?:^|[^0-9.])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?=$|[^0-9.])/.exec(
     withoutMetrics
   );
-  if (slashMatch) {
-    const a = Number(slashMatch[1]);
-    const b = Number(slashMatch[2]);
-    if (a >= 1 && a <= 31 && b >= 1 && b <= 31) {
+  if (sepMatch) {
+    const a = Number(sepMatch[1]);
+    const b = Number(sepMatch[2]);
+    if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && (a <= 12 || b <= 12)) {
       const isMatch =
         (a === todayDay && b === todayMonth) || (a === todayMonth && b === todayDay);
       return {
-        detectedDateText: slashMatch[0].trim(),
+        detectedDateText: `${sepMatch[1]}/${sepMatch[2]}`,
         dateStatus: isMatch ? 'MATCH' : 'MISMATCH',
       };
     }
@@ -319,26 +446,33 @@ function detectDateFromAppText(
   return { detectedDateText: '', dateStatus: 'UNREADABLE' };
 }
 
-function extractStepsFromAppText(rawText: string): number | null {
-  const rawLines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const normLines = rawLines.map((l) => stripDiacritics(l).toLowerCase());
-  const fullNorm = normLines.join('\n');
-
-  // Stop scanning below chart timeline / highlights section for hero step ring
+/**
+ * Local Rules 1 & 2 for Phone Health App Screenshots:
+ * - Strictly excludes noise numbers (km, m, calo, kcal, phút, %, clocks, dates, /10.000 denominators,
+ *   "Còn ... bước", "mục tiêu", "trung bình", "7 ngày qua", chart axis ticks).
+ * - Handles vertically stacked ring pairs (Garmin Connect, Huawei Health, Zepp) using bounding-box
+ *   vertical order + font height + bidirectional "% mục tiêu" cross-validation so e.g. 6.517 (top)
+ *   is ALWAYS chosen over 4.700 (bottom suggested goal).
+ */
+function extractStepsFromAppLines(lines: OcrLineRecord[], imgHeight: number): number | null {
   const isExcludedLine = (line: string): boolean =>
-    /\b(trung binh|average|avg|7 ngay|last 7|per day|mot ngay trong|truoc do|previous|diem noi bat|highlights|con\s+\d|remaining)\b/.test(
+    /\b(trung binh|average|avg|7 ngay|last 7|per day|mot ngay trong|truoc do|previous|diem noi bat|highlights|con\s+\d|con lai|remaining)\b/.test(
       line
     );
 
-  // 1. Fraction pattern: "5.662/10.000" (Samsung Health / Mi Fitness) -> take ONLY numerator before "/"
-  for (const line of normLines) {
-    if (isExcludedLine(line)) continue;
+  // Exclude top phone status bar (clock, battery %, signal icons in top ~5.5% of screen)
+  const contentLines = lines.filter((line, idx) => {
+    if (imgHeight > 0 && line.y1 > 0 && line.y1 < imgHeight * 0.055) return false;
+    if (idx === 0 && /\b\d{1,2}:\d{2}\b/.test(line.norm)) return false;
+    return true;
+  });
+
+  // 1. Fraction pattern: "4.060/10.000" or "5.662 / 10.000" -> ALWAYS take ONLY numerator BEFORE "/"
+  for (const line of contentLines) {
+    if (isExcludedLine(line.norm)) continue;
+    const normalizedLine = normalizeThousandSpacing(line.norm);
     const fracMatch = /(\d{1,3}(?:[.,]\d{3})+|\d{3,6})\s*\/\s*(\d{1,3}(?:[.,]\d{3})+|\d{3,6})/.exec(
-      line
+      normalizedLine
     );
     if (fracMatch) {
       const numerator = parseStepIntegerToken(fracMatch[1]);
@@ -346,12 +480,14 @@ function extractStepsFromAppText(rawText: string): number | null {
     }
   }
 
-  // 2. Apple Health "TONG" / "TOTAL" hero number (strictly ignoring Highlights/averages)
-  for (let i = 0; i < normLines.length; i += 1) {
-    if (/\b(tong|total)\b/.test(normLines[i]) && !isExcludedLine(normLines[i])) {
-      for (let j = i; j <= Math.min(i + 2, normLines.length - 1); j += 1) {
-        if (isExcludedLine(normLines[j])) break;
-        const cleaned = normLines[j].replace(/\b\d{1,2}:\d{2}\b/g, ' ');
+  // 2. Apple Health "TỔNG" / "TOTAL" hero number (strictly ignoring Highlights/averages)
+  for (let i = 0; i < contentLines.length; i += 1) {
+    if (/\b(tong|total)\b/.test(contentLines[i].norm) && !isExcludedLine(contentLines[i].norm)) {
+      for (let j = i; j <= Math.min(i + 2, contentLines.length - 1); j += 1) {
+        if (isExcludedLine(contentLines[j].norm)) break;
+        const cleaned = normalizeThousandSpacing(contentLines[j].norm)
+          .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+          .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, ' ');
         const matches = cleaned.match(/\d{1,3}(?:[.,]\d{3})+|\b\d{3,6}\b/g) || [];
         for (const token of matches) {
           const val = parseStepIntegerToken(token);
@@ -361,129 +497,259 @@ function extractStepsFromAppText(rawText: string): number | null {
     }
   }
 
-  // Detect optional "% muc tieu" / "% goal" for Garmin Connect / Huawei / Zepp cross-check
-  const goalPctMatch = /(\d{1,3})\s*%\s*(?:muc tieu|goal|target)/.exec(fullNorm);
-  const goalPercent = goalPctMatch ? Number(goalPctMatch[1]) : null;
+  // Extract optional goal completion percentage (e.g. "138% mục tiêu", "129% mục tiêu", "138% goal")
+  // Accepts both explicit keyword match AND standalone "%" in the middle hero band (away from status bar)
+  let goalPercent: number | null = null;
+  for (const line of contentLines) {
+    const explicitPct = /(\d{1,3})\s*%\s*(?:m[uo]c\s*ti|goal|target)/.exec(line.norm);
+    if (explicitPct) {
+      const pct = Number(explicitPct[1]);
+      if (pct >= 1 && pct <= 999) {
+        goalPercent = pct;
+        break;
+      }
+    }
+  }
+  if (goalPercent === null) {
+    for (const line of contentLines) {
+      const inHeroBand = imgHeight <= 0 || (line.y0 >= imgHeight * 0.12 && line.y0 <= imgHeight * 0.68);
+      if (!inHeroBand) continue;
+      if (/\b(dong thoi gian|daily timeline|diem noi bat|highlights)\b/.test(line.norm)) break;
+      const standalonePct = /\b(\d{2,3})\s*%/.exec(line.norm);
+      if (standalonePct) {
+        const pct = Number(standalonePct[1]);
+        if (pct >= 5 && pct <= 999) {
+          goalPercent = pct;
+          break;
+        }
+      }
+    }
+  }
 
-  // 3. Collect clean standalone hero candidates (top section before timeline/highlights)
-  const heroCandidates: { value: number; lineIndex: number; hasStepLabel: boolean }[] = [];
+  // 3. Collect clean standalone hero candidates in upper section before timeline/highlights
+  const heroCandidates: HeroCandidate[] = [];
 
-  for (let i = 0; i < normLines.length; i += 1) {
-    const line = normLines[i];
+  for (let i = 0; i < contentLines.length; i += 1) {
+    const lineObj = contentLines[i];
+    const line = lineObj.norm;
     if (isExcludedLine(line)) continue;
-    if (/\b(dong thoi gian|daily timeline|diem noi bat|highlights)\b/.test(line)) break;
+    if (/\b(dong thoi gian|daily timeline|diem noi bat|highlights|lich su|history)\b/.test(line)) {
+      break;
+    }
 
-    const nextLine = normLines[i + 1] || '';
-    const prevLine = normLines[i - 1] || '';
-    // Exclude numbers sitting directly above/beside Calo, Khoang cach, Distance, Calories
-    if (/^(calo|calories|kcal|khoang cach|distance)\b/.test(nextLine)) continue;
+    const nextLine = contentLines[i + 1]?.norm || '';
+    const prevLine = contentLines[i - 1]?.norm || '';
+
+    // Exclude metrics row sitting directly above "Khoảng cách | Calo" (e.g. "4,0 km  1.232")
+    if (/\b(calo|calories|kcal|khoang cach|distance)\b/.test(nextLine)) continue;
     if (/\b(calo|calories|kcal|khoang cach|distance|km|phut|min|bpm)\b/.test(line)) continue;
-    if (/\b(phut|min)\b/.test(prevLine) && /\bbuoc|steps\b/.test(line)) continue; // sub-session
+    // Exclude sub-session lines right after minutes ("17 phút" / "520 bước")
+    if (/\b(phut|min)\b/.test(prevLine) && /\b(buoc|steps)\b/.test(line)) continue;
+    // Exclude explicit goal / target lines ("Mục tiêu: 10.000", "Target 8.000", "138% mục tiêu")
+    if (/\b(m[uo]c\s*ti\w*|goal|target)\b/.test(line)) continue;
 
-    // Strip clocks (21:22), dates (09/12), percentages (129%), chart ticks (4,5k / 6k), battery/nav bar
-    if (i === 0 && /\b\d{1,2}:\d{2}\b/.test(line)) continue;
-    const sanitized = line
+    // Strip times (18:58), dates (10/12, 10-12), percentages (138%), chart ticks (6k, 4,5k), units
+    const normalizedLine = normalizeThousandSpacing(line);
+    const sanitized = normalizedLine
       .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
-      .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
-      .replace(/\d+(?:[.,]\d+)?\s*(?:%|k\b|km\b|m\b|kcal\b|calo\b|cal\b|phut\b|min\b|bpm\b)/g, ' ');
+      .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, ' ')
+      .replace(/\d+(?:[.,]\d+)?\s*(?:%|k\b|km\b|m\b|kcal\b|calo\b|cal\b|phut\b|min\b|bpm\b)/g, ' ')
+      // Strip any stray "/10.000" denominator fragment
+      .replace(/\/\s*\d{1,3}(?:[.,]\d{3})+|\s*\/\s*\d{3,6}/g, ' ');
 
-    const hasStepLabel = /\b(buoc|steps)\b/.test(line) && !/\b(muc tieu|goal|target|con|remaining)\b/.test(line);
+    const hasStepLabel =
+      /\b(buoc|steps)\b/.test(line) && !/\b(m[uo]c\s*ti\w*|goal|target|con|remaining)\b/.test(line);
     const tokens = sanitized.match(/\d{1,3}(?:[.,]\d{3})+|\b\d{3,6}\b/g) || [];
 
     for (const token of tokens) {
       const val = parseStepIntegerToken(token);
       if (val !== null) {
-        // Ignore common calendar years standing alone
+        // Ignore bare calendar years standing alone (2020..2035)
         if (val >= 2020 && val <= 2035 && !/[.,]/.test(token)) continue;
-        heroCandidates.push({ value: val, lineIndex: i, hasStepLabel });
+        heroCandidates.push({
+          value: val,
+          lineIndex: i,
+          y0: lineObj.y0,
+          height: lineObj.height,
+          hasStepLabel,
+          hasSeparator: /[.,]/.test(token),
+        });
       }
     }
   }
 
-  if (heroCandidates.length >= 2) {
-    // Garmin Connect stacked ring: 5.891 on top, 4.560 below, with "129% muc tieu"
-    if (goalPercent && goalPercent > 0) {
-      for (let i = 0; i < Math.min(heroCandidates.length, 4); i += 1) {
-        for (let j = i + 1; j < Math.min(heroCandidates.length, 4); j += 1) {
-          const top = heroCandidates[i].value;
-          const bottom = heroCandidates[j].value;
-          if (bottom > 0 && Math.abs((top / bottom) * 100 - goalPercent) <= 6) {
-            return top;
+  if (heroCandidates.length === 0) return null;
+  if (heroCandidates.length === 1) return heroCandidates[0].value;
+
+  // Sort strictly top-to-bottom by visual Y coordinate so stacked ring numbers are always ordered [top, bottom]
+  const sorted = [...heroCandidates].sort((a, b) => a.y0 - b.y0 || a.lineIndex - b.lineIndex);
+
+  // Rule 2A: Bidirectional "% mục tiêu" cross-validation (e.g. 6.517 / 4.700 ≈ 138%, 5.891 / 4.560 ≈ 129%)
+  if (goalPercent !== null && goalPercent > 0) {
+    const pool = sorted.slice(0, 5);
+    let bestMatchValue: number | null = null;
+    let bestError = Infinity;
+
+    for (let i = 0; i < pool.length; i += 1) {
+      for (let j = i + 1; j < pool.length; j += 1) {
+        const top = pool[i];
+        const bottom = pool[j];
+        if (top.value === bottom.value) continue;
+
+        // Check top as actual, bottom as goal
+        if (bottom.value > 0) {
+          const errTop = Math.abs((top.value / bottom.value) * 100 - goalPercent);
+          if (errTop <= 7 && errTop < bestError) {
+            bestError = errTop;
+            bestMatchValue = top.value;
+          }
+        }
+        // Also check reverse (in case OCR reordered lines or goal was above): bottom as actual, top as goal
+        if (top.value > 0) {
+          const errBottom = Math.abs((bottom.value / top.value) * 100 - goalPercent);
+          if (errBottom <= 7 && errBottom < bestError) {
+            bestError = errBottom;
+            bestMatchValue = bottom.value;
           }
         }
       }
     }
-    // Otherwise pick first explicit step-labeled number, or the FIRST/TOP stacked hero number
-    const labeled = heroCandidates.find((c) => c.hasStepLabel);
-    if (labeled) return labeled.value;
-    return heroCandidates[0].value;
+
+    if (bestMatchValue !== null) {
+      return bestMatchValue;
+    }
   }
 
-  if (heroCandidates.length === 1) {
-    return heroCandidates[0].value;
+  // Rule 2B: Vertically stacked progress-ring pair (Garmin Connect / Huawei Health / Zepp)
+  // Top hero number (6.517) sits directly above smaller suggested goal (4.700) in larger font.
+  const first = sorted[0];
+  const second = sorted[1];
+  const areStackedPair =
+    !first.hasStepLabel &&
+    !second.hasStepLabel &&
+    (second.lineIndex - first.lineIndex <= 2 ||
+      (imgHeight > 0 && Math.abs(second.y0 - first.y0) <= imgHeight * 0.18));
+
+  if (areStackedPair) {
+    // If goalPercent >= 100% is visible, actual steps MUST be >= goal
+    if (goalPercent !== null && goalPercent >= 100) {
+      return Math.max(first.value, second.value);
+    }
+    // Prefer the visually larger font (hero number inside progress ring is significantly taller than grey goal)
+    if (first.height > 0 && second.height > 0) {
+      if (first.height >= second.height * 1.15) return first.value;
+      if (second.height >= first.height * 1.15) return second.value;
+    }
+    // Otherwise ALWAYS pick the top/larger hero number (never the smaller suggested goal below)
+    if (first.value >= second.value) return first.value;
+    return first.value;
   }
 
-  return null;
+  // Explicit step-labeled candidate ("3.387 bước") if not a stacked ring
+  const labeled = sorted.find((c) => c.hasStepLabel);
+  if (labeled) return labeled.value;
+
+  // Fallback: pick tallest hero number if one clearly dominates visually, otherwise topmost candidate
+  const tallest = sorted.reduce((best, cur) => (cur.height > best.height ? cur : best), sorted[0]);
+  if (tallest.height > 0 && tallest.height >= sorted[0].height * 1.25) {
+    return tallest.value;
+  }
+  return sorted[0].value;
 }
 
 /**
- * Smart local OCR fallback (Tesseract.js) restricted STRICTLY to mobile fitness app screenshots
- * (Garmin Connect, Samsung Health, Apple Health, Mi Fitness, etc.).
- * Returns null if the image is not unmistakably a phone fitness app screenshot (so watch-face
- * photos never suffer from clock/date concatenation).
+ * Smart local OCR fallback (Tesseract.js):
+ * - Case A (Phone Health App Screenshots): runs strict 3-rule local parser & GMT+7 today-date matcher.
+ * - Case B (Physical Sports Watch Photos): locked (returns null) so clock/date digits are never merged.
  */
 async function runLocalAppScreenshotOcr(params: {
   imageDataUrl: string;
   todayDate: string;
-}): Promise<OcrVerificationResult | null> {
+}): Promise<{ result: OcrVerificationResult | null; classifiedAs: OcrDeviceType }> {
   try {
     const { canvasDataUrl, width, height } = await preprocessForLocalAppOcr(params.imageDataUrl);
     const aspectRatioHOverW = width > 0 ? height / width : 1;
 
     const Tesseract = await import('tesseract.js');
-    const result = await Tesseract.recognize(canvasDataUrl, 'eng');
-    const rawText = result?.data?.text || '';
-    if (!rawText.trim()) return null;
-
-    const normalizedLower = stripDiacritics(rawText).toLowerCase();
-    if (!isMobileFitnessAppText(normalizedLower, aspectRatioHOverW)) {
-      return null;
+    const ocrOutput = await Tesseract.recognize(canvasDataUrl, 'eng');
+    const rawText = ocrOutput?.data?.text || '';
+    if (!rawText.trim()) {
+      return { result: null, classifiedAs: aspectRatioHOverW < 1.32 ? 'watch_photo' : 'app_screenshot' };
     }
 
-    const steps = extractStepsFromAppText(rawText);
-    if (steps === null || steps <= 0) return null;
+    const normalizedLower = stripDiacritics(rawText).toLowerCase();
+    const deviceClass = classifyLocalScreenshotType(normalizedLower, aspectRatioHOverW);
+    if (deviceClass === 'watch_photo') {
+      return { result: null, classifiedAs: 'watch_photo' };
+    }
 
-    const { detectedDateText, dateStatus } = detectDateFromAppText(
-      normalizedLower,
-      params.todayDate
-    );
+    // Build structured lines with bounding boxes when Tesseract provides them
+    const tesseractLines = (
+      ocrOutput?.data as unknown as {
+        lines?: Array<{ text?: string; bbox?: { x0: number; y0: number; x1: number; y1: number } }>;
+      }
+    )?.lines;
+
+    let structuredLines: OcrLineRecord[] = [];
+    if (Array.isArray(tesseractLines) && tesseractLines.length > 0) {
+      structuredLines = tesseractLines
+        .map((l) => {
+          const text = (l.text || '').trim();
+          const y0 = l.bbox?.y0 ?? 0;
+          const y1 = l.bbox?.y1 ?? 0;
+          return {
+            raw: text,
+            norm: stripDiacritics(text).toLowerCase(),
+            y0,
+            y1,
+            height: Math.max(0, y1 - y0),
+          };
+        })
+        .filter((l) => Boolean(l.raw));
+    }
+
+    if (structuredLines.length === 0) {
+      structuredLines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((text, idx) => ({
+          raw: text,
+          norm: stripDiacritics(text).toLowerCase(),
+          y0: idx * 40,
+          y1: idx * 40 + 30,
+          height: 0,
+        }));
+    }
+
+    const steps = extractStepsFromAppLines(structuredLines, height);
+    if (steps === null || steps <= 0) {
+      return { result: null, classifiedAs: 'app_screenshot' };
+    }
+
+    const { detectedDateText, dateStatus } = detectDateFromAppText(normalizedLower, params.todayDate);
 
     return {
-      deviceType: 'app_screenshot',
-      steps,
-      detectedDateText,
-      dateStatus,
-      confidence: 0.78,
-      source: 'tesseract',
-      aiUnavailable: false,
+      classifiedAs: 'app_screenshot',
+      result: {
+        deviceType: 'app_screenshot',
+        steps,
+        detectedDateText,
+        dateStatus,
+        confidence: 0.8,
+        source: 'tesseract',
+        aiUnavailable: false,
+      },
     };
   } catch (err) {
     console.warn('[OCR Local App Fallback] Failed:', err);
-    return null;
+    return { result: null, classifiedAs: 'watch_photo' };
   }
 }
 
-/**
- * Primary Gemini Vision OCR via `/api/ocr/verify-steps`:
- * - Automatically retries 1 time after 1.5s on network/timeout/429/502/503/504 errors.
- * - Surfaces the real concise technical HTTP error code in parentheses for Admin diagnosis.
- * - If Gemini API still fails, automatically falls back to smart local OCR ONLY for mobile
- *   fitness app screenshots (Garmin Connect, Samsung Health, Apple Health...) while keeping
- *   physical watch faces safely protected from clock/date digit concatenation.
- */
-export async function verifyStepScreenshot(params: {
+async function executeVerificationFlow(params: {
   imageDataUrl: string;
-  todayDate: string; // YYYY-MM-DD
+  todayDate: string;
   timezone: string;
 }): Promise<OcrVerificationResult> {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -493,10 +759,17 @@ export async function verifyStepScreenshot(params: {
   if (isOnline) {
     let attemptResult = await callGeminiOcrOnce(params);
 
-    // Automatic single retry after 1.5 seconds on transient network / 429 / 503 errors
+    // Silent client-side backoff retry:
+    // - On transient network / 502 / 504: up to 2 silent retries (1.5s -> 3s)
+    // - On 429 / 503 (server already ran multi-key + model fallback rounds): 1 brief retry after 1.5s
     if (!attemptResult.ok && attemptResult.retryable) {
-      await sleep(1500);
-      attemptResult = await callGeminiOcrOnce(params);
+      const retryDelays =
+        attemptResult.status === 429 || attemptResult.status === 503 ? [1500] : [1500, 3000];
+      for (const delayMs of retryDelays) {
+        await sleep(delayMs);
+        attemptResult = await callGeminiOcrOnce(params);
+        if (attemptResult.ok || !attemptResult.retryable) break;
+      }
     }
 
     if (attemptResult.ok && attemptResult.data) {
@@ -540,8 +813,10 @@ export async function verifyStepScreenshot(params: {
     lastErrorDetail = attemptResult.errorDetail || 'Lỗi không xác định từ máy chủ AI';
   }
 
-  // Gemini API unavailable after retry -> attempt smart local OCR strictly for mobile fitness app screenshots
-  const localAppResult = await runLocalAppScreenshotOcr({
+  // Gemini API unavailable after multi-key/model fallback & retries:
+  // - Case A: Phone fitness app screenshots -> smart local Tesseract OCR fallback
+  // - Case B: Physical watch photos -> locked (aiUnavailable=true) with "🔄 Thử quét AI lại" button
+  const { result: localAppResult, classifiedAs } = await runLocalAppScreenshotOcr({
     imageDataUrl: params.imageDataUrl,
     todayDate: params.todayDate,
   });
@@ -549,11 +824,12 @@ export async function verifyStepScreenshot(params: {
   if (localAppResult && localAppResult.steps && localAppResult.steps > 0) {
     return {
       ...localAppResult,
-      fallbackNotice: `Gemini AI tạm lỗi (${lastErrorDetail}) — đã tự động đọc cục bộ từ ảnh app điện thoại`,
+      fallbackNotice: `Gemini AI tạm bận (${lastErrorDetail}) — đã tự động đọc cục bộ từ ảnh app điện thoại`,
     };
   }
 
   return {
+    deviceType: classifiedAs,
     steps: null,
     detectedDateText: '',
     dateStatus: 'UNREADABLE',
@@ -562,4 +838,33 @@ export async function verifyStepScreenshot(params: {
     aiUnavailable: true,
     errorMessage: `${AI_DISCONNECTED_PREFIX} (${lastErrorDetail})`,
   };
+}
+
+/**
+ * Primary Gemini Vision OCR via `/api/ocr/verify-steps`:
+ * - Guarantees strictly 1 network request per image payload via in-flight deduplication.
+ * - Server rotates backup API keys + lighter models + silent retries on 429/503.
+ * - Client performs silent backoff retries and smartly falls back to local OCR for phone health
+ *   app screenshots while locking physical watch photos to prevent clock/date digit merging.
+ */
+export function verifyStepScreenshot(params: {
+  imageDataUrl: string;
+  todayDate: string; // YYYY-MM-DD
+  timezone: string;
+}): Promise<OcrVerificationResult> {
+  const fingerprint = computePayloadFingerprint(params.imageDataUrl, params.todayDate);
+  if (inFlightScanPromise && inFlightScanKey === fingerprint) {
+    return inFlightScanPromise;
+  }
+
+  inFlightScanKey = fingerprint;
+  const runPromise = executeVerificationFlow(params).finally(() => {
+    if (inFlightScanKey === fingerprint) {
+      inFlightScanKey = null;
+      inFlightScanPromise = null;
+    }
+  });
+
+  inFlightScanPromise = runPromise;
+  return runPromise;
 }

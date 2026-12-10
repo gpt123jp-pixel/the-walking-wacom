@@ -1,6 +1,13 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const OCR_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+] as const;
+const SERVER_RETRY_DELAYS_MS = [0, 1500, 3000] as const;
+let keyRotationCursor = 0;
 
 interface VercelLikeRequest {
   method?: string;
@@ -32,9 +39,31 @@ interface RawGeminiOcrPayload {
   confidence?: number;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getGeminiApiKeys(): string[] {
+  const rawCandidates: Array<string | undefined> = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
+    process.env.GEMINI_API_KEY_5,
+    ...(process.env.GEMINI_API_KEYS ? process.env.GEMINI_API_KEYS.split(',') : []),
+  ];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of rawCandidates) {
+    const key = raw?.trim();
+    if (!key || key === 'MY_GEMINI_API_KEY' || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -43,6 +72,28 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function classifyGeminiError(err: unknown): 'rate_limit' | 'unavailable' | 'not_found' | 'auth' | 'other' {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('QUOTA')) {
+    return 'rate_limit';
+  }
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('OVERLOADED')) {
+    return 'unavailable';
+  }
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) {
+    return 'not_found';
+  }
+  if (
+    msg.includes('403') ||
+    msg.includes('401') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID')
+  ) {
+    return 'auth';
+  }
+  return 'other';
 }
 
 export default async function handler(req: VercelLikeRequest, res: VercelLikeResponse) {
@@ -98,8 +149,8 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
+    const apiKeys = getGeminiApiKeys();
+    if (apiKeys.length === 0) {
       res.status(500).json({
         error: 'Thiếu GEMINI_API_KEY trên Vercel',
         code: 'MISSING_API_KEY',
@@ -173,8 +224,8 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       '- Extract ONLY the single step number inside/beside/under the footprint (👣) or shoe (👟) icon (e.g. 3621, 5280). Ignore HR, VO2, battery, temp, kcal, distance.',
       '',
       'CASE 2 — MOBILE FITNESS APP SCREENSHOT (deviceType="app_screenshot"):',
-      '- Accept standalone integers 100..100,000 (with "." or "," thousand separators like 5.891, 3,621, 12.450) even without adjacent "bước"/"steps".',
-      '- Stacked 2-number ring (Garmin Connect: 5.891 above 4.560): ALWAYS pick TOP bright number (5891) as "steps", put 4560 in "appGoalSteps", and put "129% mục tiêu" as 129 in "goalPercent".',
+      '- Accept standalone integers 100..100,000 (with "." or "," thousand separators like 6.517, 5.891, 3,621, 12.450) even without adjacent "bước"/"steps".',
+      '- Stacked 2-number ring (Garmin Connect: 6.517 above 4.700, or 5.891 above 4.560): ALWAYS pick TOP bright number (6517/5891) as "steps", put 4700/4560 in "appGoalSteps", and put "138% mục tiêu" as 138 in "goalPercent".',
       '- Fraction (5.662/10.000): ALWAYS pick numerator BEFORE "/" (5662). Ignore goal/remaining.',
       '- Apple Health: pick primary number under "TỔNG"/"TOTAL" (3.387). Ignore "Điểm nổi bật"/"Highlights" averages (2.038) and sub-sessions.',
       '- Strictly ignore km, m, kcal, Calo ("1.232" above "Calo"), phút, %, bpm, chart Y-axis ticks (6k, 4,5k, 3k).',
@@ -185,54 +236,114 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       '- Clear different date or "Hôm qua"/"Yesterday" -> "MISMATCH". Otherwise -> "UNREADABLE".',
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-              data: base64Data,
-            },
-          },
-          { text: prompt },
-        ],
-      },
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            deviceType: {
-              type: Type.STRING,
-              enum: ['watch_photo', 'app_screenshot'],
-            },
-            detectedClockTime: { type: Type.STRING },
-            appGoalSteps: { type: Type.INTEGER, nullable: true },
-            goalPercent: { type: Type.NUMBER, nullable: true },
-            steps: { type: Type.INTEGER, nullable: true },
-            detectedDateText: { type: Type.STRING },
-            dateStatus: {
-              type: Type.STRING,
-              enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
-            },
-            confidence: { type: Type.NUMBER },
-          },
-          required: [
-            'deviceType',
-            'detectedClockTime',
-            'steps',
-            'detectedDateText',
-            'dateStatus',
-            'confidence',
-          ],
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        deviceType: {
+          type: Type.STRING,
+          enum: ['watch_photo', 'app_screenshot'],
         },
+        detectedClockTime: { type: Type.STRING },
+        appGoalSteps: { type: Type.INTEGER, nullable: true },
+        goalPercent: { type: Type.NUMBER, nullable: true },
+        steps: { type: Type.INTEGER, nullable: true },
+        detectedDateText: { type: Type.STRING },
+        dateStatus: {
+          type: Type.STRING,
+          enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
+        },
+        confidence: { type: Type.NUMBER },
       },
-    });
+      required: [
+        'deviceType',
+        'detectedClockTime',
+        'steps',
+        'detectedDateText',
+        'dateStatus',
+        'confidence',
+      ],
+    };
 
-    const rawText = (response.text ?? '').trim();
+    const startIndex = keyRotationCursor % apiKeys.length;
+    keyRotationCursor = (keyRotationCursor + 1) % apiKeys.length;
+    const orderedKeys = [...apiKeys.slice(startIndex), ...apiKeys.slice(0, startIndex)];
+
+    const invalidKeyIndexes = new Set<number>();
+    const unavailableModels = new Set<string>();
+    let rawText = '';
+    let lastError: unknown = null;
+
+    for (let round = 0; round < SERVER_RETRY_DELAYS_MS.length && !rawText; round += 1) {
+      const delayMs = SERVER_RETRY_DELAYS_MS[round];
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+
+      let sawRetryableThrottle = false;
+
+      for (const model of OCR_MODEL_CHAIN) {
+        if (unavailableModels.has(model)) continue;
+
+        for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
+          if (invalidKeyIndexes.has(kIdx)) continue;
+          const ai = createGeminiClient(orderedKeys[kIdx]);
+
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                      data: base64Data,
+                    },
+                  },
+                  { text: prompt },
+                ],
+              },
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            });
+
+            const candidateText = (response.text ?? '').trim();
+            if (candidateText) {
+              rawText = candidateText;
+              break;
+            }
+          } catch (err) {
+            lastError = err;
+            const kind = classifyGeminiError(err);
+            if (kind === 'not_found') {
+              unavailableModels.add(model);
+              break;
+            }
+            if (kind === 'auth') {
+              invalidKeyIndexes.add(kIdx);
+              continue;
+            }
+            if (kind === 'rate_limit' || kind === 'unavailable') {
+              sawRetryableThrottle = true;
+              continue;
+            }
+          }
+        }
+
+        if (rawText) break;
+      }
+
+      if (!rawText && !sawRetryableThrottle) {
+        break;
+      }
+    }
+
+    if (!rawText) {
+      throw lastError ?? new Error('Gemini API returned empty OCR response');
+    }
+
     let parsed: RawGeminiOcrPayload = {};
     try {
       parsed = JSON.parse(rawText) as RawGeminiOcrPayload;

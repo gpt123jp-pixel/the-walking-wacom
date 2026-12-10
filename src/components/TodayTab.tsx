@@ -127,6 +127,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingRawFileRef = useRef<File | null>(null);
   const pendingAiDataUrlRef = useRef<string | null>(null);
+  const isScanningAiRef = useRef<boolean>(false);
 
   useEffect(() => {
     setStepsInput(String(member.todaySteps || ''));
@@ -235,6 +236,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   );
 
   const runAiVisionScan = async (aiImageDataUrl: string) => {
+    if (isScanningAiRef.current) return;
+    isScanningAiRef.current = true;
     setIsScanningOcr(true);
     setOcrResult(null);
     setOcrDetectedSteps(null);
@@ -266,14 +269,15 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       setStepsInput('');
       setOcrFailedUnreadable(true);
     } finally {
+      isScanningAiRef.current = false;
       setIsScanningOcr(false);
     }
   };
 
-  // STEP 1: Resize via <canvas> to 1280px JPEG 0.82 (~180KB-350KB) for crisp AI Vision OCR
+  // STEP 1: Resize via <canvas> to 1024px JPEG 0.82 (~120KB) for fast 4G upload & crisp AI Vision OCR
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isScanningAiRef.current || isCompressing) return;
     setIsCompressing(true);
     setOcrResult(null);
     setOcrDetectedSteps(null);
@@ -298,6 +302,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       setStepsInput('');
       setOcrFailedUnreadable(true);
       setIsCompressing(false);
+      isScanningAiRef.current = false;
       setIsScanningOcr(false);
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -305,7 +310,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   };
 
   const handleRetryAiScan = async () => {
-    if (!pendingAiDataUrlRef.current || isScanningOcr || isCompressing) return;
+    if (!pendingAiDataUrlRef.current || isScanningAiRef.current || isScanningOcr || isCompressing) return;
     await runAiVisionScan(pendingAiDataUrlRef.current);
   };
 
@@ -698,6 +703,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   ref={fileInputRef}
                   type="file"
                   accept="image/*"
+                  disabled={isCompressing || isScanningOcr}
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -751,7 +757,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     {isScanningOcr ? (
                       <div className="p-2.5 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 text-xs text-brand-cyan flex items-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>Đang gửi ảnh 1280px cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
+                        <span>Đang gửi ảnh 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...</span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
                       <div className="p-3 rounded-xl bg-brand-amber/12 border border-brand-amber/45 text-xs text-ink-gold space-y-2.5">
@@ -762,18 +768,18 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                               {ocrResult.errorMessage || '⚠️ Mất kết nối AI, vui lòng thử lại sau vài giây'}
                             </div>
                             <p className="text-ink-body leading-relaxed">
-                              Đã tự động thử lại nhưng máy chủ AI chưa phản hồi. Với ảnh mặt đồng hồ thể thao, hệ thống không đoán ngoại tuyến để tránh ghép nhầm giờ/ngày.
+                              Đã tự động thử lại nhưng máy chủ AI chưa phản hồi. Với ảnh mặt đồng hồ thể thao, hệ thống khóa bộ đọc cục bộ để tránh ghép nhầm giờ/ngày thành số bước.
                             </p>
                           </div>
                         </div>
                         {pendingAiDataUrlRef.current && (
                           <button
                             type="button"
+                            disabled={isScanningOcr}
                             onClick={handleRetryAiScan}
-                            className="min-h-[40px] px-3.5 rounded-lg bg-brand-amber hover:opacity-90 text-white dark:text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                            className="min-h-[40px] px-3.5 rounded-lg bg-brand-amber hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Thử quét AI lại</span>
+                            <span>🔄 Thử quét AI lại</span>
                           </button>
                         )}
                       </div>
@@ -900,8 +906,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     <Camera className="w-6 h-6 text-brand-cyan" />
                     <span className="font-medium text-center">
                       {isCompressing
-                        ? 'Đang tối ưu ảnh 1280px sắc nét cho AI...'
-                        : 'Tải ảnh màn hình bước chân hoặc mặt đồng hồ (1280px HD cho AI)'}
+                        ? 'Đang tối ưu ảnh 1024px sắc nét cho AI...'
+                        : 'Tải ảnh màn hình bước chân hoặc mặt đồng hồ (1024px HD cho AI)'}
                     </span>
                     <span className="text-[11px] text-ink-muted">
                       Hỗ trợ Garmin, Mi Band, Apple Watch, Garmin Connect, Apple Health, Samsung Health...
@@ -977,7 +983,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                   {isSubmitting
                     ? 'Đang nén 600px & đồng bộ Cloud...'
                     : isCompressing
-                    ? 'Đang tối ưu ảnh 1280px...'
+                    ? 'Đang tối ưu ảnh 1024px...'
                     : isScanningOcr
                     ? 'Gemini AI đang đọc số bước...'
                     : justSubmitted

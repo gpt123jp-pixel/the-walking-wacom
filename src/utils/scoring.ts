@@ -636,9 +636,9 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1280px,
- * image/jpeg quality 0.82 (~180KB - 350KB) so watch-face digits/footprint icons stay razor-sharp
- * while staying far below Vercel's 4.5MB serverless request body limit.
+ * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1024px,
+ * image/jpeg quality 0.82 (~100KB - 180KB, avg ~120KB) so watch-face digits/footprint icons stay
+ * razor-sharp while uploading rapidly over 4G and staying far below Vercel's 4.5MB body limit.
  */
 export function compressForAiVision(
   file: File

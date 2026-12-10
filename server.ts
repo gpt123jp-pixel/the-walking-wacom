@@ -3,13 +3,20 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const OCR_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+] as const;
+const SERVER_RETRY_DELAYS_MS = [0, 1500, 3000] as const;
+let keyRotationCursor = 0;
 
 interface OcrVerifyResponse {
   deviceType: 'watch_photo' | 'app_screenshot';
@@ -19,9 +26,31 @@ interface OcrVerifyResponse {
   confidence: number;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getGeminiApiKeys(): string[] {
+  const rawCandidates: Array<string | undefined> = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
+    process.env.GEMINI_API_KEY_5,
+    ...(process.env.GEMINI_API_KEYS ? process.env.GEMINI_API_KEYS.split(',') : []),
+  ];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of rawCandidates) {
+    const key = raw?.trim();
+    if (!key || key === 'MY_GEMINI_API_KEY' || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -32,13 +61,36 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function classifyGeminiError(err: unknown): 'rate_limit' | 'unavailable' | 'not_found' | 'auth' | 'other' {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('QUOTA')) {
+    return 'rate_limit';
+  }
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('OVERLOADED')) {
+    return 'unavailable';
+  }
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) {
+    return 'not_found';
+  }
+  if (
+    msg.includes('403') ||
+    msg.includes('401') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID')
+  ) {
+    return 'auth';
+  }
+  return 'other';
+}
+
 async function createServer() {
   const app = express();
-  // Client compresses AI Vision uploads to <= 350KB; cap body safely at 6mb
+  // Client compresses AI Vision uploads to <= 1024px (~120KB); cap body safely at 6mb
   app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, ocrReady: Boolean(getGeminiClient()) });
+    const keys = getGeminiApiKeys();
+    res.json({ ok: true, ocrReady: keys.length > 0, keyPoolSize: keys.length });
   });
 
   app.post('/api/ocr/verify-steps', async (req, res) => {
@@ -118,8 +170,8 @@ async function createServer() {
       const dm = `${dayStr}/${monthStr}`;
       const md = `${monthStr}/${dayStr}`;
 
-      const ai = getGeminiClient();
-      if (!ai) {
+      const apiKeys = getGeminiApiKeys();
+      if (apiKeys.length === 0) {
         res.status(500).json({
           error: 'Thiếu GEMINI_API_KEY trên máy chủ',
           code: 'MISSING_API_KEY',
@@ -163,14 +215,14 @@ async function createServer() {
         '(Garmin Connect, Samsung Health, Apple Health, Mi Fitness, Huawei Health, Zepp, Strava, Google Fit...)',
         '========================================================================',
         '1. STANDALONE NUMBERS WITHOUT "bước"/"steps" ARE VALID:',
-        '   - Accept integer step counts from 100 to 100,000 (including "." or "," thousand separators like 5.891, 3,621, 12.450) even when NO "bước"/"steps" label appears next to the number (e.g. 5.891 alone inside the Garmin Connect green progress ring).',
+        '   - Accept integer step counts from 100 to 100,000 (including "." or "," thousand separators like 6.517, 5.891, 3,621, 12.450) even when NO "bước"/"steps" label appears next to the number (e.g. 6.517 alone inside the Garmin Connect green progress ring).',
         '2. VERTICALLY STACKED 2-NUMBER PROGRESS RING (Garmin Connect, Huawei Health, Zepp, Google Fit):',
-        '   - ALWAYS select the FIRST / TOP / LARGEST bright white hero number (e.g., 5.891) as "steps".',
-        '   - Put the SECOND, smaller grey suggested goal right below it with ✓/flag/trophy (e.g., 4.560) into "appGoalSteps". NEVER return 4560 as "steps" and NEVER drop both numbers!',
+        '   - ALWAYS select the FIRST / TOP / LARGEST bright white hero number (e.g., 6.517 or 5.891) as "steps".',
+        '   - Put the SECOND, smaller grey suggested goal right below it with ✓/flag/trophy (e.g., 4.700 or 4.560) into "appGoalSteps". NEVER return 4700 or 4560 as "steps" and NEVER drop both numbers!',
         '3. PROGRESS FRACTION (Samsung Health, Mi Fitness):',
         '   - In "5.662/10.000 bước" or "Còn 4.338 bước", ALWAYS extract ONLY the numerator BEFORE "/" (5662) as "steps", and put 10000 in "appGoalSteps". NEVER pick 10000 or 4338.',
         '4. GOAL PERCENTAGE CROSS-CHECK:',
-        '   - If a percentage like "129% mục tiêu" appears, put 129 into "goalPercent" and confirm steps / appGoalSteps ≈ goalPercent / 100 (e.g., 5891 / 4560 ≈ 129%).',
+        '   - If a percentage like "138% mục tiêu" or "129% mục tiêu" appears, put 138/129 into "goalPercent" and confirm steps / appGoalSteps ≈ goalPercent / 100 (e.g., 6517 / 4700 ≈ 138%).',
         '5. APPLE HEALTH:',
         '   - Select the largest primary number right under "TỔNG" / "TOTAL" (e.g., 3.387).',
         '   - Strictly IGNORE statistical averages in "Điểm nổi bật" / "Highlights" (e.g., ignore 2.038 in "Bạn đã đi bộ trung bình 2.038 bước một ngày trong 7 ngày qua") and sub-sessions ("17 phút 520 bước").',
@@ -198,83 +250,144 @@ async function createServer() {
         confidence?: number;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-                data: base64Data,
-              },
-            },
-            { text: prompt },
-          ],
-        },
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              deviceType: {
-                type: Type.STRING,
-                enum: ['watch_photo', 'app_screenshot'],
-                description:
-                  '"watch_photo" for a real-world smartwatch/band photo, or "app_screenshot" for a mobile fitness app screenshot.',
-              },
-              detectedClockTime: {
-                type: Type.STRING,
-                description:
-                  'Digital clock time visible on watch face or status bar (e.g. "19:14", "20:47"), or empty string. NEVER include clock digits in steps.',
-              },
-              appGoalSteps: {
-                type: Type.INTEGER,
-                nullable: true,
-                description:
-                  'Optional smaller grey app goal/target step count (e.g. 4560 below 5891, or 10000 after "/").',
-              },
-              goalPercent: {
-                type: Type.NUMBER,
-                nullable: true,
-                description:
-                  'Optional goal completion percentage shown on screen (e.g. 129 from "129% mục tiêu").',
-              },
-              steps: {
-                type: Type.INTEGER,
-                nullable: true,
-                description:
-                  'Exact single daily step count integer ONLY (never clock time, never date+clock concatenation, never goal/target, never average, never calories/HR/VO2).',
-              },
-              detectedDateText: {
-                type: Type.STRING,
-                description:
-                  'Exact date/weekday/today text detected on watch face or app header (e.g. "Thứ 4 9", "Hôm nay", "12/09 WED").',
-              },
-              dateStatus: {
-                type: Type.STRING,
-                enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
-                description: 'Whether the visible date/weekday matches today.',
-              },
-              confidence: {
-                type: Type.NUMBER,
-                description: 'Confidence score between 0 and 1.',
-              },
-            },
-            required: [
-              'deviceType',
-              'detectedClockTime',
-              'steps',
-              'detectedDateText',
-              'dateStatus',
-              'confidence',
-            ],
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          deviceType: {
+            type: Type.STRING,
+            enum: ['watch_photo', 'app_screenshot'],
+            description:
+              '"watch_photo" for a real-world smartwatch/band photo, or "app_screenshot" for a mobile fitness app screenshot.',
+          },
+          detectedClockTime: {
+            type: Type.STRING,
+            description:
+              'Digital clock time visible on watch face or status bar (e.g. "19:14", "20:47"), or empty string. NEVER include clock digits in steps.',
+          },
+          appGoalSteps: {
+            type: Type.INTEGER,
+            nullable: true,
+            description:
+              'Optional smaller grey app goal/target step count (e.g. 4700 below 6517, or 10000 after "/").',
+          },
+          goalPercent: {
+            type: Type.NUMBER,
+            nullable: true,
+            description:
+              'Optional goal completion percentage shown on screen (e.g. 138 from "138% mục tiêu").',
+          },
+          steps: {
+            type: Type.INTEGER,
+            nullable: true,
+            description:
+              'Exact single daily step count integer ONLY (never clock time, never date+clock concatenation, never goal/target, never average, never calories/HR/VO2).',
+          },
+          detectedDateText: {
+            type: Type.STRING,
+            description:
+              'Exact date/weekday/today text detected on watch face or app header (e.g. "Thứ 4 9", "Hôm nay", "12/09 WED").',
+          },
+          dateStatus: {
+            type: Type.STRING,
+            enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
+            description: 'Whether the visible date/weekday matches today.',
+          },
+          confidence: {
+            type: Type.NUMBER,
+            description: 'Confidence score between 0 and 1.',
           },
         },
-      });
+        required: [
+          'deviceType',
+          'detectedClockTime',
+          'steps',
+          'detectedDateText',
+          'dateStatus',
+          'confidence',
+        ],
+      };
 
-      const rawText = (response.text ?? '').trim();
+      // Rotate starting key across requests so peak-hour traffic balances evenly across backup keys
+      const startIndex = keyRotationCursor % apiKeys.length;
+      keyRotationCursor = (keyRotationCursor + 1) % apiKeys.length;
+      const orderedKeys = [...apiKeys.slice(startIndex), ...apiKeys.slice(0, startIndex)];
+
+      const invalidKeyIndexes = new Set<number>();
+      const unavailableModels = new Set<string>();
+      let rawText = '';
+      let lastError: unknown = null;
+
+      for (let round = 0; round < SERVER_RETRY_DELAYS_MS.length && !rawText; round += 1) {
+        const delayMs = SERVER_RETRY_DELAYS_MS[round];
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+
+        let sawRetryableThrottle = false;
+
+        for (const model of OCR_MODEL_CHAIN) {
+          if (unavailableModels.has(model)) continue;
+
+          for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
+            if (invalidKeyIndexes.has(kIdx)) continue;
+            const ai = createGeminiClient(orderedKeys[kIdx]);
+
+            try {
+              const response = await ai.models.generateContent({
+                model,
+                contents: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                        data: base64Data,
+                      },
+                    },
+                    { text: prompt },
+                  ],
+                },
+                config: {
+                  systemInstruction,
+                  responseMimeType: 'application/json',
+                  responseSchema,
+                },
+              });
+
+              const candidateText = (response.text ?? '').trim();
+              if (candidateText) {
+                rawText = candidateText;
+                break;
+              }
+            } catch (err) {
+              lastError = err;
+              const kind = classifyGeminiError(err);
+              if (kind === 'not_found') {
+                unavailableModels.add(model);
+                break;
+              }
+              if (kind === 'auth') {
+                invalidKeyIndexes.add(kIdx);
+                continue;
+              }
+              if (kind === 'rate_limit' || kind === 'unavailable') {
+                sawRetryableThrottle = true;
+                continue;
+              }
+            }
+          }
+
+          if (rawText) break;
+        }
+
+        if (!rawText && !sawRetryableThrottle) {
+          break;
+        }
+      }
+
+      if (!rawText) {
+        throw lastError ?? new Error('Gemini API returned empty OCR response');
+      }
+
       let parsed: RawGeminiOcrPayload = {};
       try {
         parsed = JSON.parse(rawText) as RawGeminiOcrPayload;

@@ -1229,9 +1229,9 @@ export default function App() {
 
   return (
     <div className="min-h-dvh bg-surface-app text-ink flex flex-col overflow-x-hidden transition-colors duration-200">
-      {/* Compact Sticky Top Header (56px height) */}
-      <header className="sticky top-0 z-30 h-14 bg-surface-app/92 backdrop-blur-md border-b border-line transition-colors duration-200">
-        <div className="max-w-6xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
+      {/* Compact Sticky Top Header with iPhone PWA Safe-Area Top Clearance */}
+      <header className="sticky top-0 z-30 header-safe-top pb-2 bg-surface-app/92 backdrop-blur-md border-b border-line transition-colors duration-200">
+        <div className="max-w-6xl mx-auto min-h-[44px] px-3 sm:px-6 flex items-center justify-between gap-2">
           {/* Brand Zone */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <button

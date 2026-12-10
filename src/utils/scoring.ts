@@ -36,7 +36,19 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
 }
 
 /**
- * ISO-8601 week number calculation (W1 - W52, clamped cleanly for display reset on new year).
+ * Standard ISO-8601 total weeks in a calendar year (53 for 2026, 52 for 2027).
+ * December 28 is guaranteed to always fall in the final ISO week of its own year.
+ */
+export function getISOWeeksInYear(year: number): number {
+  const dec28 = new Date(Date.UTC(year, 11, 28));
+  const dayNum = dec28.getUTCDay() || 7;
+  dec28.setUTCDate(dec28.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dec28.getUTCFullYear(), 0, 1));
+  return Math.ceil(((dec28.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+/**
+ * ISO-8601 week number calculation (W1 - W52/W53 depending on the ISO year).
  */
 export function getISOWeekInfo(date: Date = new Date()): {
   isoWeek: number;
@@ -46,10 +58,11 @@ export function getISOWeekInfo(date: Date = new Date()): {
   const temp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
   const dayNum = temp.getUTCDay() || 7;
   temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
-  const rawWeek = Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  const isoWeek = Math.min(52, Math.max(1, rawWeek));
   const isoYear = temp.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const rawWeek = Math.ceil(((temp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  const maxWeeks = getISOWeeksInYear(isoYear);
+  const isoWeek = Math.min(maxWeeks, Math.max(1, rawWeek));
   return {
     isoWeek,
     isoYear,

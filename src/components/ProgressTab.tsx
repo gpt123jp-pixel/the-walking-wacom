@@ -15,6 +15,7 @@ import {
   formatJoinedDateDDMMYYYY,
   getDaysSinceJoined,
   getISOWeekInfo,
+  getISOWeeksInYear,
   getMemberTotalPts,
   getMemberWeeklyBaseTarget,
   isRookieGracePeriod,
@@ -210,7 +211,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           ? joinMeta && joinMeta.year === isoYear
             ? `W${joinMeta.week}–W${isoWeek}`
             : `W1–W${isoWeek}`
-          : 'W1–W52',
+          : `W1–W${getISOWeeksInYear(y)}`,
         steps: isCurrent
           ? Math.max(totalYearSteps, member.todaySteps)
           : Math.round(totalYearSteps * (y === isoYear - 1 ? 0.89 : 0.72)),
@@ -254,10 +255,13 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   const avgDailySteps = Math.round(totalStepsInView / activeDaysDivisor);
   const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
 
+  const totalWeeksInYear = getISOWeeksInYear(isoYear);
+  const dynamicWeekViewLabel = t.progress.viewWeek.replace(/W5[23]/g, `W${totalWeeksInYear}`);
+
   const handleShareChart = async () => {
     const modeTitle =
       mode === 'week'
-        ? t.progress.viewWeek
+        ? dynamicWeekViewLabel
         : mode === 'month'
         ? t.progress.viewMonth
         : t.progress.viewYear;
@@ -338,7 +342,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line">
               {(
                 [
-                  ['week', t.progress.viewWeek],
+                  ['week', dynamicWeekViewLabel],
                   ['month', t.progress.viewMonth],
                   ['year', t.progress.viewYear],
                 ] as [ChartMode, string][]

@@ -92,6 +92,10 @@
   }
 }
 
+.header-safe-top {
+  padding-top: max(10px, env(safe-area-inset-top));
+}
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }

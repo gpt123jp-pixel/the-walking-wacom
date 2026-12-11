@@ -36,19 +36,19 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
 }
 
 /**
- * Standard ISO-8601 total weeks in a calendar year (53 for 2026, 52 for 2027).
- * December 28 is guaranteed to always fall in the final ISO week of its own year.
+ * Total ISO-8601 weeks in a given year (returns 53 for years like 2026 whose Dec 28 falls in W53, and 52 for 2027).
  */
 export function getISOWeeksInYear(year: number): number {
   const dec28 = new Date(Date.UTC(year, 11, 28));
   const dayNum = dec28.getUTCDay() || 7;
   dec28.setUTCDate(dec28.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(dec28.getUTCFullYear(), 0, 1));
-  return Math.ceil(((dec28.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  const weeks = Math.ceil(((dec28.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return weeks >= 53 ? 53 : 52;
 }
 
 /**
- * ISO-8601 week number calculation (W1 - W52/W53 depending on the ISO year).
+ * ISO-8601 week number calculation (W1 - W52/W53 depending on the actual ISO year).
  */
 export function getISOWeekInfo(date: Date = new Date()): {
   isoWeek: number;
@@ -68,6 +68,139 @@ export function getISOWeekInfo(date: Date = new Date()): {
     isoYear,
     label: `W${isoWeek}`,
   };
+}
+
+const SHORT_VN_DAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] as const;
+
+/**
+ * Return the 7 calendar dates (Monday..Sunday) belonging to a given ISO week & ISO year.
+ */
+export function getDatesOfISOWeek(
+  isoYear: number,
+  isoWeek: number
+): Array<{ dateKey: string; shortLabel: string; dayNum: number; dm: string }> {
+  // Jan 4 is always in ISO week 1
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7; // 1=Mon .. 7=Sun
+  const mondayWeek1Utc = jan4.getTime() - (jan4Day - 1) * 86400000;
+  const mondayTargetUtc = mondayWeek1Utc + (isoWeek - 1) * 7 * 86400000;
+
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(mondayTargetUtc + i * 86400000);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return {
+      dateKey: `${y}-${m}-${day}`,
+      shortLabel: SHORT_VN_DAYS[i],
+      dayNum: d.getUTCDate(),
+      dm: `${day}/${m}`,
+    };
+  });
+}
+
+/**
+ * Human-readable date span for an ISO week, e.g. "07/12 – 13/12/2026".
+ */
+export function formatISOWeekDateRange(isoYear: number, isoWeek: number): string {
+  const days = getDatesOfISOWeek(isoYear, isoWeek);
+  if (days.length < 7) return `W${isoWeek} · ${isoYear}`;
+  const first = days[0];
+  const last = days[6];
+  const endYear = last.dateKey.slice(0, 4);
+  return `${first.dm} – ${last.dm}/${endYear}`;
+}
+
+/**
+ * Return all calendar days (1..28/29/30/31) in a given calendar month (1..12).
+ */
+export function getDatesOfMonth(
+  year: number,
+  month: number
+): Array<{ dateKey: string; dayNum: number; label: string; dm: string }> {
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mStr = String(month).padStart(2, '0');
+  return Array.from({ length: daysInMonth }, (_, i) => {
+    const dayNum = i + 1;
+    const dStr = String(dayNum).padStart(2, '0');
+    return {
+      dateKey: `${year}-${mStr}-${dStr}`,
+      dayNum,
+      label: String(dayNum),
+      dm: `${dStr}/${mStr}`,
+    };
+  });
+}
+
+/**
+ * Group the calendar dates of a month into its overlapping ISO weeks (e.g. W49–W53).
+ */
+export function getISOWeeksInMonth(
+  year: number,
+  month: number
+): Array<{ isoYear: number; isoWeek: number; label: string; dates: string[] }> {
+  const monthDays = getDatesOfMonth(year, month);
+  const map = new Map<string, { isoYear: number; isoWeek: number; label: string; dates: string[] }>();
+
+  for (const day of monthDays) {
+    const [y, m, d] = day.dateKey.split('-').map(Number);
+    const info = getISOWeekInfo(new Date(y, m - 1, d));
+    const key = `${info.isoYear}-W${info.isoWeek}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.dates.push(day.dateKey);
+    } else {
+      map.set(key, {
+        isoYear: info.isoYear,
+        isoWeek: info.isoWeek,
+        label: `W${info.isoWeek}`,
+        dates: [day.dateKey],
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Parse an event datetime string (either ISO with offset or local GMT+7 YYYY-MM-DDTHH:mm) into epoch ms.
+ */
+export function parseVietnamDateTimeMs(value: string): number {
+  if (!value) return 0;
+  const trimmed = value.trim();
+  // If no explicit timezone suffix (Z or +HH:MM), treat as Asia/Ho_Chi_Minh (+07:00)
+  const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed);
+  const normalized = hasOffset ? trimmed : `${trimmed}:00+07:00`.replace(/:00:00\+07:00$/, ':00+07:00');
+  const parsed = Date.parse(normalized);
+  if (!Number.isNaN(parsed)) return parsed;
+  const fallback = Date.parse(trimmed);
+  return Number.isNaN(fallback) ? 0 : fallback;
+}
+
+/**
+ * Format live countdown to a GMT+7 datetime string.
+ */
+export function formatEventCountdown(endTime: string): {
+  expired: boolean;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  text: string;
+} {
+  const targetMs = parseVietnamDateTimeMs(endTime);
+  const diffSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+  if (diffSec <= 0) {
+    return { expired: true, days: 0, hours: 0, minutes: 0, seconds: 0, text: '00:00:00' };
+  }
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  const text = days > 0 ? `${days}d ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`;
+  return { expired: false, days, hours, minutes, seconds, text };
 }
 
 export interface LocalTimeInfo {
@@ -581,106 +714,57 @@ export async function fetchBacNinhWeather(): Promise<WeatherData> {
   }
 }
 
-function isHeicOrHeifFile(file: File): boolean {
-  const mime = (file.type || '').toLowerCase();
-  if (
-    mime === 'image/heic' ||
-    mime === 'image/heif' ||
-    mime === 'image/heic-sequence' ||
-    mime === 'image/heif-sequence'
-  ) {
-    return true;
-  }
-  return /\.(heic|heif)$/i.test(file.name || '');
-}
-
-/**
- * Decode any uploaded image file (including iPhone .HEIC / .HEIF) into a browser-renderable HTMLImageElement.
- * Tries native decoding first (fast on iOS Safari), and falls back to lazy-loaded `heic2any`
- * on browsers without native HEIC support (Chrome/Edge/Firefox/Android).
- */
-async function loadNormalizedImage(file: File): Promise<HTMLImageElement> {
-  const loadFromBlob = (blob: Blob): Promise<HTMLImageElement> =>
-    new Promise((resolve, reject) => {
-      const objectUrl = URL.createObjectURL(blob);
-      const img = new Image();
-      img.onload = () => {
-        URL.revokeObjectURL(objectUrl);
-        resolve(img);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        reject(new Error('Image decode failed'));
-      };
-      img.src = objectUrl;
-    });
-
-  if (!isHeicOrHeifFile(file)) {
-    try {
-      return await loadFromBlob(file);
-    } catch {
-      // Some iOS browsers strip MIME type/extension on HEIC files — fall through to heic2any conversion
-    }
-  } else {
-    try {
-      return await loadFromBlob(file);
-    } catch {
-      // Browser lacks native HEIC decoding — convert via heic2any below
-    }
-  }
-
-  const heicModule = await import('heic2any');
-  const heic2any = heicModule.default;
-  const converted = await heic2any({
-    blob: file,
-    toType: 'image/jpeg',
-    quality: 0.92,
-  });
-  const jpegBlob = Array.isArray(converted) ? converted[0] : converted;
-  if (!(jpegBlob instanceof Blob)) {
-    throw new Error('Failed to convert HEIC image');
-  }
-  return loadFromBlob(jpegBlob);
-}
-
 /**
  * Tier 1 Image Compression (Avatar): 240x240px square cover crop, JPEG (~14KB - 22KB).
- * Supports all image formats including iPhone .HEIC/.HEIF and releases canvas immediately.
+ * Releases offscreen canvas immediately after export.
  */
-export async function compressAvatarFile(
+export function compressAvatarFile(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  const img = await loadNormalizedImage(file);
-  const size = IMAGE_PIPELINE_LIMITS.avatarMaxSizePx;
-  const canvas = document.createElement('canvas');
-  try {
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read avatar'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid avatar image'));
+      img.onload = () => {
+        const size = IMAGE_PIPELINE_LIMITS.avatarMaxSizePx;
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
+          const side = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - side) / 2);
+          const sy = Math.floor((img.height - side) / 2);
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
 
-    const side = Math.min(img.width, img.height);
-    const sx = Math.floor((img.width - side) / 2);
-    const sy = Math.floor((img.height - side) / 2);
-    ctx.fillStyle = '#0F1115';
-    ctx.fillRect(0, 0, size, size);
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-
-    let quality: number = IMAGE_PIPELINE_LIMITS.avatarInitialQuality;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-    while (
-      sizeKB > IMAGE_PIPELINE_LIMITS.avatarMaxKB &&
-      quality > IMAGE_PIPELINE_LIMITS.avatarMinQuality
-    ) {
-      quality = Number((quality - 0.06).toFixed(2));
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-      sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-    }
-    return { dataUrl, sizeKB, width: size, height: size };
-  } finally {
-    releaseCanvas(canvas);
-  }
+          let quality: number = IMAGE_PIPELINE_LIMITS.avatarInitialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          while (
+            sizeKB > IMAGE_PIPELINE_LIMITS.avatarMaxKB &&
+            quality > IMAGE_PIPELINE_LIMITS.avatarMinQuality
+          ) {
+            quality = Number((quality - 0.06).toFixed(2));
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          }
+          resolve({ dataUrl, sizeKB, width: size, height: size });
+        } finally {
+          releaseCanvas(canvas);
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /**
@@ -698,76 +782,149 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Normalize ANY image format (including iPhone .HEIC/.HEIF)
- * via <canvas> into standardized image/jpeg (maxWidth 1024px, quality 0.85) so watch-face
- * digits/footprint icons stay razor-sharp while uploading rapidly over 4G.
+ * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1280px,
+ * image/jpeg quality 0.82 (~180KB - 350KB) so watch-face digits/footprint icons stay razor-sharp
+ * while staying far below Vercel's 4.5MB serverless request body limit.
  */
-export async function compressForAiVision(
+export function compressForAiVision(
   file: File
 ): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  const img = await loadNormalizedImage(file);
-  const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
-  const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-  const targetW = Math.max(1, Math.round(img.width * scale));
-  const targetH = Math.max(1, Math.round(img.height * scale));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
 
-  const canvas = document.createElement('canvas');
-  try {
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = '#0F1115';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    let quality: number = IMAGE_PIPELINE_LIMITS.aiVisionInitialQuality;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+          let quality: number = IMAGE_PIPELINE_LIMITS.aiVisionInitialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
 
-    while (
-      sizeKB > IMAGE_PIPELINE_LIMITS.aiVisionMaxKB &&
-      quality > IMAGE_PIPELINE_LIMITS.aiVisionMinQuality
-    ) {
-      quality = Math.max(
-        IMAGE_PIPELINE_LIMITS.aiVisionMinQuality,
-        Number((quality - 0.04).toFixed(2))
-      );
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-      sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
-    }
+          while (
+            sizeKB > IMAGE_PIPELINE_LIMITS.aiVisionMaxKB &&
+            quality > IMAGE_PIPELINE_LIMITS.aiVisionMinQuality
+          ) {
+            quality = Math.max(
+              IMAGE_PIPELINE_LIMITS.aiVisionMinQuality,
+              Number((quality - 0.04).toFixed(2))
+            );
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+          }
 
-    return { dataUrl, sizeKB, width: targetW, height: targetH };
-  } finally {
-    releaseCanvas(canvas);
-  }
+          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+        } finally {
+          releaseCanvas(canvas);
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /**
- * Auto-Zoom Watch-Face Cropper:
- * Crops the centered 65% region (where the smartwatch dial sits) and upscales crisply
- * to high-res JPEG so tiny digits glued to footprint icons (e.g. 👣6517) become large & unmistakable.
+ * General HTML5 <canvas> compressor safe for 4G & Cloud Firestore (<1MB doc limit).
+ * Releases offscreen canvas immediately after export.
+ */
+export function compressImageFile(
+  file: File,
+  maxWidth: number = IMAGE_PIPELINE_LIMITS.firestoreProofMaxWidthPx,
+  targetKB: number = IMAGE_PIPELINE_LIMITS.firestoreProofTargetKB,
+  initialQuality: number = IMAGE_PIPELINE_LIMITS.firestoreProofInitialQuality
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas unavailable'));
+            return;
+          }
+
+          ctx.fillStyle = '#0F1115';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          let quality = initialQuality;
+          let dataUrl = canvas.toDataURL('image/jpeg', quality);
+          let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+
+          while (
+            sizeKB > targetKB &&
+            quality > IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality
+          ) {
+            quality = Math.max(
+              IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality,
+              Number((quality - 0.06).toFixed(2))
+            );
+            dataUrl = canvas.toDataURL('image/jpeg', quality);
+            sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+          }
+
+          resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+        } finally {
+          releaseCanvas(canvas);
+        }
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Center-crop a smartwatch proof image (e.g. 65% centered dial area) and export as JPEG
+ * so Gemini Vision OCR can read small digits next to footprint icons on colorful watch faces.
  */
 export function cropCenterWatchFace(
   imageDataUrl: string,
-  cropRatio: number = 0.65
-): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  cropRatio = 0.65
+): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number } | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onerror = () => resolve(null);
     img.onload = () => {
-      const clampedRatio = Math.max(0.4, Math.min(0.85, cropRatio));
-      const cropW = Math.max(1, Math.round(img.width * clampedRatio));
-      const cropH = Math.max(1, Math.round(img.height * clampedRatio));
-      const sx = Math.max(0, Math.round((img.width - cropW) / 2));
-      const sy = Math.max(0, Math.round((img.height - cropH) / 2));
+      const ratio = Math.min(0.95, Math.max(0.35, cropRatio));
+      const cropW = Math.max(1, Math.round(img.width * ratio));
+      const cropH = Math.max(1, Math.round(img.height * ratio));
+      const sx = Math.max(0, Math.floor((img.width - cropW) / 2));
+      const sy = Math.max(0, Math.floor((img.height - cropH) / 2));
 
-      // Scale zoomed watch dial cleanly up to ~900px wide (capped at 1024px) for sharp AI Vision digits
-      const targetW = Math.min(1024, Math.max(768, cropW));
-      const targetH = Math.max(1, Math.round((cropH / cropW) * targetW));
+      const targetW = Math.min(1024, Math.max(cropW, 640));
+      const scale = targetW / cropW;
+      const targetH = Math.max(1, Math.round(cropH * scale));
 
       const canvas = document.createElement('canvas');
       try {
@@ -778,14 +935,15 @@ export function cropCenterWatchFace(
           resolve(null);
           return;
         }
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#0F1115';
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, targetW, targetH);
 
         const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-        resolve({ dataUrl, width: targetW, height: targetH });
+        const sizeKB = Math.max(1, Math.round((dataUrl.length * 3) / 4 / 1024));
+        resolve({ dataUrl, sizeKB, width: targetW, height: targetH });
+      } catch {
+        resolve(null);
       } finally {
         releaseCanvas(canvas);
       }
@@ -794,52 +952,3 @@ export function cropCenterWatchFace(
   });
 }
 
-/**
- * General HTML5 <canvas> compressor safe for 4G & Cloud Firestore (<1MB doc limit).
- * Supports all image formats including iPhone .HEIC/.HEIF and releases canvas immediately.
- */
-export async function compressImageFile(
-  file: File,
-  maxWidth: number = IMAGE_PIPELINE_LIMITS.firestoreProofMaxWidthPx,
-  targetKB: number = IMAGE_PIPELINE_LIMITS.firestoreProofTargetKB,
-  initialQuality: number = IMAGE_PIPELINE_LIMITS.firestoreProofInitialQuality
-): Promise<{ dataUrl: string; sizeKB: number; width: number; height: number }> {
-  const img = await loadNormalizedImage(file);
-  const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-  const targetW = Math.max(1, Math.round(img.width * scale));
-  const targetH = Math.max(1, Math.round(img.height * scale));
-
-  const canvas = document.createElement('canvas');
-  try {
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
-
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = '#0F1115';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-
-    let quality = initialQuality;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    let sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-
-    while (
-      sizeKB > targetKB &&
-      quality > IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality
-    ) {
-      quality = Math.max(
-        IMAGE_PIPELINE_LIMITS.firestoreProofMinQuality,
-        Number((quality - 0.06).toFixed(2))
-      );
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-      sizeKB = Math.round((dataUrl.length * 3) / 4 / 1024);
-    }
-
-    return { dataUrl, sizeKB, width: targetW, height: targetH };
-  } finally {
-    releaseCanvas(canvas);
-  }
-}

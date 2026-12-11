@@ -113,6 +113,7 @@ export interface Member {
   accessRole?: AccessRole;
   avatarUrl?: string; // compressed 240x240 JPEG (~18KB) or empty for SVG monogram
   avatarColor: string;
+  chartColor?: string; // 1 of 5 official Wacom logo colors (#00ADE3, #E10E75, #8FC341, #F9D00E, #7F479B)
   initials: string;
   squad: SquadId;
   week1Capacity: number; // Step Base (min 1000)
@@ -192,6 +193,10 @@ export interface MomentPost {
   likedByIds: string[];
 }
 
+export type ReactionEmojiKey = 'laugh' | 'fire' | 'clap';
+
+export type BanterScenario = 'top_battle' | 'pass_nudge' | 'rank_chase' | 'golden_hour';
+
 export interface ActivityEvent {
   id: string;
   type:
@@ -200,7 +205,8 @@ export interface ActivityEvent {
     | 'moment_post'
     | 'shield_save'
     | 'member_join'
-    | 'freeze_active';
+    | 'freeze_active'
+    | 'cross_banter';
   memberId: string;
   targetMemberId?: string;
   timestamp: string;
@@ -210,10 +216,45 @@ export interface ActivityEvent {
   badgeId?: string;
   imageUrl?: string;
   message?: string;
+  banterTexts?: Record<Language, string>;
+  banterScenario?: BanterScenario;
+  reactions?: Partial<Record<ReactionEmojiKey, string[]>>;
   isDateVerified?: boolean;
   ocrDateStatus?: OcrDateStatus;
   ocrDateText?: string;
   isManualEdited?: boolean;
+}
+
+export type SpecialEventScoringMode = 'avg_pts' | 'total_pts' | 'total_steps' | 'avg_pass_pct';
+
+export type SpecialEventStatus = 'draft' | 'active' | 'paused' | 'ended';
+
+export interface SpecialEventTeam {
+  id: string;
+  name: string;
+  color: string;
+  memberIds: string[];
+}
+
+export interface SpecialEvent {
+  id: string;
+  name: string;
+  description: string;
+  startTime: string; // ISO string or YYYY-MM-DDTHH:mm (GMT+7 interpreted)
+  endTime: string;
+  status: SpecialEventStatus;
+  numTeams: number; // 2..8
+  maxMembersPerTeam: number;
+  scoringMode: SpecialEventScoringMode;
+  ptsMultiplier: 1 | 1.5 | 2;
+  championBonusPts: number; // e.g., 30 or 50 PTS
+  championAwarded?: boolean;
+  championTeamId?: string;
+  championTeamName?: string;
+  teams: SpecialEventTeam[];
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BuddyPair {

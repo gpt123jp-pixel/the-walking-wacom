@@ -1,4 +1,4 @@
-import { SQUAD_COLORS } from '../config/gameRules';
+import { getMemberChartColor, SQUAD_COLORS } from '../config/gameRules';
 import { WACOM_BADGES } from '../data/seedData';
 import { Member, ScoreBreakdown, SharePayload, ThemeMode, WeatherData } from '../types/wacom';
 import { calculateTodayTarget, releaseCanvas } from './scoring';
@@ -600,11 +600,13 @@ export async function buildTeamOverviewCanvas(params: {
     percent: number;
     passed: boolean;
     isFrozen: boolean;
+    value?: number;
+    valueLabel?: string;
   }>;
   sharer?: Member;
   sharerRank?: number;
   totalMembers?: number;
-  top3?: Array<{ member: Member; totalPts: number; percent: number }>;
+  top3?: Array<{ member: Member; totalPts: number; percent: number; subLabel?: string }>;
   passedCount: number;
   totalCount: number;
   frozenCount: number;
@@ -612,6 +614,9 @@ export async function buildTeamOverviewCanvas(params: {
   isoWeekLabel: string;
   dateKey: string;
   temperature: number;
+  timeframeTitle?: string;
+  metricMode?: 'pct' | 'steps' | 'pts';
+  summaryBadgeText?: string;
   theme?: ThemeMode;
 }): Promise<HTMLCanvasElement> {
   const pal = getCardPalette(params.theme || 'dark');
@@ -651,7 +656,14 @@ export async function buildTeamOverviewCanvas(params: {
 
   // Sharer identity + Personal Rank badge (top right)
   if (params.sharer) {
-    await drawCircularAvatar(ctx, params.sharer, W - 134, 134, 38, SQUAD_COLORS[params.sharer.squad]);
+    await drawCircularAvatar(
+      ctx,
+      params.sharer,
+      W - 134,
+      134,
+      38,
+      getMemberChartColor(params.sharer)
+    );
     ctx.textAlign = 'right';
     ctx.fillStyle = pal.ink;
     ctx.font = '700 23px "Plus Jakarta Sans", sans-serif';
@@ -671,6 +683,7 @@ export async function buildTeamOverviewCanvas(params: {
   // Team PASS Summary Strip
   const passPct = Math.round(params.passRate * 100);
   const bonusActive = params.totalCount > 0 && params.passRate >= 0.8;
+  const metricMode = params.metricMode || 'pct';
 
   drawRoundedRect(ctx, 92, 212, W - 184, 108, 22);
   ctx.fillStyle = pal.bgSub;
@@ -681,21 +694,33 @@ export async function buildTeamOverviewCanvas(params: {
 
   ctx.fillStyle = pal.inkMuted;
   ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('TỔNG QUAN BƯỚC CHÂN CẢ NHÓM', 124, 250);
+  ctx.fillText(
+    params.timeframeTitle
+      ? `TỔNG QUAN TOÀN ĐỘI · ${params.timeframeTitle.toUpperCase()}`
+      : 'TỔNG QUAN BƯỚC CHÂN CẢ NHÓM',
+    124,
+    250
+  );
 
   ctx.fillStyle = bonusActive ? pal.green : pal.cyan;
-  ctx.font = '700 36px "JetBrains Mono", monospace';
-  ctx.fillText(`${params.passedCount}/${params.totalCount} PASS (${passPct}%)`, 124, 298);
+  ctx.font = '700 34px "JetBrains Mono", monospace';
+  ctx.fillText(
+    params.summaryBadgeText || `${params.passedCount}/${params.totalCount} PASS (${passPct}%)`,
+    124,
+    298
+  );
 
   ctx.textAlign = 'right';
   ctx.fillStyle = bonusActive ? pal.green : pal.amber;
-  ctx.font = '700 23px "Plus Jakarta Sans", sans-serif';
+  ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(
-    bonusActive
-      ? 'TEAM BONUS +3 PTS ACTIVE!'
-      : params.frozenCount > 0
-      ? `❄️ ${params.frozenCount} đóng băng`
-      : 'Mục tiêu nhóm: ≥ 80% PASS',
+    metricMode === 'pct'
+      ? bonusActive
+        ? 'TEAM BONUS +3 PTS ACTIVE!'
+        : params.frozenCount > 0
+        ? `❄️ ${params.frozenCount} đóng băng`
+        : 'Mục tiêu nhóm: ≥ 80% PASS'
+      : `${params.members.length} thành viên`,
     W - 124,
     296
   );
@@ -757,31 +782,34 @@ export async function buildTeamOverviewCanvas(params: {
   ctx.stroke();
 
   const shown = params.members.slice(0, 12);
-  const maxPct = Math.max(120, ...shown.map((m) => m.percent));
-  const effMax = Math.round(maxPct * 1.15);
+  const values = shown.map((m) => (metricMode === 'pct' ? m.percent : m.value ?? m.percent));
+  const maxVal = Math.max(metricMode === 'pct' ? 120 : 1, ...values);
+  const effMax = Math.round(maxVal * 1.15);
 
   const plotBottom = chartY + chartH - 72;
   const plotTop = chartY + 54;
   const plotH = plotBottom - plotTop;
 
-  // 100% dashed line
-  const y100 = plotBottom - (100 / effMax) * plotH;
-  ctx.save();
-  ctx.setLineDash([8, 6]);
-  ctx.strokeStyle = pal.amber;
-  ctx.globalAlpha = 0.65;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(chartX + 28, y100);
-  ctx.lineTo(chartX + chartW - 28, y100);
-  ctx.stroke();
-  ctx.restore();
+  // 100% dashed line (daily % view only)
+  if (metricMode === 'pct') {
+    const y100 = plotBottom - (100 / effMax) * plotH;
+    ctx.save();
+    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = pal.amber;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(chartX + 28, y100);
+    ctx.lineTo(chartX + chartW - 28, y100);
+    ctx.stroke();
+    ctx.restore();
 
-  ctx.fillStyle = pal.amber;
-  ctx.font = '700 18px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText('100% PASS', chartX + chartW - 32, y100 - 8);
-  ctx.textAlign = 'left';
+    ctx.fillStyle = pal.amber;
+    ctx.font = '700 18px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText('100% PASS', chartX + chartW - 32, y100 - 8);
+    ctx.textAlign = 'left';
+  }
 
   if (shown.length > 0) {
     const innerW = chartW - 64;
@@ -790,20 +818,23 @@ export async function buildTeamOverviewCanvas(params: {
 
     shown.forEach((item, idx) => {
       const cx = chartX + 32 + slotW * idx + slotW / 2;
-      const barH = Math.max(10, Math.min(plotH, (item.percent / effMax) * plotH));
+      const numericVal = metricMode === 'pct' ? item.percent : item.value ?? 0;
+      const barH = Math.max(10, Math.min(plotH, (numericVal / Math.max(1, effMax)) * plotH));
       const barTop = plotBottom - barH;
       const isSharer = params.sharer && item.member.id === params.sharer.id;
-      const color = item.isFrozen
-        ? pal.cyan
-        : item.passed
-        ? SQUAD_COLORS[item.member.squad]
-        : item.member.todaySteps > 0
-        ? pal.barMid
-        : pal.barEmpty;
+      const memberColor = getMemberChartColor(item.member);
+      const color =
+        item.isFrozen && metricMode === 'pct'
+          ? pal.cyan
+          : numericVal > 0
+          ? memberColor
+          : pal.barEmpty;
 
       drawRoundedRect(ctx, cx - barW / 2, barTop, barW, barH, 8);
       ctx.fillStyle = color;
+      ctx.globalAlpha = metricMode === 'pct' && !item.passed && numericVal > 0 ? 0.72 : 1;
       ctx.fill();
+      ctx.globalAlpha = 1;
 
       if (isSharer) {
         ctx.strokeStyle = pal.amber;
@@ -811,13 +842,25 @@ export async function buildTeamOverviewCanvas(params: {
         ctx.stroke();
       }
 
-      ctx.fillStyle = item.isFrozen ? pal.cyan : isSharer ? pal.amber : item.passed ? pal.inkGold : pal.inkMuted;
-      ctx.font = '700 18px "JetBrains Mono", monospace';
+      ctx.fillStyle =
+        item.isFrozen && metricMode === 'pct'
+          ? pal.cyan
+          : isSharer
+          ? pal.amber
+          : item.passed
+          ? pal.inkGold
+          : pal.inkMuted;
+      ctx.font = '700 17px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(item.isFrozen ? '❄️' : `${item.percent}%`, cx, barTop - 10);
+      const labelTop =
+        item.valueLabel ||
+        (item.isFrozen && metricMode === 'pct' ? '❄️' : `${item.percent}%`);
+      ctx.fillText(labelTop, cx, barTop - 10);
 
       ctx.fillStyle = isSharer ? pal.amber : pal.inkBody;
-      ctx.font = isSharer ? '700 18px "Plus Jakarta Sans", sans-serif' : '600 18px "Plus Jakarta Sans", sans-serif';
+      ctx.font = isSharer
+        ? '700 18px "Plus Jakarta Sans", sans-serif'
+        : '600 18px "Plus Jakarta Sans", sans-serif';
       const firstName = item.member.name.split(' ')[0].slice(0, 7);
       ctx.fillText(firstName, cx, plotBottom + 34);
     });
@@ -845,7 +888,16 @@ export async function buildPersonalChartCanvas(params: {
   totalSteps: number;
   avgDailySteps?: number;
   careerPts: number;
-  bars: Array<{ label: string; steps: number; target: number; isCurrent: boolean }>;
+  rank?: number;
+  totalMembers?: number;
+  barColor?: string;
+  bars: Array<{
+    label: string;
+    steps: number;
+    target: number;
+    isCurrent: boolean;
+    isFrozen?: boolean;
+  }>;
   theme?: ThemeMode;
 }): Promise<HTMLCanvasElement> {
   const pal = getCardPalette(params.theme || 'dark');
@@ -856,6 +908,8 @@ export async function buildPersonalChartCanvas(params: {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
+
+  const chosenColor = params.barColor || getMemberChartColor(params.member);
 
   ctx.fillStyle = pal.bgOuter;
   ctx.fillRect(0, 0, W, H);
@@ -876,22 +930,24 @@ export async function buildPersonalChartCanvas(params: {
   ctx.fillText('The Walking Wacom', 198, 140);
 
   ctx.fillStyle = pal.inkMuted;
-  ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(
-    `Báo cáo ${params.modeTitle}  ·  W${params.isoWeek}/${params.isoYear}  ·  TP. Bắc Ninh`,
-    200,
-    174
-  );
+  ctx.font = '600 21px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(params.modeTitle.slice(0, 44), 200, 174);
 
   // Member Circular Avatar on Top Right
-  await drawCircularAvatar(ctx, params.member, W - 134, 134, 40, SQUAD_COLORS[params.member.squad]);
+  await drawCircularAvatar(ctx, params.member, W - 134, 134, 40, chosenColor);
   ctx.textAlign = 'right';
   ctx.fillStyle = pal.ink;
   ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(params.member.name.slice(0, 16), W - 190, 130);
-  ctx.fillStyle = pal.green;
-  ctx.font = '600 20px "JetBrains Mono", monospace';
-  ctx.fillText(`Chuỗi ${params.member.streakDays} ngày`, W - 190, 160);
+  ctx.fillText(params.member.name.slice(0, 16), W - 190, 128);
+  ctx.fillStyle = pal.amber;
+  ctx.font = '700 20px "JetBrains Mono", monospace';
+  ctx.fillText(
+    params.rank && params.totalMembers
+      ? `Hạng #${params.rank}/${params.totalMembers} · Chuỗi ${params.member.streakDays}d`
+      : `Chuỗi ${params.member.streakDays} ngày`,
+    W - 190,
+    160
+  );
   ctx.textAlign = 'left';
 
   // 3-KPI Strip (Total Steps | Avg Daily Steps | Career PTS)
@@ -899,10 +955,12 @@ export async function buildPersonalChartCanvas(params: {
   const kpiGap = 18;
   const kpiW = (W - 184 - kpiGap * 2) / 3;
   const kpis = [
-    { label: 'TỔNG BƯỚC CHÂN', value: params.totalSteps.toLocaleString(), color: pal.cyan },
+    { label: 'TỔNG BƯỚC CHÂN', value: params.totalSteps.toLocaleString(), color: chosenColor },
     {
       label: 'TB BƯỚC / NGÀY',
-      value: (params.avgDailySteps ?? Math.round(params.totalSteps / Math.max(1, params.bars.length * 7))).toLocaleString(),
+      value: (
+        params.avgDailySteps ?? Math.round(params.totalSteps / Math.max(1, params.bars.length))
+      ).toLocaleString(),
       color: pal.green,
     },
     { label: 'TỔNG ĐIỂM PTS', value: `${params.careerPts} PTS`, color: pal.amber },
@@ -926,7 +984,7 @@ export async function buildPersonalChartCanvas(params: {
     ctx.fillText(k.value, kx + 24, kpiY + 88);
   });
 
-  // Bar Chart Box
+  // Bar Chart Box (supports 4 to 53 bars cleanly!)
   const chartX = 92;
   const chartY = 358;
   const chartW = W - 184;
@@ -937,49 +995,73 @@ export async function buildPersonalChartCanvas(params: {
   ctx.strokeStyle = pal.border;
   ctx.stroke();
 
-  const shown = params.bars.slice(-10);
+  const shown = params.bars;
   const maxVal = Math.max(1, ...shown.map((b) => Math.max(b.steps, b.target)));
   const plotBottom = chartY + chartH - 76;
   const plotTop = chartY + 66;
   const plotH = plotBottom - plotTop;
+  const dense = shown.length > 14;
+
+  // Target dashed line
+  if (shown.length > 0) {
+    const refTarget = shown[0].target;
+    const targetY = plotBottom - Math.min(plotH, Math.round((refTarget / maxVal) * plotH));
+    ctx.save();
+    ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = pal.amber;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(chartX + 28, targetY);
+    ctx.lineTo(chartX + chartW - 28, targetY);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   if (shown.length > 0) {
-    const innerW = chartW - 64;
+    const innerW = chartW - 56;
     const slotW = innerW / shown.length;
-    const barW = Math.min(52, Math.max(22, slotW * 0.55));
+    const barW = dense ? Math.max(6, slotW * 0.64) : Math.min(52, Math.max(20, slotW * 0.55));
+    const radius = dense ? 3 : 8;
+
     shown.forEach((b, idx) => {
-      const cx = chartX + 32 + slotW * idx + slotW / 2;
-      const barH = Math.max(12, Math.round((b.steps / maxVal) * plotH));
+      const cx = chartX + 28 + slotW * idx + slotW / 2;
+      const hasSteps = b.steps > 0;
+      const barH = hasSteps ? Math.max(10, Math.round((b.steps / maxVal) * plotH)) : 4;
       const barTop = plotBottom - barH;
-      const hit = b.steps >= b.target;
+      const hit = b.steps >= b.target && b.target > 0;
 
-      // Subtle target tick
-      const targetY = plotBottom - Math.min(plotH, Math.round((b.target / maxVal) * plotH));
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = pal.amber;
-      ctx.globalAlpha = 0.5;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cx - slotW * 0.36, targetY);
-      ctx.lineTo(cx + slotW * 0.36, targetY);
-      ctx.stroke();
-      ctx.restore();
-
-      drawRoundedRect(ctx, cx - barW / 2, barTop, barW, barH, 8);
-      ctx.fillStyle = b.isCurrent ? pal.cyan : hit ? pal.green : pal.barMid;
+      drawRoundedRect(ctx, cx - barW / 2, barTop, barW, barH, radius);
+      ctx.fillStyle = b.isFrozen ? pal.cyan : hasSteps ? chosenColor : pal.barEmpty;
+      ctx.globalAlpha = !hasSteps ? 0.45 : b.isCurrent || hit ? 1 : 0.68;
       ctx.fill();
+      ctx.globalAlpha = 1;
 
-      ctx.fillStyle = pal.inkBody;
-      ctx.font = '700 17px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        b.steps >= 1000 ? `${(b.steps / 1000).toFixed(1)}k` : String(b.steps),
-        cx,
-        barTop - 10
-      );
-      ctx.fillStyle = b.isCurrent ? pal.inkGold : pal.inkMuted;
-      ctx.fillText(b.label, cx, plotBottom + 34);
+      if (!dense) {
+        ctx.fillStyle = pal.inkBody;
+        ctx.font = '700 16px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          b.steps >= 1000 ? `${(b.steps / 1000).toFixed(1)}k` : String(b.steps),
+          cx,
+          barTop - 10
+        );
+      }
+
+      const showX =
+        !dense ||
+        idx === 0 ||
+        idx === shown.length - 1 ||
+        b.isCurrent ||
+        (shown.length <= 31 ? (idx + 1) % 5 === 0 : (idx + 1) % 8 === 0);
+      if (showX) {
+        ctx.fillStyle = b.isCurrent ? pal.inkGold : pal.inkMuted;
+        ctx.font = dense
+          ? '600 14px "JetBrains Mono", monospace'
+          : '700 17px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.label, cx, plotBottom + 34);
+      }
     });
     ctx.textAlign = 'left';
   }
@@ -1235,3 +1317,135 @@ export async function exportAchievementCardDataUrl(params: {
     releaseCanvas(canvas);
   }
 }
+
+/**
+ * TEMPLATE 4: Special Event Arena Live Leaderboard Card (1080x1200 PNG)
+ */
+export async function buildSpecialEventLeaderboardCanvas(params: {
+  eventName: string;
+  description: string;
+  ruleLabel: string;
+  countdownText: string;
+  multiplierLabel?: string;
+  championBonusPts: number;
+  teams: Array<{
+    rank: number;
+    name: string;
+    color: string;
+    score: number;
+    scoreLabel: string;
+    memberCount: number;
+    totalSteps: number;
+  }>;
+  theme?: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const pal = getCardPalette(params.theme || 'dark');
+  const W = 1080;
+  const H = 1200;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = pal.bgOuter;
+  ctx.fillRect(0, 0, W, H);
+  drawTopWacomRibbon(ctx, W, pal);
+
+  drawRoundedRect(ctx, 48, 50, W - 96, H - 100, 32);
+  ctx.fillStyle = pal.bgCard;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawWacomParchmentBadge(ctx, 92, 90, 84);
+
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 54px Caveat, cursive';
+  ctx.fillText('The Walking Wacom · Special Event', 194, 138);
+
+  ctx.fillStyle = pal.ink;
+  ctx.font = '800 36px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(params.eventName.slice(0, 34), 92, 232);
+
+  ctx.fillStyle = pal.inkMuted;
+  ctx.font = '500 21px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(
+    `${params.ruleLabel}  ·  ${params.countdownText}${
+      params.multiplierLabel ? `  ·  ${params.multiplierLabel}` : ''
+    }`,
+    92,
+    268
+  );
+
+  if (params.description) {
+    ctx.fillStyle = pal.inkBody;
+    ctx.font = '500 20px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(params.description.slice(0, 74), 92, 304);
+  }
+
+  // Team Leaderboard Bars
+  const boxX = 92;
+  const boxY = 338;
+  const boxW = W - 184;
+  const boxH = 700;
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 24);
+  ctx.fillStyle = pal.bgSub;
+  ctx.fill();
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const teams = params.teams.slice(0, 8);
+  const maxScore = Math.max(1, ...teams.map((t) => t.score));
+  const rowGap = 14;
+  const availH = boxH - 56;
+  const rowH = Math.min(82, Math.floor((availH - rowGap * Math.max(0, teams.length - 1)) / Math.max(1, teams.length)));
+
+  teams.forEach((team, idx) => {
+    const ry = boxY + 28 + idx * (rowH + rowGap);
+    const barMaxW = boxW - 64;
+    const fillW = Math.max(16, Math.round((team.score / maxScore) * barMaxW));
+
+    ctx.fillStyle = idx === 0 ? pal.amber : pal.ink;
+    ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(
+      `#${team.rank}  ${team.name} (${team.memberCount} TV)`,
+      boxX + 32,
+      ry + 24
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = team.color;
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(team.scoreLabel, boxX + boxW - 32, ry + 24);
+    ctx.textAlign = 'left';
+
+    // Track
+    drawRoundedRect(ctx, boxX + 32, ry + 36, barMaxW, 24, 12);
+    ctx.fillStyle = pal.barEmpty;
+    ctx.fill();
+
+    // Fill
+    drawRoundedRect(ctx, boxX + 32, ry + 36, fillW, 24, 12);
+    ctx.fillStyle = team.color;
+    ctx.fill();
+  });
+
+  // Footer
+  ctx.fillStyle = pal.inkGold;
+  ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('The Walking Wacom • You Never Walk Alone', 92, H - 84);
+
+  if (params.championBonusPts > 0) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = pal.amber;
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(`🏆 Thưởng Đội Vô Địch: +${params.championBonusPts} PTS/người`, W - 92, H - 84);
+    ctx.textAlign = 'left';
+  }
+
+  return canvas;
+}
+

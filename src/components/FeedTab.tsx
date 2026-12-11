@@ -2,31 +2,50 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  ChevronLeft,
+  ChevronRight,
   Flame,
   Heart,
   Share2,
   Shield,
   ShieldCheck,
   Snowflake,
+  Sparkles,
   TrendingUp,
   Trophy,
   Users,
 } from 'lucide-react';
 import { Translations } from '../i18n/translations';
 import {
+  fetchTeamDailyLogsForRange,
+  FirestoreDailyLogDoc,
+} from '../lib/firestoreSync';
+import {
   ActivityEvent,
   BuddyPair,
+  Language,
   Member,
+  ReactionEmojiKey,
   SeasonId,
   SharePayload,
+  SpecialEvent,
   SquadId,
   ThemeMode,
   TierId,
   WeatherData,
 } from '../types/wacom';
-import { SEASON_ROADMAP, SQUAD_COLORS, TEAM_BONUS_THRESHOLD } from '../config/gameRules';
+import {
+  getMemberChartColor,
+  SEASON_ROADMAP,
+  SQUAD_COLORS,
+  TEAM_BONUS_THRESHOLD,
+} from '../config/gameRules';
 import {
   calculateMemberTodayBreakdown,
+  formatISOWeekDateRange,
+  getDatesOfISOWeek,
+  getDatesOfMonth,
+  getISOWeeksInYear,
   getMemberTotalPts,
   getTodayTargetSteps,
   isMemberFrozenOnDate,
@@ -36,45 +55,173 @@ import {
 } from '../utils/scoring';
 import { buildTeamOverviewCanvas } from '../utils/shareOneTap';
 import { MidnightCountdown } from './MidnightCountdown';
+import { SpecialEventArena } from './SpecialEventArena';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
+
+type TeamChartTimeframe = 'day' | 'week' | 'month' | 'year';
 
 interface FeedTabProps {
   t: Translations;
+  language: Language;
   members: Member[];
   activeMember: Member;
   weather: WeatherData;
   todayDateKey: string;
+  isoWeek: number;
+  isoYear: number;
   activeSeason: SeasonId;
   activities: ActivityEvent[];
   buddyPairs: BuddyPair[];
+  specialEvents: SpecialEvent[];
   isoWeekLabel: string;
   theme: ThemeMode;
   onSelectSeason: (season: SeasonId) => void;
   onDeployShield: (pairId: string, targetMemberId: string) => void;
+  onToggleReaction?: (
+    activityId: string,
+    emojiKey: ReactionEmojiKey,
+    alreadyReacted: boolean
+  ) => void;
   onShare: (payload: SharePayload) => void;
 }
 
+const REACTION_BUTTONS: ReadonlyArray<{ key: ReactionEmojiKey; emoji: string; label: string }> = [
+  { key: 'laugh', emoji: '😂', label: 'Haha' },
+  { key: 'fire', emoji: '🔥', label: 'Cháy quá' },
+  { key: 'clap', emoji: '👏', label: 'Vỗ tay' },
+];
+
 export const FeedTab: React.FC<FeedTabProps> = ({
   t,
+  language,
   members,
   activeMember,
   weather,
   todayDateKey,
+  isoWeek,
+  isoYear,
   activeSeason,
   activities,
   buddyPairs,
+  specialEvents,
   isoWeekLabel,
   theme,
   onSelectSeason,
   onDeployShield,
+  onToggleReaction,
   onShare,
 }) => {
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | TierId | SquadId>('all');
   const [hoveredBarId, setHoveredBarId] = useState<string | null>(null);
   const [pinnedBarId, setPinnedBarId] = useState<string | null>(null);
+  const [teamTimeframe, setTeamTimeframe] = useState<TeamChartTimeframe>('day');
+  const [viewWeek, setViewWeek] = useState<number>(isoWeek);
+  const [viewMonth, setViewMonth] = useState<number>(
+    Number(todayDateKey.slice(5, 7)) || new Date().getMonth() + 1
+  );
+  const [viewYear, setViewYear] = useState<number>(isoYear);
+  const [rangeLogsCache, setRangeLogsCache] = useState<Record<string, FirestoreDailyLogDoc[]>>({});
+  const [loadingRangeLogs, setLoadingRangeLogs] = useState(false);
   const chartContainerRef = useRef<HTMLDivElement>(null);
 
   const activeTooltipId = pinnedBarId ?? hoveredBarId;
+
+  // Determine the active date range for Tuần / Tháng / Năm team comparison
+  const activeRangeMeta = useMemo(() => {
+    if (teamTimeframe === 'week') {
+      const days = getDatesOfISOWeek(viewYear, viewWeek);
+      const startDate = days[0]?.dateKey || `${viewYear}-01-01`;
+      const endDate = days[days.length - 1]?.dateKey || `${viewYear}-12-31`;
+      return {
+        cacheKey: `week:${viewYear}-W${viewWeek}`,
+        startDate,
+        endDate,
+        title: `Tuần W${viewWeek} (${formatISOWeekDateRange(viewYear, viewWeek)})`,
+      };
+    }
+    if (teamTimeframe === 'month') {
+      const days = getDatesOfMonth(viewYear, viewMonth);
+      const startDate = days[0]?.dateKey || `${viewYear}-01-01`;
+      const endDate = days[days.length - 1]?.dateKey || `${viewYear}-12-31`;
+      return {
+        cacheKey: `month:${viewYear}-${String(viewMonth).padStart(2, '0')}`,
+        startDate,
+        endDate,
+        title: `Tháng ${viewMonth}/${viewYear}`,
+      };
+    }
+    if (teamTimeframe === 'year') {
+      return {
+        cacheKey: `year:${viewYear}`,
+        startDate: `${viewYear}-01-01`,
+        endDate: `${viewYear}-12-31`,
+        title: `Năm ${viewYear}`,
+      };
+    }
+    return {
+      cacheKey: `day:${todayDateKey}`,
+      startDate: todayDateKey,
+      endDate: todayDateKey,
+      title: `Hôm nay (${todayDateKey})`,
+    };
+  }, [teamTimeframe, viewWeek, viewMonth, viewYear, todayDateKey]);
+
+  // Lazy-load multi-day team logs when switching to Tuần / Tháng / Năm
+  useEffect(() => {
+    if (teamTimeframe === 'day') return;
+    if (rangeLogsCache[activeRangeMeta.cacheKey]) return;
+    let cancelled = false;
+    setLoadingRangeLogs(true);
+    fetchTeamDailyLogsForRange({
+      startDate: activeRangeMeta.startDate,
+      endDate: activeRangeMeta.endDate,
+      maxDocs: teamTimeframe === 'year' ? 2000 : 1200,
+    })
+      .then((logs) => {
+        if (cancelled) return;
+        setRangeLogsCache((prev) => ({ ...prev, [activeRangeMeta.cacheKey]: logs }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingRangeLogs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [teamTimeframe, activeRangeMeta, rangeLogsCache]);
+
+  const handleStepTeamRange = (delta: -1 | 1) => {
+    setPinnedBarId(null);
+    setHoveredBarId(null);
+    if (teamTimeframe === 'week') {
+      let nextW = viewWeek + delta;
+      let nextY = viewYear;
+      const maxW = getISOWeeksInYear(nextY);
+      if (nextW < 1) {
+        nextY -= 1;
+        nextW = getISOWeeksInYear(nextY);
+      } else if (nextW > maxW) {
+        nextY += 1;
+        nextW = 1;
+      }
+      setViewYear(nextY);
+      setViewWeek(nextW);
+    } else if (teamTimeframe === 'month') {
+      let nextM = viewMonth + delta;
+      let nextY = viewYear;
+      if (nextM < 1) {
+        nextY -= 1;
+        nextM = 12;
+      } else if (nextM > 12) {
+        nextY += 1;
+        nextM = 1;
+      }
+      setViewYear(nextY);
+      setViewMonth(nextM);
+    } else if (teamTimeframe === 'year') {
+      setViewYear((y) => y + delta);
+    }
+  };
 
   // Close pinned chart tooltip when tapping/clicking anywhere outside a bar
   useEffect(() => {
@@ -217,20 +364,132 @@ export const FeedTab: React.FC<FeedTabProps> = ({
     return map;
   }, [members]);
 
-  const chartMembers = useMemo(() => {
-    return [...enrichedMembers].sort((a, b) => {
-      if (b.breakdown.percent !== a.breakdown.percent) {
-        return b.breakdown.percent - a.breakdown.percent;
+  // Compute multi-timeframe team comparison dataset (Ngày / Tuần / Tháng / Năm)
+  const teamChartItems = useMemo(() => {
+    if (teamTimeframe === 'day') {
+      return [...enrichedMembers]
+        .sort((a, b) => {
+          if (b.breakdown.percent !== a.breakdown.percent) {
+            return b.breakdown.percent - a.breakdown.percent;
+          }
+          if (b.member.todaySteps !== a.member.todaySteps) {
+            return b.member.todaySteps - a.member.todaySteps;
+          }
+          return a.member.name.localeCompare(b.member.name);
+        })
+        .map((e, idx) => ({
+          member: e.member,
+          target: e.target,
+          isFrozen: e.isFrozen,
+          passed: e.breakdown.passed,
+          percent: e.breakdown.percent,
+          steps: e.member.todaySteps,
+          pts: e.breakdown.totalTodayPts,
+          careerPts: e.totalPts,
+          passDays: e.breakdown.passed ? 1 : 0,
+          rank: rankByMemberId.get(e.member.id) ?? idx + 1,
+          barValue: e.breakdown.percent,
+          barTopLabel: e.isFrozen ? '❄️' : `${e.breakdown.percent}%`,
+        }));
+    }
+
+    const logs = rangeLogsCache[activeRangeMeta.cacheKey] || [];
+    const includesToday =
+      todayDateKey >= activeRangeMeta.startDate && todayDateKey <= activeRangeMeta.endDate;
+
+    const perUser = new Map<
+      string,
+      Map<string, { steps: number; pts: number; passed: boolean }>
+    >();
+
+    for (const log of logs) {
+      if (!log.userId || !log.logDate) continue;
+      let uMap = perUser.get(log.userId);
+      if (!uMap) {
+        uMap = new Map();
+        perUser.set(log.userId, uMap);
       }
-      if (b.member.todaySteps !== a.member.todaySteps) {
-        return b.member.todaySteps - a.member.todaySteps;
+      uMap.set(log.logDate, {
+        steps: Number(log.steps) || 0,
+        pts: Number(log.ptsEarned) || 0,
+        passed: (Number(log.pctAchieved) || 0) >= 100,
+      });
+    }
+
+    const rows = enrichedMembers.map((e) => {
+      const uMap = perUser.get(e.member.id) || new Map();
+      if (includesToday && e.member.todaySteps > 0) {
+        const existingToday = uMap.get(todayDateKey);
+        uMap.set(todayDateKey, {
+          steps: Math.max(e.member.todaySteps, existingToday?.steps ?? 0),
+          pts: Math.max(e.breakdown.totalTodayPts, existingToday?.pts ?? 0),
+          passed: e.breakdown.passed || Boolean(existingToday?.passed),
+        });
       }
+
+      let steps = 0;
+      let pts = 0;
+      let passDays = 0;
+      for (const rec of uMap.values()) {
+        steps += rec.steps;
+        pts += rec.pts;
+        if (rec.passed) passDays += 1;
+      }
+
+      // If yearly view of current year and member has careerPts higher than fetched subset, ensure PTS reflects cumulative reality
+      if (teamTimeframe === 'year' && viewYear === isoYear) {
+        pts = Math.max(pts, e.totalPts);
+      }
+
+      const compactLabel =
+        steps >= 1_000_000
+          ? `${(steps / 1_000_000).toFixed(1)}M`
+          : steps >= 1000
+          ? `${(steps / 1000).toFixed(steps >= 100_000 ? 0 : 1)}k`
+          : String(steps);
+
+      return {
+        member: e.member,
+        target: e.target,
+        isFrozen: false,
+        passed: passDays > 0,
+        percent: e.breakdown.percent,
+        steps,
+        pts,
+        careerPts: e.totalPts,
+        passDays,
+        rank: 1,
+        barValue: steps,
+        barTopLabel: compactLabel,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (b.steps !== a.steps) return b.steps - a.steps;
+      if (b.pts !== a.pts) return b.pts - a.pts;
       return a.member.name.localeCompare(b.member.name);
     });
-  }, [enrichedMembers]);
+    rows.forEach((r, idx) => {
+      r.rank = idx + 1;
+    });
+    return rows;
+  }, [
+    teamTimeframe,
+    enrichedMembers,
+    rankByMemberId,
+    rangeLogsCache,
+    activeRangeMeta,
+    todayDateKey,
+    viewYear,
+    isoYear,
+  ]);
 
-  const maxChartPct = Math.max(120, ...chartMembers.map((e) => e.breakdown.percent));
-  const effectiveMaxPct = Math.round(maxChartPct * 1.15);
+  const maxChartVal =
+    teamTimeframe === 'day'
+      ? Math.max(120, ...teamChartItems.map((e) => e.barValue))
+      : Math.max(1, ...teamChartItems.map((e) => e.barValue));
+  const effectiveMaxVal = Math.round(maxChartVal * 1.15);
+  const totalTeamStepsInRange = teamChartItems.reduce((sum, item) => sum + item.steps, 0);
 
   const formatRelativeTime = (iso: string) => {
     const mins = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -240,18 +499,29 @@ export const FeedTab: React.FC<FeedTabProps> = ({
   };
 
   const handleShareTeamChart = async () => {
-    const sharerRank = rankByMemberId.get(activeMember.id);
+    const sharerItem = teamChartItems.find((i) => i.member.id === activeMember.id);
+    const sharerRank = sharerItem?.rank ?? rankByMemberId.get(activeMember.id);
+    const isDay = teamTimeframe === 'day';
+
     const canvas = await buildTeamOverviewCanvas({
-      members: chartMembers.map((item) => ({
+      members: teamChartItems.map((item) => ({
         member: item.member,
-        percent: item.breakdown.percent,
-        passed: item.breakdown.passed,
+        percent: item.percent,
+        passed: item.passed,
         isFrozen: item.isFrozen,
+        value: item.barValue,
+        valueLabel: item.barTopLabel,
       })),
       sharer: activeMember,
       sharerRank,
       totalMembers: members.length,
-      top3: top3Leaders,
+      top3: isDay
+        ? top3Leaders
+        : teamChartItems.slice(0, 3).map((item) => ({
+            member: item.member,
+            totalPts: item.pts,
+            percent: item.passDays,
+          })),
       passedCount: teamStats.passedCount,
       totalCount: teamStats.totalCount,
       frozenCount: teamStats.frozenCount,
@@ -259,40 +529,96 @@ export const FeedTab: React.FC<FeedTabProps> = ({
       isoWeekLabel,
       dateKey: todayDateKey,
       temperature: weather.temperature,
+      timeframeTitle: activeRangeMeta.title,
+      metricMode: isDay ? 'pct' : 'steps',
+      summaryBadgeText: isDay
+        ? undefined
+        : `${totalTeamStepsInRange.toLocaleString()} bước toàn đội`,
       theme,
     });
     onShare({
-      title: `${t.feed.teamOverview} · ${isoWeekLabel}`,
-      highlight: `${teamStats.passedCount}/${teamStats.totalCount} PASS (${Math.round(
-        teamStats.passRate * 100
-      )}%)${teamStats.bonusActive ? ' · +3 PTS Team Bonus!' : ''}`,
+      title: `${t.feed.teamOverview} · ${activeRangeMeta.title}`,
+      highlight: isDay
+        ? `${teamStats.passedCount}/${teamStats.totalCount} PASS (${Math.round(
+            teamStats.passRate * 100
+          )}%)${teamStats.bonusActive ? ' · +3 PTS Team Bonus!' : ''}`
+        : `${activeRangeMeta.title}: ${totalTeamStepsInRange.toLocaleString()} bước toàn đội`,
       summary: `The Walking Wacom — "${t.slogan}" · TP. Bắc Ninh (${weather.temperature.toFixed(1)}°C)`,
       canvas,
       member: activeMember,
       theme,
-      fileName: `TheWalkingWacom_Team_${todayDateKey}.png`,
+      fileName: `TheWalkingWacom_Team_${teamTimeframe}_${todayDateKey}.png`,
     });
   };
 
   return (
     <div className="space-y-6">
-      {/* Team Daily Overview Bar Chart */}
+      {/* Part 5: Special Event Arena (Automatically rendered on top whenever an Event is Active) */}
+      <SpecialEventArena
+        events={specialEvents}
+        members={members}
+        weather={weather}
+        todayDateKey={todayDateKey}
+        teamPassRate={teamStats.passRate}
+        theme={theme}
+        onShare={onShare}
+      />
+
+      {/* Part 3: Multi-Timeframe Team Comparison Bar Chart (Ngày | Tuần | Tháng | Năm) */}
       <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-line">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-line">
           <div>
             <h2 className="text-base font-semibold text-ink">{t.feed.teamOverview}</h2>
             <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-              {t.feed.resetMidnightNote} · {t.weather.resetIn}{' '}
-              <MidnightCountdown timezone={weather.timezone} />
+              {teamTimeframe === 'day' ? (
+                <>
+                  {t.feed.resetMidnightNote} · {t.weather.resetIn}{' '}
+                  <MidnightCountdown timezone={weather.timezone} />
+                </>
+              ) : (
+                <>
+                  So sánh toàn đội · {activeRangeMeta.title}
+                  {loadingRangeLogs ? ' · Đang tải...' : ''}
+                </>
+              )}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* 4-Timeframe Switcher */}
+            <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line">
+              {(
+                [
+                  ['day', 'Ngày'],
+                  ['week', 'Tuần'],
+                  ['month', 'Tháng'],
+                  ['year', 'Năm'],
+                ] as [TeamChartTimeframe, string][]
+              ).map(([tf, label]) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => {
+                    setTeamTimeframe(tf);
+                    setPinnedBarId(null);
+                    setHoveredBarId(null);
+                  }}
+                  className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    teamTimeframe === tf
+                      ? 'bg-brand-cyan text-white dark:text-[#0F1115] font-semibold'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={() => {
                 handleShareTeamChart().catch(() => {});
               }}
-              className="min-h-[42px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[40px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Share2 className="w-3.5 h-3.5 text-brand-cyan" />
               <span>{t.feed.shareZalo} / Teams</span>
@@ -300,30 +626,61 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
         </div>
 
-        {/* Team Bonus 80% Progress Strip (Frozen members excluded from denominator) */}
-        <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 font-medium">
-            <Users
-              className={`w-4 h-4 ${teamStats.bonusActive ? 'text-brand-green' : 'text-brand-cyan'}`}
-            />
-            <span className={teamStats.bonusActive ? 'text-brand-green' : 'text-ink'}>
-              {teamStats.bonusActive
-                ? t.feed.teamBonusUnlocked
-                : `${t.feed.teamBonusNeeded} (+${teamStats.neededFor80})`}
-            </span>
+        {/* Period Navigator (for Tuần / Tháng / Năm) or Daily 80% Team Bonus Strip */}
+        {teamTimeframe === 'day' ? (
+          <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-medium">
+              <Users
+                className={`w-4 h-4 ${
+                  teamStats.bonusActive ? 'text-brand-green' : 'text-brand-cyan'
+                }`}
+              />
+              <span className={teamStats.bonusActive ? 'text-brand-green' : 'text-ink'}>
+                {teamStats.bonusActive
+                  ? t.feed.teamBonusUnlocked
+                  : `${t.feed.teamBonusNeeded} (+${teamStats.neededFor80})`}
+              </span>
+            </div>
+            <div className="font-mono tabular-nums text-ink-gold font-semibold flex items-center gap-2">
+              <span>
+                {teamStats.passedCount} / {teamStats.totalCount} PASS (
+                {Math.round(teamStats.passRate * 100)}%)
+              </span>
+              {teamStats.frozenCount > 0 && (
+                <span className="text-brand-cyan">· ❄️ {teamStats.frozenCount} đóng băng</span>
+              )}
+            </div>
           </div>
-          <div className="font-mono tabular-nums text-ink-gold font-semibold flex items-center gap-2">
-            <span>
-              {teamStats.passedCount} / {teamStats.totalCount} PASS (
-              {Math.round(teamStats.passRate * 100)}%)
-            </span>
-            {teamStats.frozenCount > 0 && (
-              <span className="text-brand-cyan">· ❄️ {teamStats.frozenCount} đóng băng</span>
-            )}
+        ) : (
+          <div className="py-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex items-center gap-1.5 bg-surface-sub border border-line rounded-xl px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() => handleStepTeamRange(-1)}
+                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                aria-label="Kỳ trước"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2 font-mono font-semibold text-ink tabular-nums">
+                {activeRangeMeta.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleStepTeamRange(1)}
+                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                aria-label="Kỳ sau"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="font-mono tabular-nums text-ink-gold font-semibold">
+              Tổng toàn đội: {totalTeamStepsInRange.toLocaleString()} bước
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Interactive Hover & Touch Bar Chart with Floating Pop-up Tooltip */}
+        {/* Interactive Hover & Touch Team Bar Chart with Member Wacom Chart Colors */}
         <div
           ref={chartContainerRef}
           className="overflow-x-auto pb-2"
@@ -331,49 +688,40 @@ export const FeedTab: React.FC<FeedTabProps> = ({
             if (!pinnedBarId) setHoveredBarId(null);
           }}
         >
-          <div className="min-w-[560px] pt-24">
-            <div className="relative h-52 flex items-end gap-2">
-              <div
-                style={{ bottom: `${(100 / effectiveMaxPct) * 100}%` }}
-                className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end z-10"
-              >
-                <span className="text-[10px] font-mono tabular-nums text-brand-amber -mt-4 bg-surface-card px-1">
-                  100% PASS
-                </span>
-              </div>
+          <div className="min-w-[560px] pt-28">
+            <div className="relative h-56 flex items-end gap-2">
+              {teamTimeframe === 'day' && (
+                <div
+                  style={{ bottom: `${(100 / effectiveMaxVal) * 100}%` }}
+                  className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end z-10"
+                >
+                  <span className="text-[10px] font-mono tabular-nums text-brand-amber -mt-4 bg-surface-card px-1">
+                    100% PASS
+                  </span>
+                </div>
+              )}
 
-              {chartMembers.map(({ member, target, breakdown, isFrozen }, barIdx) => {
-                const rawBarH = (breakdown.percent / effectiveMaxPct) * 100;
-                const barH = breakdown.percent > 0 ? Math.max(4, Math.min(88, rawBarH)) : 2.5;
+              {teamChartItems.map((item, barIdx) => {
+                const { member, target, isFrozen } = item;
+                const rawBarH = (item.barValue / Math.max(1, effectiveMaxVal)) * 100;
+                const barH = item.barValue > 0 ? Math.max(4, Math.min(88, rawBarH)) : 2.5;
                 const isMe = member.id === activeMember.id;
                 const isTooltipOpen = activeTooltipId === member.id;
-                const memberRank = rankByMemberId.get(member.id) ?? barIdx + 1;
+                const personalColor = getMemberChartColor(member);
 
-                const barColor = isFrozen
-                  ? theme === 'light'
-                    ? '#008FB8'
-                    : '#00ADE3'
-                  : isMe
-                  ? breakdown.passed
-                    ? SQUAD_COLORS[member.squad]
+                const barColor =
+                  isFrozen && teamTimeframe === 'day'
+                    ? '#00ADE3'
+                    : item.barValue > 0
+                    ? personalColor
                     : theme === 'light'
-                    ? '#B58900'
-                    : '#F9D00E'
-                  : breakdown.passed
-                  ? SQUAD_COLORS[member.squad]
-                  : member.todaySteps > 0
-                  ? theme === 'light'
-                    ? '#94A3B8'
-                    : '#4B5565'
-                  : theme === 'light'
-                  ? '#E2DDD2'
-                  : '#262A34';
+                    ? '#E2DDD2'
+                    : '#262A34';
 
-                // Smart edge clamping so tooltip never clips left or right
                 const tooltipAlignClass =
                   barIdx <= 1
                     ? 'left-0 translate-x-0'
-                    : barIdx >= chartMembers.length - 2
+                    : barIdx >= teamChartItems.length - 2
                     ? 'right-0 translate-x-0'
                     : 'left-1/2 -translate-x-1/2';
 
@@ -396,7 +744,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                         setPinnedBarId((prev) => (prev === member.id ? null : member.id));
                       }
                     }}
-                    aria-label={`${member.name}: ${member.todaySteps.toLocaleString()} / ${target.toLocaleString()} bước (${breakdown.percent}%)`}
+                    aria-label={`${member.name}: ${item.steps.toLocaleString()} bước`}
                     className={`relative flex-1 h-full flex flex-col items-center justify-end min-w-[40px] rounded-t-xl px-1 transition-colors cursor-pointer select-none focus-visible:outline-none ${
                       isTooltipOpen
                         ? 'bg-brand-cyan/10 ring-1 ring-brand-cyan/50'
@@ -409,63 +757,85 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                     {isTooltipOpen && (
                       <div
                         role="tooltip"
-                        className={`absolute bottom-[calc(100%+8px)] ${tooltipAlignClass} z-30 w-52 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-xl px-3 py-2.5 text-left`}
+                        className={`absolute bottom-[calc(100%+8px)] ${tooltipAlignClass} z-30 w-56 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-xl px-3 py-2.5 text-left`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-ink truncate">
                             {member.name}
                           </span>
                           <span className="text-[11px] font-mono font-bold text-brand-amber shrink-0">
-                            #{memberRank}
+                            Hạng #{item.rank}
                           </span>
                         </div>
-                        <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
-                          {member.todaySteps.toLocaleString()} / {target.toLocaleString()} bước
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
-                          <span
-                            className={
-                              isFrozen
-                                ? 'text-brand-cyan font-semibold'
-                                : breakdown.passed
-                                ? 'text-brand-green font-semibold'
-                                : 'text-ink-muted'
-                            }
-                          >
-                            {isFrozen ? '❄️ Đóng băng' : `${breakdown.percent}% mục tiêu`}
-                          </span>
-                          <span className="font-bold text-brand-cyan">
-                            {breakdown.totalTodayPts >= 0 ? '+' : ''}
-                            {breakdown.totalTodayPts} PTS
-                          </span>
-                        </div>
+                        {teamTimeframe === 'day' ? (
+                          <>
+                            <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
+                              {item.steps.toLocaleString()} / {target.toLocaleString()} bước
+                            </div>
+                            <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                              <span
+                                className={
+                                  isFrozen
+                                    ? 'text-brand-cyan font-semibold'
+                                    : item.passed
+                                    ? 'text-brand-green font-semibold'
+                                    : 'text-ink-muted'
+                                }
+                              >
+                                {isFrozen ? '❄️ Đóng băng' : `${item.percent}% mục tiêu`}
+                              </span>
+                              <span className="font-bold text-brand-cyan">
+                                {item.pts >= 0 ? '+' : ''}
+                                {item.pts} PTS
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
+                              Tổng bước: <strong>{item.steps.toLocaleString()}</strong>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                              <span className="text-brand-green font-semibold">
+                                {item.passDays} ngày PASS
+                              </span>
+                              <span className="font-bold text-brand-amber">
+                                {item.pts.toLocaleString()} PTS
+                              </span>
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
 
                     <span
                       className={`text-[10px] font-mono tabular-nums mb-1 leading-none ${
-                        isFrozen
+                        isFrozen && teamTimeframe === 'day'
                           ? 'text-brand-cyan font-bold'
                           : isMe || isTooltipOpen
                           ? 'text-brand-amber font-bold'
                           : 'text-ink-muted'
                       }`}
                     >
-                      {isFrozen ? '❄️' : `${breakdown.percent}%`}
+                      {item.barTopLabel}
                     </span>
                     <div
                       style={{
                         height: `${barH}%`,
                         backgroundColor: barColor,
+                        opacity:
+                          isFrozen && teamTimeframe === 'day'
+                            ? 0.55
+                            : teamTimeframe === 'day' && !item.passed && item.barValue > 0
+                            ? 0.72
+                            : 0.95,
                       }}
                       className={`w-full max-w-[30px] rounded-t-md transition-all duration-300 ${
                         isTooltipOpen
                           ? 'ring-2 ring-brand-cyan opacity-100 scale-[1.03]'
                           : isMe
                           ? 'ring-2 ring-ink-gold shadow-[0_0_12px_rgba(249,208,14,0.3)]'
-                          : isFrozen
-                          ? 'opacity-55'
-                          : 'opacity-90'
+                          : ''
                       }`}
                     />
                   </div>
@@ -474,7 +844,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
             </div>
 
             <div className="mt-2 flex items-start gap-2">
-              {chartMembers.map(({ member }) => {
+              {teamChartItems.map(({ member }) => {
                 const isMe = member.id === activeMember.id;
                 const isSelected = activeTooltipId === member.id;
                 return (
@@ -501,7 +871,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
         </div>
         <p className="mt-1.5 text-[11px] text-ink-muted">
-          Chạm hoặc rê chuột vào từng cột để xem chi tiết số bước, hạng &amp; điểm PTS hôm nay.
+          Mỗi cột hiển thị đúng màu Wacom riêng của thành viên · Chạm hoặc rê chuột để xem số bước, số ngày PASS, PTS &amp; thứ hạng.
         </p>
       </section>
 
@@ -918,13 +1288,93 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
 
           <div className="divide-y divide-line">
-            {activities.slice(0, 15).map((act) => {
+            {activities.slice(0, 18).map((act) => {
               const actor = memberMap.get(act.memberId);
               if (!actor) return null;
               const targetMember = act.targetMemberId
                 ? memberMap.get(act.targetMemberId)
                 : undefined;
               const badgeTitle = act.badgeId ? t.badges[act.badgeId]?.name || act.badgeId : '';
+
+              // Part 4: Humorous Auto Cross-Banter Card with 4-language resolution & emoji reactions
+              if (act.type === 'cross_banter') {
+                const banterText =
+                  act.banterTexts?.[language] ||
+                  act.banterTexts?.VN ||
+                  act.message ||
+                  '';
+
+                return (
+                  <div key={act.id} className="py-3.5">
+                    <div className="p-3.5 rounded-xl bg-brand-amber/10 border border-brand-amber/35 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <MemberAvatar member={actor} size={34} />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-brand-amber">
+                                <Sparkles className="w-3 h-3" />
+                                Khịa Vui Wacom
+                              </span>
+                              <span className="text-[11px] font-mono text-ink-muted">
+                                · {formatRelativeTime(act.timestamp)}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-sm text-ink leading-relaxed font-medium">
+                              {banterText}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onShare({
+                              title: `The Walking Wacom · Khịa Vui`,
+                              highlight: banterText,
+                              summary: `"${t.slogan}"`,
+                              member: actor,
+                              theme,
+                              fileName: `TheWalkingWacom_Banter_${actor.name.replace(/\s+/g, '')}.png`,
+                            })
+                          }
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
+                          title={t.feed.shareZalo}
+                          aria-label={t.feed.shareZalo}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Interactive Emoji Reactions (😂 🔥 👏) */}
+                      <div className="pl-11 flex items-center gap-2 flex-wrap">
+                        {REACTION_BUTTONS.map(({ key, emoji, label }) => {
+                          const list = act.reactions?.[key] || [];
+                          const reacted = list.includes(activeMember.id);
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() =>
+                                onToggleReaction?.(act.id, key, reacted)
+                              }
+                              title={label}
+                              className={`min-h-[30px] px-2.5 py-1 rounded-full text-xs font-mono tabular-nums inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                                reacted
+                                  ? 'bg-brand-cyan/20 border-brand-cyan text-ink font-bold'
+                                  : 'bg-surface-card border-line text-ink-muted hover:text-ink hover:border-line-strong'
+                              }`}
+                            >
+                              <span>{emoji}</span>
+                              {list.length > 0 && <span>{list.length}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
 
               let sentence = '';
               if (act.type === 'step_submit') {
@@ -949,7 +1399,9 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                       <div className="min-w-0 text-sm">
                         <span className="font-semibold text-ink">{actor.name}</span>{' '}
                         <span className="text-ink-body">
-                          {act.type === 'freeze_active' ? sentence.replace(actor.name, '').trim() : sentence}
+                          {act.type === 'freeze_active'
+                            ? sentence.replace(actor.name, '').trim()
+                            : sentence}
                         </span>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted font-mono tabular-nums">
                           <span>{formatRelativeTime(act.timestamp)}</span>

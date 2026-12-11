@@ -59,10 +59,10 @@ export const IMAGE_PIPELINE_LIMITS = {
   avatarInitialQuality: 0.7,
   avatarMinQuality: 0.45,
   avatarMaxKB: 26,
-  aiVisionMaxWidthPx: 1024,
-  aiVisionInitialQuality: 0.85,
-  aiVisionMinQuality: 0.68,
-  aiVisionMaxKB: 260,
+  aiVisionMaxWidthPx: 1280,
+  aiVisionInitialQuality: 0.82,
+  aiVisionMinQuality: 0.62,
+  aiVisionMaxKB: 350,
   firestoreProofMaxWidthPx: 600,
   firestoreProofInitialQuality: 0.62,
   firestoreProofMinQuality: 0.34,
@@ -133,3 +133,47 @@ export const SQUAD_COLORS: Record<SquadId, string> = {
 };
 
 export const AVATAR_PALETTE = ['#00ADE3', '#E10E75', '#8FC341', '#F9D00E'] as const;
+
+/**
+ * 5 Official Wacom Logo Colors for Personal Progress & Team Charts
+ */
+export const WACOM_CHART_COLORS = [
+  { hex: '#00ADE3', id: 'cyan', label: 'Wacom Cyan' },
+  { hex: '#E10E75', id: 'magenta', label: 'Wacom Magenta' },
+  { hex: '#8FC341', id: 'green', label: 'Wacom Green' },
+  { hex: '#F9D00E', id: 'yellow', label: 'Wacom Yellow' },
+  { hex: '#7F479B', id: 'purple', label: 'Wacom Purple' },
+] as const;
+
+export const VALID_WACOM_CHART_HEXES = new Set<string>(
+  WACOM_CHART_COLORS.map((c) => c.hex.toUpperCase())
+);
+
+/**
+ * Extended 8-color palette for Special Event Teams (starts with the 5 official Wacom logo colors)
+ */
+export const EVENT_TEAM_COLORS = [
+  '#00ADE3', // Wacom Cyan
+  '#E10E75', // Wacom Magenta
+  '#8FC341', // Wacom Green
+  '#F9D00E', // Wacom Yellow
+  '#7F479B', // Wacom Purple
+  '#F97316', // Sunset Orange
+  '#14B8A6', // Emerald Teal
+  '#3B82F6', // Royal Blue
+] as const;
+
+/**
+ * Resolve a member's chosen bar chart color (defaults to their squad Wacom brand color).
+ */
+export function getMemberChartColor(member: { chartColor?: string; squad?: SquadId }): string {
+  const candidate = (member.chartColor || '').trim().toUpperCase();
+  if (candidate && VALID_WACOM_CHART_HEXES.has(candidate)) {
+    return candidate;
+  }
+  if (member.squad && SQUAD_COLORS[member.squad]) {
+    return SQUAD_COLORS[member.squad];
+  }
+  return WACOM_CHART_COLORS[0].hex;
+}
+

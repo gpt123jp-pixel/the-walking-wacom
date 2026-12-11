@@ -28,8 +28,10 @@ import {
   TIER_CONFIGS,
   TIER_ORDER,
 } from '../utils/scoring';
+import { getMemberChartColor } from '../config/gameRules';
 import { shareOneTapToZaloTeams } from '../utils/shareOneTap';
 import { PWAInstallButton } from './PWAInstallButton';
+import { WacomColorPicker } from './WacomColorPicker';
 import { MemberAvatar } from './WacomLogo';
 
 interface ModalShellProps {
@@ -81,6 +83,7 @@ export const ProfileModal: React.FC<{
   todayDateKey: string;
   onClose: () => void;
   onUpdateAvatar: (avatarUrl: string) => Promise<void>;
+  onUpdateChartColor?: (hex: string) => Promise<void>;
   onLinkGoogle: () => Promise<void>;
   onUpdatePin: (newPinHash: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -90,6 +93,7 @@ export const ProfileModal: React.FC<{
   todayDateKey,
   onClose,
   onUpdateAvatar,
+  onUpdateChartColor,
   onLinkGoogle,
   onUpdatePin,
   onSignOut,
@@ -103,6 +107,7 @@ export const ProfileModal: React.FC<{
   const [savingPin, setSavingPin] = useState(false);
   const [feedback, setFeedback] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const activeChartColor = getMemberChartColor(member);
 
   const joinedFormatted = formatJoinedDateDDMMYYYY(member.joinedAtDate);
   const monthKey = todayDateKey.slice(0, 7);
@@ -212,6 +217,31 @@ export const ProfileModal: React.FC<{
         {avatarKB && (
           <div className="text-[11px] font-mono text-brand-green -mt-3 px-1">
             Ảnh nén chuẩn 240×240px JPEG ({avatarKB} KB)
+          </div>
+        )}
+
+        {/* Wacom 5-Color Chart Bar Picker */}
+        {onUpdateChartColor && (
+          <div className="p-4 rounded-2xl bg-surface-sub border border-line space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div className="text-xs font-semibold text-ink-gold">
+                  🎨 Màu cột biểu đồ cá nhân &amp; bảng đội
+                </div>
+                <p className="text-[11px] text-ink-muted mt-0.5">
+                  Đồng bộ 5 màu Wacom lên Biểu đồ Tiến Độ, Tổng Quan Đội và ảnh Share .PNG.
+                </p>
+              </div>
+              <WacomColorPicker
+                value={activeChartColor}
+                size="md"
+                onChange={(hex) => {
+                  onUpdateChartColor(hex)
+                    .then(() => setFeedback(`Đã đổi màu biểu đồ Wacom (${hex}).`))
+                    .catch(() => setFeedback('Không thể lưu màu biểu đồ.'));
+                }}
+              />
+            </div>
           </div>
         )}
 

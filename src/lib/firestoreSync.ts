@@ -3,6 +3,7 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   DocumentReference,
   getDocs,
@@ -24,11 +25,15 @@ import {
   AccessRole,
   ActivityEvent,
   AppState,
+  BanterScenario,
   FreezeRequest,
+  Language,
   Member,
   MomentPost,
   MonthlyHistoryEntry,
   OcrDateStatus,
+  ReactionEmojiKey,
+  SpecialEvent,
   SquadId,
   TierId,
   WeeklyHistoryEntry,
@@ -40,6 +45,7 @@ import {
   MAX_BASE_STEPS,
   MAX_DAILY_STEPS,
   MIN_BASE_STEPS,
+  VALID_WACOM_CHART_HEXES,
 } from '../config/gameRules';
 import { calculateTodayTarget, getISOWeekInfo, TIER_CONFIGS } from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
@@ -67,6 +73,7 @@ export interface FirestoreUserDoc {
   weeklyMode: TierId;
   tierGrowthPct?: number;
   squadColor: 'Cyan' | 'Magenta' | 'Green';
+  chartColor?: string;
   totalPts: number;
   monthlyPts: number;
   currentStreak: number;
@@ -142,8 +149,12 @@ export interface FirestoreActivityDoc {
     | 'badge_unlock'
     | 'shield_gift'
     | 'member_join'
-    | 'freeze_active';
+    | 'freeze_active'
+    | 'cross_banter';
   message: string;
+  banterTexts?: Record<Language, string>;
+  banterScenario?: BanterScenario;
+  reactions?: Partial<Record<ReactionEmojiKey, string[]>>;
   steps?: number;
   percent?: number;
   pts?: number;
@@ -336,6 +347,11 @@ export function mapFirestoreUserToMember(
     isAdmin: role === 'admin' || role === 'co_admin',
     avatarUrl: userDoc.avatarUrl || undefined,
     avatarColor: existingLocal?.avatarColor || colorForId(userId),
+    chartColor:
+      typeof userDoc.chartColor === 'string' &&
+      VALID_WACOM_CHART_HEXES.has(userDoc.chartColor.trim().toUpperCase())
+        ? userDoc.chartColor.trim().toUpperCase()
+        : existingLocal?.chartColor,
     initials: isRootAlex ? 'AX' : getInitials(displayName),
     squad: firestoreColorToSquadId(userDoc.squadColor),
     week1Capacity: baseSteps,
@@ -420,6 +436,7 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     shield_gift: 'shield_save',
     member_join: 'member_join',
     freeze_active: 'freeze_active',
+    cross_banter: 'cross_banter',
   };
 
   return {
@@ -434,6 +451,9 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     badgeId: data.badgeId,
     imageUrl: data.imageUrl,
     message: data.message,
+    banterTexts: data.banterTexts,
+    banterScenario: data.banterScenario,
+    reactions: data.reactions,
     isDateVerified: data.isDateVerified,
     ocrDateStatus: data.ocrDateStatus,
     ocrDateText: data.ocrDateText,
@@ -624,7 +644,7 @@ export async function fetchMemberDailyLogsHistory(params: {
   }
   try {
     const snap = await getDocs(
-      query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(180))
+      query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(400))
     );
     const logs = snap.docs
       .map((d) => d.data() as FirestoreDailyLogDoc)
@@ -802,6 +822,12 @@ export async function saveUserProfileToFirestore(
 
   if (member.joinedAtDate && DATE_KEY_RE.test(member.joinedAtDate)) {
     payload.joinedAtDate = member.joinedAtDate;
+  }
+  if (
+    member.chartColor &&
+    VALID_WACOM_CHART_HEXES.has(member.chartColor.trim().toUpperCase())
+  ) {
+    payload.chartColor = member.chartColor.trim().toUpperCase();
   }
   if (member.googleUid) payload.googleUid = member.googleUid;
   if (member.googleEmail) payload.googleEmail = member.googleEmail;
@@ -1646,3 +1672,280 @@ export async function deleteMembersWithLogsInFirestore(
     throw err;
   }
 }
+
+/**
+ * Update a member's chosen Wacom bar chart color in real time (`users/{userId}.chartColor`).
+ */
+export async function updateUserChartColorInFirestore(
+  userId: string,
+  chartColor: string
+): Promise<void> {
+  if (!db) return;
+  const normalized = chartColor.trim().toUpperCase();
+  if (!VALID_WACOM_CHART_HEXES.has(normalized)) return;
+  try {
+    await setDoc(
+      doc(db, 'users', userId),
+      {
+        chartColor: normalized,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    logFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+    throw err;
+  }
+}
+
+/**
+ * On-demand multi-day `dailyLogs` loader across all team members for a date range [startDate, endDate] (YYYY-MM-DD).
+ * Used by FeedTab multi-timeframe chart (Tuần / Tháng / Năm) and Special Event Arena scoring.
+ */
+export async function fetchTeamDailyLogsForRange(params: {
+  startDate: string;
+  endDate: string;
+  maxDocs?: number;
+}): Promise<FirestoreDailyLogDoc[]> {
+  if (!db) return [];
+  const start = sanitizeDateKey(params.startDate, '2026-01-01');
+  const end = sanitizeDateKey(params.endDate, '2026-12-31');
+  try {
+    const q = query(
+      collection(db, 'dailyLogs'),
+      where('logDate', '>=', start),
+      where('logDate', '<=', end),
+      limit(params.maxDocs ?? 1500)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
+  } catch (err) {
+    logFirestoreError(err, OperationType.LIST, `dailyLogs[${start}..${end}]`);
+    return [];
+  }
+}
+
+/**
+ * Publish a humorous auto cross-banter post to `activityFeed` with 4-language texts and empty reactions.
+ */
+export async function postCrossBanterToFirestore(params: {
+  member: Member;
+  targetMemberId?: string;
+  scenario: BanterScenario;
+  banterTexts: Record<Language, string>;
+}): Promise<void> {
+  if (!db) return;
+  try {
+    await addDoc(collection(db, 'activityFeed'), {
+      userId: params.member.id,
+      userName: params.member.name,
+      ...(params.targetMemberId ? { targetUserId: params.targetMemberId } : {}),
+      eventType: 'cross_banter',
+      message: params.banterTexts.VN,
+      banterTexts: params.banterTexts,
+      banterScenario: params.scenario,
+      reactions: { laugh: [], fire: [], clap: [] },
+      createdAt: serverTimestamp(),
+    } satisfies FirestoreActivityDoc);
+  } catch (err) {
+    logFirestoreError(err, OperationType.CREATE, 'activityFeed/cross_banter');
+  }
+}
+
+/**
+ * Toggle an emoji reaction (😂 laugh, 🔥 fire, 👏 clap) on an activityFeed item in Firestore.
+ */
+export async function toggleActivityReactionInFirestore(params: {
+  activityId: string;
+  emojiKey: ReactionEmojiKey;
+  userId: string;
+  alreadyReacted: boolean;
+}): Promise<void> {
+  if (!db) return;
+  try {
+    await updateDoc(doc(db, 'activityFeed', params.activityId), {
+      [`reactions.${params.emojiKey}`]: params.alreadyReacted
+        ? arrayRemove(params.userId)
+        : arrayUnion(params.userId),
+    });
+  } catch (err) {
+    logFirestoreError(err, OperationType.UPDATE, `activityFeed/${params.activityId}`);
+    throw err;
+  }
+}
+
+/**
+ * Real-time subscription to `specialEvents` collection (Admin Alex Special Events Arena).
+ */
+export function subscribeSpecialEvents(
+  onEvents: (events: SpecialEvent[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!db) return () => {};
+  const q = query(collection(db, 'specialEvents'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: SpecialEvent[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            name: String(data.name || 'Special Event'),
+            description: String(data.description || ''),
+            startTime: String(data.startTime || ''),
+            endTime: String(data.endTime || ''),
+            status: (data.status as SpecialEvent['status']) || 'draft',
+            numTeams: sanitizeBoundedInt(data.numTeams, 2, 8, 2),
+            maxMembersPerTeam: sanitizeBoundedInt(data.maxMembersPerTeam, 1, 50, 10),
+            scoringMode: (data.scoringMode as SpecialEvent['scoringMode']) || 'avg_pts',
+            ptsMultiplier: (
+              data.ptsMultiplier === 2 ? 2 : data.ptsMultiplier === 1.5 ? 1.5 : 1
+            ) as SpecialEvent['ptsMultiplier'],
+            championBonusPts: sanitizeBoundedInt(data.championBonusPts, 0, 500, 30),
+            championAwarded: Boolean(data.championAwarded),
+            championTeamId: data.championTeamId ? String(data.championTeamId) : undefined,
+            championTeamName: data.championTeamName ? String(data.championTeamName) : undefined,
+            teams: Array.isArray(data.teams) ? (data.teams as SpecialEvent['teams']) : [],
+            createdBy: data.createdBy ? String(data.createdBy) : undefined,
+            createdAt: data.createdAt ? toIsoString(data.createdAt) : undefined,
+            updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+          };
+        })
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      onEvents(items);
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, 'specialEvents');
+      onError?.(err);
+    }
+  );
+}
+
+/**
+ * Create or update a Special Event document in `specialEvents/{eventId}`.
+ */
+export async function saveSpecialEventToFirestore(event: SpecialEvent): Promise<void> {
+  if (!db) return;
+  const eventId = event.id || `evt_${Date.now()}`;
+  const payload: Record<string, unknown> = {
+    name: event.name.trim().slice(0, 120),
+    description: event.description.trim().slice(0, 400),
+    startTime: event.startTime,
+    endTime: event.endTime,
+    status: event.status,
+    numTeams: sanitizeBoundedInt(event.numTeams, 2, 8, 2),
+    maxMembersPerTeam: sanitizeBoundedInt(event.maxMembersPerTeam, 1, 50, 10),
+    scoringMode: event.scoringMode,
+    ptsMultiplier: event.ptsMultiplier === 2 || event.ptsMultiplier === 1.5 ? event.ptsMultiplier : 1,
+    championBonusPts: sanitizeBoundedInt(event.championBonusPts, 0, 500, 30),
+    championAwarded: Boolean(event.championAwarded),
+    teams: event.teams.map((t) => ({
+      id: t.id,
+      name: t.name.trim().slice(0, 60),
+      color: t.color,
+      memberIds: Array.from(new Set(t.memberIds)),
+    })),
+    updatedAt: serverTimestamp(),
+  };
+  if (event.championTeamId) payload.championTeamId = event.championTeamId;
+  if (event.championTeamName) payload.championTeamName = event.championTeamName;
+  if (event.createdBy) payload.createdBy = event.createdBy;
+  if (!event.createdAt) payload.createdAt = serverTimestamp();
+
+  try {
+    await setDoc(doc(db, 'specialEvents', eventId), payload, { merge: true });
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `specialEvents/${eventId}`);
+    throw err;
+  }
+}
+
+/**
+ * Delete a Special Event document from `specialEvents/{eventId}`.
+ */
+export async function deleteSpecialEventFromFirestore(eventId: string): Promise<void> {
+  if (!db) return;
+  try {
+    await deleteDoc(doc(db, 'specialEvents', eventId));
+  } catch (err) {
+    logFirestoreError(err, OperationType.DELETE, `specialEvents/${eventId}`);
+    throw err;
+  }
+}
+
+/**
+ * Atomically award Champion Bonus PTS to every member of the winning team of a Special Event.
+ * Guarded by `championAwarded` inside a Firestore transaction so bonus PTS can never be double-awarded.
+ */
+export async function awardSpecialEventChampionsInFirestore(params: {
+  eventId: string;
+  winnerTeamId: string;
+  winnerTeamName: string;
+  winnerMemberIds: string[];
+  bonusPts: number;
+  eventName: string;
+}): Promise<{ awardedCount: number; alreadyAwarded: boolean }> {
+  if (!db) return { awardedCount: 0, alreadyAwarded: false };
+  const safeBonus = sanitizeBoundedInt(params.bonusPts, 0, 500, 0);
+  const uniqueIds = Array.from(new Set(params.winnerMemberIds.filter(Boolean)));
+  const eventRef = doc(db, 'specialEvents', params.eventId);
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const evSnap = await tx.get(eventRef);
+      if (!evSnap.exists()) {
+        throw new Error('Special Event not found');
+      }
+      const evData = evSnap.data() as Record<string, unknown>;
+      if (evData.championAwarded) {
+        return { awardedCount: 0, alreadyAwarded: true };
+      }
+
+      if (safeBonus > 0) {
+        for (const uid of uniqueIds) {
+          tx.set(
+            doc(db!, 'users', uid),
+            {
+              totalPts: increment(safeBonus),
+              monthlyPts: increment(safeBonus),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      }
+
+      tx.set(
+        eventRef,
+        {
+          status: 'ended',
+          championAwarded: true,
+          championTeamId: params.winnerTeamId,
+          championTeamName: params.winnerTeamName,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      return { awardedCount: uniqueIds.length, alreadyAwarded: false };
+    });
+
+    if (!result.alreadyAwarded && safeBonus > 0 && uniqueIds.length > 0) {
+      await addDoc(collection(db, 'activityFeed'), {
+        userId: uniqueIds[0],
+        userName: params.winnerTeamName,
+        eventType: 'badge_unlock',
+        message: `🏆 ${params.winnerTeamName} vô địch "${params.eventName}" — thưởng +${safeBonus} PTS cho ${uniqueIds.length} thành viên!`,
+        pts: safeBonus,
+        createdAt: serverTimestamp(),
+      } satisfies FirestoreActivityDoc);
+    }
+
+    return result;
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `specialEvents/${params.eventId}/award`);
+    throw err;
+  }
+}
+

@@ -17,6 +17,7 @@ import {
   Shield,
   Sliders,
   Snowflake,
+  Sparkles,
   Square,
   Trash2,
   Unlock,
@@ -33,7 +34,7 @@ import {
 } from '../config/gameRules';
 import { Translations } from '../i18n/translations';
 import { isProtectedRootAlexMember } from '../lib/firestoreSync';
-import { AccessRole, FreezeRequest, Member, WeatherData } from '../types/wacom';
+import { AccessRole, FreezeRequest, Member, SpecialEvent, WeatherData } from '../types/wacom';
 import { hashPin, isValidPinFormat } from '../utils/deviceAuth';
 import {
   calculateMemberTodayBreakdown,
@@ -45,6 +46,7 @@ import {
   isMemberFrozenOnDate,
   isRookieGracePeriod,
 } from '../utils/scoring';
+import { AdminSpecialEventsSection } from './AdminSpecialEventsSection';
 import { MemberAvatar } from './WacomLogo';
 
 export interface AdminConsoleModalProps {
@@ -93,9 +95,21 @@ export interface AdminConsoleModalProps {
   onResetGlobalSeason: (options: { deleteMoments: boolean }) => Promise<void>;
   onDeleteMembers: (membersToDelete: Member[]) => Promise<void>;
   onResetToOnboarding: () => void;
+  specialEvents: SpecialEvent[];
+  teamPassRate: number;
+  onSaveSpecialEvent: (event: SpecialEvent) => Promise<void>;
+  onDeleteSpecialEvent: (eventId: string) => Promise<void>;
+  onAwardSpecialEventChampions: (params: {
+    eventId: string;
+    winnerTeamId: string;
+    winnerTeamName: string;
+    winnerMemberIds: string[];
+    bonusPts: number;
+    eventName: string;
+  }) => Promise<void>;
 }
 
-type AdminSection = 'members' | 'freeze' | 'season';
+type AdminSection = 'members' | 'freeze' | 'events' | 'season';
 
 interface ConfirmDialogState {
   title: string;
@@ -137,9 +151,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   onResetGlobalSeason,
   onDeleteMembers,
   onResetToOnboarding,
+  specialEvents,
+  teamPassRate,
+  onSaveSpecialEvent,
+  onDeleteSpecialEvent,
+  onAwardSpecialEventChampions,
 }) => {
   const [section, setSection] = useState<AdminSection>('members');
   const [searchQuery, setSearchQuery] = useState('');
+  const isRootAlex = Boolean(
+    activeMember && (isProtectedRootAlexMember(activeMember) || activeMember.accessRole === 'admin')
+  );
+  const activeSpecialEventsCount = useMemo(
+    () => specialEvents.filter((ev) => ev.status === 'active').length,
+    [specialEvents]
+  );
 
   // Multi-select & Swipe state
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -563,6 +589,24 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 {pendingFreezeList.length > 0 ? ` (${pendingFreezeList.length})` : ''}
               </span>
             </button>
+
+            {isRootAlex && (
+              <button
+                type="button"
+                onClick={() => setSection('events')}
+                className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  section === 'events'
+                    ? 'bg-brand-green text-white dark:text-[#0F1115]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  🎪 Event Đặc Biệt
+                  {activeSpecialEventsCount > 0 ? ` (${activeSpecialEventsCount})` : ''}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1324,6 +1368,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </section>
               </div>
             </div>
+          )}
+
+          {/* TAB 4: SPECIAL EVENTS ARENA (Root Admin Alex Only) */}
+          {section === 'events' && isRootAlex && (
+            <AdminSpecialEventsSection
+              events={specialEvents}
+              members={members}
+              weather={weather}
+              todayDateKey={todayDateKey}
+              teamPassRate={teamPassRate}
+              adminName={activeMember?.name || 'Alex'}
+              onSaveEvent={onSaveSpecialEvent}
+              onDeleteEvent={onDeleteSpecialEvent}
+              onAwardChampions={onAwardSpecialEventChampions}
+            />
           )}
         </div>
 

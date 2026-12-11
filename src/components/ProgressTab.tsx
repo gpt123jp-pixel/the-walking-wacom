@@ -1,8 +1,20 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Award, CheckCircle2, Lock, Share2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Lock,
+  Share2,
+} from 'lucide-react';
+import { getMemberChartColor } from '../config/gameRules';
 import { WACOM_BADGES } from '../data/seedData';
 import { Translations } from '../i18n/translations';
-import { fetchMemberDailyLogsHistory } from '../lib/firestoreSync';
+import {
+  fetchMemberDailyLogsHistory,
+  FirestoreDailyLogDoc,
+} from '../lib/firestoreSync';
 import {
   Member,
   MonthlyHistoryEntry,
@@ -12,15 +24,21 @@ import {
   WeeklyHistoryEntry,
 } from '../types/wacom';
 import {
+  calculateDailyPts,
+  formatISOWeekDateRange,
   formatJoinedDateDDMMYYYY,
+  getDatesOfISOWeek,
+  getDatesOfMonth,
   getDaysSinceJoined,
-  getISOWeekInfo,
+  getISOWeeksInMonth,
   getISOWeeksInYear,
   getMemberTotalPts,
   getMemberWeeklyBaseTarget,
+  isMemberFrozenOnDate,
   isRookieGracePeriod,
 } from '../utils/scoring';
 import { buildPersonalChartCanvas } from '../utils/shareOneTap';
+import { WacomColorPicker } from './WacomColorPicker';
 import { WacomBadgeGlyph } from './WacomLogo';
 
 interface ProgressTabProps {
@@ -31,11 +49,47 @@ interface ProgressTabProps {
   isoYear: number;
   todayDateKey: string;
   teamPassRate: number;
+  memberRank?: number;
+  totalMembers?: number;
   theme: ThemeMode;
+  onUpdateChartColor?: (hex: string) => Promise<void>;
   onShare: (payload: SharePayload) => void;
 }
 
-type ChartMode = 'week' | 'month' | 'year';
+type RootChartMode = 'day' | 'week' | 'month' | 'year';
+
+type DrillState =
+  | { type: 'none' }
+  | { type: 'week_days'; year: number; isoWeek: number; returnMode: RootChartMode }
+  | {
+      type: 'month_detail';
+      year: number;
+      month: number;
+      subMode: 'weeks' | 'days';
+      returnMode: RootChartMode;
+    }
+  | {
+      type: 'year_detail';
+      year: number;
+      subMode: 'months' | 'weeks';
+      returnMode: RootChartMode;
+    };
+
+interface ChartBarItem {
+  key: string;
+  label: string;
+  fullLabel: string;
+  sublabel: string;
+  steps: number;
+  target: number;
+  pts: number;
+  isCurrent: boolean;
+  isFrozen?: boolean;
+  passed: boolean;
+  drillAction?: () => void;
+}
+
+const ROOT_MODES: RootChartMode[] = ['day', 'week', 'month', 'year'];
 
 export const ProgressTab: React.FC<ProgressTabProps> = ({
   t,
@@ -45,17 +99,42 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   isoYear,
   todayDateKey,
   teamPassRate,
+  memberRank,
+  totalMembers,
   theme,
+  onUpdateChartColor,
   onShare,
 }) => {
-  const [mode, setMode] = useState<ChartMode>('week');
+  const [rootMode, setRootMode] = useState<RootChartMode>('day');
+  const [viewWeek, setViewWeek] = useState<number>(isoWeek);
+  const [viewYear, setViewYear] = useState<number>(isoYear);
+  const [drill, setDrill] = useState<DrillState>({ type: 'none' });
+
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [pinnedTooltipIndex, setPinnedTooltipIndex] = useState<number | null>(null);
+
+  const [dailyLogs, setDailyLogs] = useState<FirestoreDailyLogDoc[]>([]);
   const [liveWeeklyHistory, setLiveWeeklyHistory] = useState<WeeklyHistoryEntry[] | null>(null);
   const [liveMonthlyHistory, setLiveMonthlyHistory] = useState<MonthlyHistoryEntry[] | null>(null);
 
+  // Double-tap / double-click detection (300ms window)
+  const lastTapRef = useRef<{ key: string; time: number }>({ key: '', time: 0 });
+  // Horizontal drag/swipe on the 4-mode segmented control
+  const switcherSwipeRef = useRef<{ startX: number | null }>({ startX: null });
+
   const activeTooltipIdx = pinnedTooltipIndex ?? hoveredIndex;
+  const userBarColor = getMemberChartColor(member);
+
+  // Keep viewWeek / viewYear synced when switching members or after midnight rollover
+  useEffect(() => {
+    setViewWeek(isoWeek);
+    setViewYear(isoYear);
+    setDrill({ type: 'none' });
+    setSelectedIndex(null);
+    setPinnedTooltipIndex(null);
+    setHoveredIndex(null);
+  }, [member.id, isoWeek, isoYear]);
 
   // Close floating tooltip when tapping/clicking anywhere outside a chart bar
   useEffect(() => {
@@ -71,7 +150,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [pinnedTooltipIndex]);
 
-  // On-demand load of member's historical dailyLogs ONLY when ProgressTab is opened
+  // On-demand load of member's full historical dailyLogs (up to 400 days)
   useEffect(() => {
     let cancelled = false;
     fetchMemberDailyLogsHistory({
@@ -84,6 +163,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
     })
       .then((res) => {
         if (cancelled) return;
+        setDailyLogs(res.logs);
         if (res.weeklyHistory.length > 0) setLiveWeeklyHistory(res.weeklyHistory);
         if (res.monthlyHistory.length > 0) setLiveMonthlyHistory(res.monthlyHistory);
       })
@@ -91,150 +171,486 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [member.id, member.week1Capacity, member.frozenDates, member.joinedAtDate, isoWeek, isoYear]);
-
-  const joinMeta = useMemo(() => {
-    if (!member.joinedAtDate) return null;
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(member.joinedAtDate.trim());
-    if (!match) return null;
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    const week = getISOWeekInfo(new Date(year, month - 1, day)).isoWeek;
-    return { year, month, day, week };
-  }, [member.joinedAtDate]);
+  }, [
+    member.id,
+    member.week1Capacity,
+    member.frozenDates,
+    member.joinedAtDate,
+    member.todaySteps,
+    isoWeek,
+    isoYear,
+  ]);
 
   const joinedFormatted = formatJoinedDateDDMMYYYY(member.joinedAtDate);
   const inRookieGrace = isRookieGracePeriod(member.joinedAtDate, todayDateKey);
   const daysSinceJoined = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
+  const baseDailyTarget = getMemberWeeklyBaseTarget(member);
+
+  // Map dailyLogs by YYYY-MM-DD, always overlaying today's live submission
+  const dailyLogMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { steps: number; target: number; pts: number; passed: boolean; isFrozen: boolean }
+    >();
+
+    for (const log of dailyLogs) {
+      if (!log.logDate) continue;
+      const steps = Number(log.steps) || 0;
+      const target = Number(log.targetSteps) || baseDailyTarget;
+      const pts = Number(log.ptsEarned) || 0;
+      const isFrozen = isMemberFrozenOnDate(member, log.logDate);
+      map.set(log.logDate, {
+        steps,
+        target,
+        pts,
+        passed: steps >= target && target > 0,
+        isFrozen,
+      });
+    }
+
+    // Ensure today's live state is immediately reflected even before refetch completes
+    const todayBreakdown = calculateDailyPts(
+      member,
+      weather,
+      teamPassRate,
+      undefined,
+      undefined,
+      0,
+      todayDateKey
+    );
+    const existingToday = map.get(todayDateKey);
+    const todayFrozen = isMemberFrozenOnDate(member, todayDateKey);
+    if (member.todaySteps > 0 || todayFrozen || existingToday) {
+      const steps = Math.max(member.todaySteps, existingToday?.steps ?? 0);
+      map.set(todayDateKey, {
+        steps,
+        target: baseDailyTarget,
+        pts: member.todaySteps > 0 ? todayBreakdown.totalTodayPts : existingToday?.pts ?? 0,
+        passed: steps >= baseDailyTarget,
+        isFrozen: todayFrozen,
+      });
+    }
+
+    return map;
+  }, [dailyLogs, member, weather, teamPassRate, todayDateKey, baseDailyTarget]);
 
   const effectiveWeeklyHistory = liveWeeklyHistory ?? member.weeklyHistory;
   const effectiveMonthlyHistory = liveMonthlyHistory ?? member.monthlyHistory;
 
-  const chartBars = useMemo(() => {
-    const baseDaily = getMemberWeeklyBaseTarget(member);
+  // Lookup maps for historical weekly/monthly aggregates
+  const weeklyHistoryMap = useMemo(() => {
+    const map = new Map<string, WeeklyHistoryEntry>();
+    for (const entry of effectiveWeeklyHistory) {
+      map.set(`${entry.year}-W${entry.isoWeek}`, entry);
+    }
+    return map;
+  }, [effectiveWeeklyHistory]);
 
-    if (mode === 'week') {
-      const filteredWeeks = effectiveWeeklyHistory.filter((item) => {
-        if (!joinMeta) return true;
-        if (item.year > joinMeta.year) return true;
-        if (item.year === joinMeta.year) return item.isoWeek >= joinMeta.week;
-        return false;
-      });
-      const sourceWeeks =
-        filteredWeeks.length > 0
-          ? filteredWeeks
-          : [
-              {
-                isoWeek,
-                year: isoYear,
-                steps: member.todaySteps,
-                target: baseDaily * 7,
-                pts: getMemberTotalPts(member, weather, teamPassRate, todayDateKey),
-                passDays: member.weekPassDays,
-              },
-            ];
+  const monthlyHistoryMap = useMemo(() => {
+    const map = new Map<string, MonthlyHistoryEntry>();
+    for (const entry of effectiveMonthlyHistory) {
+      map.set(`${entry.year}-M${entry.month}`, entry);
+    }
+    return map;
+  }, [effectiveMonthlyHistory]);
 
-      return sourceWeeks.map((item, idx) => {
-        const isCurrent = item.isoWeek === isoWeek;
-        const steps = isCurrent ? Math.max(item.steps, member.todaySteps) : item.steps;
+  // Helper to aggregate exact daily logs for a list of dates
+  const aggregateDateKeys = (dateKeys: string[], fallbackSteps = 0, fallbackTarget = 0, fallbackPts = 0) => {
+    let steps = 0;
+    let target = 0;
+    let pts = 0;
+    let passDays = 0;
+    let frozenDays = 0;
+    let loggedCount = 0;
+
+    for (const dk of dateKeys) {
+      const log = dailyLogMap.get(dk);
+      if (log) {
+        loggedCount += 1;
+        steps += log.steps;
+        target += log.target;
+        pts += log.pts;
+        if (log.passed) passDays += 1;
+        if (log.isFrozen) frozenDays += 1;
+      } else {
+        target += baseDailyTarget;
+        if (isMemberFrozenOnDate(member, dk)) frozenDays += 1;
+      }
+    }
+
+    if (loggedCount === 0 && fallbackSteps > 0) {
+      return {
+        steps: fallbackSteps,
+        target: fallbackTarget || dateKeys.length * baseDailyTarget,
+        pts: fallbackPts,
+        passDays: Math.min(dateKeys.length, Math.round((fallbackSteps / Math.max(1, baseDailyTarget)))),
+        frozenDays,
+      };
+    }
+
+    return { steps, target: target || dateKeys.length * baseDailyTarget, pts, passDays, frozenDays };
+  };
+
+  // Switch root mode cleanly
+  const selectRootMode = (nextMode: RootChartMode) => {
+    setRootMode(nextMode);
+    setDrill({ type: 'none' });
+    setSelectedIndex(null);
+    setPinnedTooltipIndex(null);
+    setHoveredIndex(null);
+  };
+
+  // Navigate ‹ Trước / Sau ›
+  const handleStepRange = (delta: -1 | 1) => {
+    setSelectedIndex(null);
+    setPinnedTooltipIndex(null);
+    setHoveredIndex(null);
+
+    if (drill.type === 'week_days') {
+      let nextW = drill.isoWeek + delta;
+      let nextY = drill.year;
+      const maxW = getISOWeeksInYear(nextY);
+      if (nextW < 1) {
+        nextY -= 1;
+        nextW = getISOWeeksInYear(nextY);
+      } else if (nextW > maxW) {
+        nextY += 1;
+        nextW = 1;
+      }
+      setDrill({ ...drill, year: nextY, isoWeek: nextW });
+      return;
+    }
+
+    if (drill.type === 'month_detail') {
+      let nextM = drill.month + delta;
+      let nextY = drill.year;
+      if (nextM < 1) {
+        nextY -= 1;
+        nextM = 12;
+      } else if (nextM > 12) {
+        nextY += 1;
+        nextM = 1;
+      }
+      setDrill({ ...drill, year: nextY, month: nextM });
+      return;
+    }
+
+    if (drill.type === 'year_detail') {
+      setDrill({ ...drill, year: drill.year + delta });
+      return;
+    }
+
+    if (rootMode === 'day') {
+      let nextW = viewWeek + delta;
+      let nextY = viewYear;
+      const maxW = getISOWeeksInYear(nextY);
+      if (nextW < 1) {
+        nextY -= 1;
+        nextW = getISOWeeksInYear(nextY);
+      } else if (nextW > maxW) {
+        nextY += 1;
+        nextW = 1;
+      }
+      setViewYear(nextY);
+      setViewWeek(nextW);
+    } else if (rootMode === 'week' || rootMode === 'month') {
+      setViewYear((y) => y + delta);
+    } else {
+      setViewYear((y) => y + delta);
+    }
+  };
+
+  // Build bars, range title, and breadcrumb for the active state
+  const { chartBars, rangeTitle, breadcrumbLabel, isDenseBars } = useMemo(() => {
+    const currentMonthNum = Number(todayDateKey.slice(5, 7)) || 1;
+    const currentYearNum = Number(todayDateKey.slice(0, 4)) || isoYear;
+
+    // 1. Helper: build 7-day bars (T2 – CN) for a specific ISO week
+    const buildWeekDaysBars = (y: number, w: number): ChartBarItem[] => {
+      const dates = getDatesOfISOWeek(y, w);
+      return dates.map((d) => {
+        const log = dailyLogMap.get(d.dateKey);
+        const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey);
+        const steps = log?.steps ?? 0;
+        const target = log?.target ?? baseDailyTarget;
+        const pts = log?.pts ?? 0;
+        const passed = steps >= target && target > 0;
         return {
-          key: `W${item.isoWeek}`,
-          label: `W${item.isoWeek}`,
-          sublabel: `${isCurrent ? member.weekPassDays : item.passDays}/7 PASS`,
+          key: d.dateKey,
+          label: d.shortLabel,
+          fullLabel: `${d.shortLabel} (${d.dm})`,
+          sublabel: isFrozen ? '❄️ Đóng băng' : passed ? 'PASS' : `${d.dm}`,
           steps,
-          target: item.target,
-          pts: item.pts,
-          isCurrent,
-          idx,
+          target,
+          pts,
+          isCurrent: d.dateKey === todayDateKey,
+          isFrozen,
+          passed,
         };
       });
-    }
+    };
 
-    if (mode === 'month') {
-      const currentMonth = Number(todayDateKey.slice(5, 7)) || new Date().getMonth() + 1;
-      const filteredMonths = effectiveMonthlyHistory.filter((item) => {
-        if (!joinMeta) return true;
-        if (item.year > joinMeta.year) return true;
-        if (item.year === joinMeta.year)
-          return item.month >= joinMeta.month && item.month <= currentMonth;
-        return false;
-      });
-      const sourceMonths =
-        filteredMonths.length > 0
-          ? filteredMonths
-          : [
-              {
-                month: currentMonth,
-                year: isoYear,
-                steps: member.todaySteps,
-                target: baseDaily * 30,
-                pts: getMemberTotalPts(member, weather, teamPassRate, todayDateKey),
-              },
-            ];
-
-      return sourceMonths.map((item, idx) => {
-        const isCurrent = item.month === currentMonth;
+    // 2. Helper: build all ISO weeks (W1..W52/53) for a year
+    const buildYearWeeksBars = (y: number, returnMode: RootChartMode): ChartBarItem[] => {
+      const totalW = getISOWeeksInYear(y);
+      return Array.from({ length: totalW }, (_, i) => {
+        const w = i + 1;
+        const dates = getDatesOfISOWeek(y, w).map((d) => d.dateKey);
+        const hist = weeklyHistoryMap.get(`${y}-W${w}`);
+        const agg = aggregateDateKeys(
+          dates,
+          hist?.steps ?? 0,
+          hist?.target ?? baseDailyTarget * 7,
+          hist?.pts ?? 0
+        );
+        const isCurrent = y === isoYear && w === isoWeek;
+        const steps = isCurrent ? Math.max(agg.steps, member.todaySteps) : agg.steps;
         return {
-          key: `M${item.month}`,
-          label: `T${item.month}`,
-          sublabel: `${item.year}`,
-          steps: isCurrent ? Math.max(item.steps, member.todaySteps) : item.steps,
-          target: item.target,
-          pts: item.pts,
+          key: `${y}-W${w}`,
+          label: `W${w}`,
+          fullLabel: `Tuần W${w} (${formatISOWeekDateRange(y, w)})`,
+          sublabel: `${agg.passDays}/7 PASS`,
+          steps,
+          target: agg.target,
+          pts: agg.pts,
           isCurrent,
-          idx,
+          isFrozen: agg.frozenDays >= 7,
+          passed: steps >= agg.target && agg.target > 0,
+          drillAction: () => {
+            setDrill({ type: 'week_days', year: y, isoWeek: w, returnMode });
+            setSelectedIndex(null);
+            setPinnedTooltipIndex(null);
+            setHoveredIndex(null);
+          },
         };
       });
+    };
+
+    // 3. Helper: build 12 months (T1..T12) for a year
+    const buildYearMonthsBars = (y: number, returnMode: RootChartMode): ChartBarItem[] => {
+      return Array.from({ length: 12 }, (_, i) => {
+        const m = i + 1;
+        const days = getDatesOfMonth(y, m).map((d) => d.dateKey);
+        const hist = monthlyHistoryMap.get(`${y}-M${m}`);
+        const agg = aggregateDateKeys(
+          days,
+          hist?.steps ?? 0,
+          hist?.target ?? baseDailyTarget * days.length,
+          hist?.pts ?? 0
+        );
+        const isCurrent = y === currentYearNum && m === currentMonthNum;
+        const steps = isCurrent ? Math.max(agg.steps, member.todaySteps) : agg.steps;
+        return {
+          key: `${y}-M${m}`,
+          label: `T${m}`,
+          fullLabel: `Tháng ${m}/${y}`,
+          sublabel: `${agg.passDays}/${days.length} PASS`,
+          steps,
+          target: agg.target,
+          pts: agg.pts,
+          isCurrent,
+          passed: steps >= agg.target && agg.target > 0,
+          drillAction: () => {
+            setDrill({
+              type: 'month_detail',
+              year: y,
+              month: m,
+              subMode: 'days',
+              returnMode,
+            });
+            setSelectedIndex(null);
+            setPinnedTooltipIndex(null);
+            setHoveredIndex(null);
+          },
+        };
+      });
+    };
+
+    // --- DRILL-DOWN VIEWS ---
+    if (drill.type === 'week_days') {
+      return {
+        chartBars: buildWeekDaysBars(drill.year, drill.isoWeek),
+        rangeTitle: `Tuần W${drill.isoWeek} (${formatISOWeekDateRange(drill.year, drill.isoWeek)})`,
+        breadcrumbLabel:
+          drill.returnMode === 'month'
+            ? 'Quay lại Tháng'
+            : drill.returnMode === 'year'
+            ? `Quay lại Năm ${drill.year}`
+            : `Quay lại Danh sách Tuần ${drill.year}`,
+        isDenseBars: false,
+      };
     }
 
-    const totalYearSteps = effectiveMonthlyHistory.reduce((acc, m) => acc + m.steps, 0);
-    const totalYearPts = effectiveMonthlyHistory.reduce((acc, m) => acc + m.pts, 0);
-    const startYear = joinMeta ? Math.max(isoYear - 2, joinMeta.year) : isoYear - 2;
-    const years: Array<{
-      key: string;
-      label: string;
-      sublabel: string;
-      steps: number;
-      target: number;
-      pts: number;
-      isCurrent: boolean;
-      idx: number;
-    }> = [];
+    if (drill.type === 'month_detail') {
+      if (drill.subMode === 'weeks') {
+        const weeks = getISOWeeksInMonth(drill.year, drill.month);
+        const bars: ChartBarItem[] = weeks.map((wk) => {
+          const agg = aggregateDateKeys(wk.dates);
+          const isCurrent = wk.isoYear === isoYear && wk.isoWeek === isoWeek;
+          return {
+            key: `${wk.isoYear}-W${wk.isoWeek}`,
+            label: wk.label,
+            fullLabel: `Tuần ${wk.label} (${formatISOWeekDateRange(wk.isoYear, wk.isoWeek)})`,
+            sublabel: `${agg.passDays}/${wk.dates.length} ngày PASS`,
+            steps: agg.steps,
+            target: agg.target,
+            pts: agg.pts,
+            isCurrent,
+            passed: agg.steps >= agg.target && agg.target > 0,
+            drillAction: () => {
+              setDrill({
+                type: 'week_days',
+                year: wk.isoYear,
+                isoWeek: wk.isoWeek,
+                returnMode: 'month',
+              });
+              setSelectedIndex(null);
+              setPinnedTooltipIndex(null);
+              setHoveredIndex(null);
+            },
+          };
+        });
+        return {
+          chartBars: bars,
+          rangeTitle: `Tháng ${drill.month}/${drill.year} · Theo Tuần (${weeks[0]?.label}–${weeks[weeks.length - 1]?.label})`,
+          breadcrumbLabel: `Quay lại 12 Tháng (${drill.year})`,
+          isDenseBars: false,
+        };
+      }
 
-    for (let y = startYear; y <= isoYear; y++) {
-      const isCurrent = y === isoYear;
-      years.push({
+      // Month Detail -> Theo Ngày trong tháng (1 - 31)
+      const days = getDatesOfMonth(drill.year, drill.month);
+      const bars: ChartBarItem[] = days.map((d) => {
+        const log = dailyLogMap.get(d.dateKey);
+        const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey);
+        const steps = log?.steps ?? 0;
+        const target = log?.target ?? baseDailyTarget;
+        const pts = log?.pts ?? 0;
+        const passed = steps >= target && target > 0;
+        return {
+          key: d.dateKey,
+          label: d.label,
+          fullLabel: `Ngày ${d.dm}/${drill.year}`,
+          sublabel: isFrozen ? '❄️ Đóng băng' : passed ? 'PASS' : `${d.dm}`,
+          steps,
+          target,
+          pts,
+          isCurrent: d.dateKey === todayDateKey,
+          isFrozen,
+          passed,
+        };
+      });
+      return {
+        chartBars: bars,
+        rangeTitle: `Tháng ${drill.month}/${drill.year} · Theo Ngày (1–${days.length})`,
+        breadcrumbLabel: `Quay lại 12 Tháng (${drill.year})`,
+        isDenseBars: true,
+      };
+    }
+
+    if (drill.type === 'year_detail') {
+      if (drill.subMode === 'months') {
+        return {
+          chartBars: buildYearMonthsBars(drill.year, 'year'),
+          rangeTitle: `Năm ${drill.year} · 12 Tháng (T1–T12)`,
+          breadcrumbLabel: 'Quay lại Các Năm',
+          isDenseBars: false,
+        };
+      }
+      const totalW = getISOWeeksInYear(drill.year);
+      return {
+        chartBars: buildYearWeeksBars(drill.year, 'year'),
+        rangeTitle: `Năm ${drill.year} · ${totalW} Tuần (W1–W${totalW})`,
+        breadcrumbLabel: 'Quay lại Các Năm',
+        isDenseBars: true,
+      };
+    }
+
+    // --- ROOT 4 MODES ---
+    if (rootMode === 'day') {
+      return {
+        chartBars: buildWeekDaysBars(viewYear, viewWeek),
+        rangeTitle: `Tuần W${viewWeek} (${formatISOWeekDateRange(viewYear, viewWeek)})`,
+        breadcrumbLabel: null,
+        isDenseBars: false,
+      };
+    }
+
+    if (rootMode === 'week') {
+      const totalW = getISOWeeksInYear(viewYear);
+      return {
+        chartBars: buildYearWeeksBars(viewYear, 'week'),
+        rangeTitle: `Năm ${viewYear} · Tuần W1–W${totalW}`,
+        breadcrumbLabel: null,
+        isDenseBars: true,
+      };
+    }
+
+    if (rootMode === 'month') {
+      return {
+        chartBars: buildYearMonthsBars(viewYear, 'month'),
+        rangeTitle: `Năm ${viewYear} · Tháng T1–T12`,
+        breadcrumbLabel: null,
+        isDenseBars: false,
+      };
+    }
+
+    // Root mode === 'year'
+    const startYear = Math.min(viewYear - 2, isoYear - 1);
+    const endYear = Math.max(viewYear + 1, isoYear + 1);
+    const yearBars: ChartBarItem[] = [];
+    for (let y = startYear; y <= endYear; y++) {
+      const totalW = getISOWeeksInYear(y);
+      const monthsBars = buildYearMonthsBars(y, 'year');
+      const steps = monthsBars.reduce((acc, m) => acc + m.steps, 0);
+      const pts =
+        y === isoYear
+          ? Math.max(
+              monthsBars.reduce((acc, m) => acc + m.pts, 0),
+              getMemberTotalPts(member, weather, teamPassRate, todayDateKey)
+            )
+          : monthsBars.reduce((acc, m) => acc + m.pts, 0);
+      const target = baseDailyTarget * (y === isoYear && member.joinedAtDate ? Math.max(1, daysSinceJoined) : 365);
+      yearBars.push({
         key: `Y-${y}`,
         label: String(y),
-        sublabel: isCurrent
-          ? joinMeta && joinMeta.year === isoYear
-            ? `W${joinMeta.week}–W${isoWeek}`
-            : `W1–W${isoWeek}`
-          : `W1–W${getISOWeeksInYear(y)}`,
-        steps: isCurrent
-          ? Math.max(totalYearSteps, member.todaySteps)
-          : Math.round(totalYearSteps * (y === isoYear - 1 ? 0.89 : 0.72)),
-        target: baseDaily * (isCurrent && member.joinedAtDate ? Math.max(1, daysSinceJoined) : 365),
-        pts: isCurrent
-          ? getMemberTotalPts(member, weather, teamPassRate, todayDateKey)
-          : Math.round(totalYearPts * (y === isoYear - 1 ? 0.88 : 0.7)),
-        isCurrent,
-        idx: years.length,
+        fullLabel: `Năm ${y} (W1–W${totalW})`,
+        sublabel: `W1–W${totalW}`,
+        steps,
+        target,
+        pts,
+        isCurrent: y === isoYear,
+        passed: steps >= target && target > 0,
+        drillAction: () => {
+          setDrill({ type: 'year_detail', year: y, subMode: 'months', returnMode: 'year' });
+          setSelectedIndex(null);
+          setPinnedTooltipIndex(null);
+          setHoveredIndex(null);
+        },
       });
     }
-    return years;
+
+    return {
+      chartBars: yearBars,
+      rangeTitle: `Tổng hợp Các Năm (${startYear} – ${endYear})`,
+      breadcrumbLabel: null,
+      isDenseBars: false,
+    };
   }, [
-    mode,
+    rootMode,
+    drill,
+    viewWeek,
+    viewYear,
+    dailyLogMap,
+    weeklyHistoryMap,
+    monthlyHistoryMap,
     member,
-    effectiveWeeklyHistory,
-    effectiveMonthlyHistory,
-    isoWeek,
-    isoYear,
     weather,
     teamPassRate,
     todayDateKey,
-    joinMeta,
+    isoWeek,
+    isoYear,
+    baseDailyTarget,
     daysSinceJoined,
   ]);
 
@@ -242,54 +658,90 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   const activeBar =
     selectedIndex !== null && chartBars[selectedIndex]
       ? chartBars[selectedIndex]
-      : chartBars[chartBars.length - 1];
+      : chartBars.find((b) => b.isCurrent) || chartBars[chartBars.length - 1];
 
   const totalStepsInView = chartBars.reduce((acc, b) => acc + b.steps, 0);
-  const activeDaysDivisor = member.joinedAtDate
-    ? Math.max(1, daysSinceJoined)
-    : mode === 'week'
-    ? Math.max(1, chartBars.length * 7)
-    : mode === 'month'
-    ? Math.max(1, chartBars.length * 30)
-    : Math.max(1, isoWeek * 7);
-  const avgDailySteps = Math.round(totalStepsInView / activeDaysDivisor);
-  const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
+  const nonZeroBars = chartBars.filter((b) => b.steps > 0).length;
+  const avgDailySteps = useMemo(() => {
+    if (rootMode === 'day' || drill.type === 'week_days') {
+      return Math.round(totalStepsInView / Math.max(1, nonZeroBars || 1));
+    }
+    if (drill.type === 'month_detail' && drill.subMode === 'days') {
+      return Math.round(totalStepsInView / Math.max(1, nonZeroBars || 1));
+    }
+    const activeDays = member.joinedAtDate ? Math.max(1, daysSinceJoined) : Math.max(1, nonZeroBars * 7);
+    return Math.round(totalStepsInView / activeDays);
+  }, [rootMode, drill, totalStepsInView, nonZeroBars, member.joinedAtDate, daysSinceJoined]);
 
-  const totalWeeksInYear = getISOWeeksInYear(isoYear);
-  const dynamicWeekViewLabel = t.progress.viewWeek.replace(/W5[23]/g, `W${totalWeeksInYear}`);
+  const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
+  const totalWeeksInViewYear = getISOWeeksInYear(viewYear);
+
+  // Determine whether a bar is drillable
+  const canAnyBarDrill = chartBars.some((b) => Boolean(b.drillAction));
+
+  const handleBarInteraction = (bar: ChartBarItem, idx: number) => {
+    const now = Date.now();
+    const isDoubleTap =
+      lastTapRef.current.key === bar.key && now - lastTapRef.current.time <= 300;
+    lastTapRef.current = { key: bar.key, time: now };
+
+    if (isDoubleTap && bar.drillAction) {
+      lastTapRef.current = { key: '', time: 0 };
+      bar.drillAction();
+      return;
+    }
+
+    // Single tap/click -> show/pin tooltip
+    setSelectedIndex(idx);
+    setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
+    setHoveredIndex(idx);
+  };
 
   const handleShareChart = async () => {
-    const modeTitle =
-      mode === 'week'
-        ? dynamicWeekViewLabel
-        : mode === 'month'
-        ? t.progress.viewMonth
-        : t.progress.viewYear;
     const canvas = await buildPersonalChartCanvas({
       member,
-      modeTitle,
-      isoWeek,
-      isoYear,
+      modeTitle: rangeTitle,
+      isoWeek: viewWeek,
+      isoYear: viewYear,
       totalSteps: totalStepsInView,
       avgDailySteps,
       careerPts,
+      rank: memberRank,
+      totalMembers,
+      barColor: userBarColor,
       bars: chartBars.map((b) => ({
         label: b.label,
         steps: b.steps,
         target: b.target,
         isCurrent: b.isCurrent,
+        isFrozen: b.isFrozen,
       })),
       theme,
     });
     onShare({
       title: `${t.progress.personalReport} · ${member.name}`,
-      highlight: `${modeTitle}: ${totalStepsInView.toLocaleString()} ${t.weather.stepsUnit} · ${careerPts} PTS`,
+      highlight: `${rangeTitle}: ${totalStepsInView.toLocaleString()} ${t.weather.stepsUnit} · ${careerPts} PTS`,
       summary: `${t.progress.currentStreak}: ${member.streakDays} ${t.progress.daysUnit} · ${t.progress.badgesTitle}: ${member.unlockedBadgeIds.length}/12 · "${t.slogan}"`,
       canvas,
       member,
       theme,
-      fileName: `TheWalkingWacom_${member.name.replace(/\s+/g, '')}_${mode}.png`,
+      fileName: `TheWalkingWacom_${member.name.replace(/\s+/g, '')}_${rootMode}.png`,
     });
+  };
+
+  const switcherLabels: Record<RootChartMode, string> = {
+    day: 'Ngày',
+    week: `Tuần (W1–W${totalWeeksInViewYear})`,
+    month: 'Tháng',
+    year: 'Năm',
+  };
+
+  // Determine sparse X-axis tick visibility when rendering 31 or 53 bars
+  const shouldShowTickLabel = (idx: number, total: number, isCurrent: boolean): boolean => {
+    if (total <= 12) return true;
+    if (isCurrent || idx === 0 || idx === total - 1) return true;
+    if (total <= 31) return (idx + 1) % 5 === 0;
+    return (idx + 1) % 8 === 0;
   };
 
   return (
@@ -299,7 +751,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         <KpiBox
           label={t.progress.totalSteps}
           value={totalStepsInView.toLocaleString()}
-          sub={mode === 'week' ? `W${chartBars[0]?.label.slice(1)}–W${isoWeek}` : String(isoYear)}
+          sub={rangeTitle.length > 26 ? `${rangeTitle.slice(0, 26)}…` : rangeTitle}
           accentClass="text-brand-cyan"
         />
         <KpiBox
@@ -311,7 +763,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         <KpiBox
           label={t.progress.totalPts}
           value={`${careerPts}`}
-          sub="PTS"
+          sub={memberRank && totalMembers ? `Hạng #${memberRank}/${totalMembers}` : 'PTS'}
           accentClass="text-brand-amber"
         />
         <KpiBox
@@ -322,13 +774,25 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
         />
       </div>
 
-      {/* Personal Bar Chart (Week W1-W52 / Month / Year) */}
+      {/* Apple Health–Style Personal Progress Chart */}
       <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-line">
-          <div>
-            <h2 className="text-base font-semibold text-ink">{t.progress.personalReport}</h2>
-            <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-              {t.progress.isoWeekLabel}: W{isoWeek} · {isoYear}
+        {/* Header Row + Color Picker + Share */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-line">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-base font-semibold text-ink">{t.progress.personalReport}</h2>
+              {onUpdateChartColor && (
+                <WacomColorPicker
+                  value={userBarColor}
+                  size="sm"
+                  onChange={(hex) => {
+                    onUpdateChartColor(hex).catch(() => {});
+                  }}
+                />
+              )}
+            </div>
+            <p className="text-xs text-ink-muted mt-1 font-mono tabular-nums">
+              {t.progress.isoWeekLabel}: W{isoWeek}/{isoYear}
               {joinedFormatted ? ` · Gia nhập: ${joinedFormatted}` : ''}
             </p>
             {inRookieGrace && (
@@ -339,32 +803,46 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line">
-              {(
-                [
-                  ['week', dynamicWeekViewLabel],
-                  ['month', t.progress.viewMonth],
-                  ['year', t.progress.viewYear],
-                ] as [ChartMode, string][]
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setMode(m);
-                    setSelectedIndex(null);
-                    setPinnedTooltipIndex(null);
-                    setHoveredIndex(null);
-                  }}
-                  className={`min-h-[40px] px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    mode === m
-                      ? 'bg-brand-cyan text-white dark:text-[#0F1115] font-semibold'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            {/* 4-Timeframe Segmented Switcher (Click or Horizontal Swipe/Drag) */}
+            <div
+              onPointerDown={(e) => {
+                switcherSwipeRef.current.startX = e.clientX;
+              }}
+              onPointerUp={(e) => {
+                const sx = switcherSwipeRef.current.startX;
+                switcherSwipeRef.current.startX = null;
+                if (sx === null) return;
+                const dx = e.clientX - sx;
+                if (Math.abs(dx) < 36) return;
+                const curIdx = ROOT_MODES.indexOf(rootMode);
+                const nextIdx =
+                  dx < 0
+                    ? Math.min(ROOT_MODES.length - 1, curIdx + 1)
+                    : Math.max(0, curIdx - 1);
+                if (nextIdx !== curIdx) selectRootMode(ROOT_MODES[nextIdx]);
+              }}
+              className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line touch-pan-y select-none overflow-x-auto max-w-full"
+            >
+              {ROOT_MODES.map((m) => {
+                const isActive = drill.type === 'none' && rootMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => selectRootMode(m)}
+                    style={isActive ? { backgroundColor: userBarColor } : undefined}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? userBarColor === '#F9D00E'
+                          ? 'text-[#0F1115] font-bold shadow-sm'
+                          : 'text-white font-bold shadow-sm'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {switcherLabels[m]}
+                  </button>
+                );
+              })}
             </div>
 
             <button
@@ -372,7 +850,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
               onClick={() => {
                 handleShareChart().catch(() => {});
               }}
-              className="min-h-[44px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3.5 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
             >
               <Share2 className="w-3.5 h-3.5 text-brand-cyan" />
               <span>{t.progress.shareChart}</span>
@@ -380,15 +858,134 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           </div>
         </div>
 
+        {/* Range Navigator & Breadcrumb Row */}
+        <div className="pt-4 pb-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            {breadcrumbLabel && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (drill.type === 'week_days') {
+                    setDrill({ type: 'none' });
+                    setRootMode(drill.returnMode);
+                  } else if (drill.type === 'month_detail') {
+                    if (drill.returnMode === 'year') {
+                      setDrill({
+                        type: 'year_detail',
+                        year: drill.year,
+                        subMode: 'months',
+                        returnMode: 'year',
+                      });
+                    } else {
+                      setDrill({ type: 'none' });
+                      setRootMode('month');
+                    }
+                  } else {
+                    setDrill({ type: 'none' });
+                    setRootMode('year');
+                  }
+                  setSelectedIndex(null);
+                  setPinnedTooltipIndex(null);
+                  setHoveredIndex(null);
+                }}
+                className="min-h-[34px] px-2.5 rounded-lg bg-surface-sub hover:bg-surface-hover border border-line text-xs font-semibold text-brand-cyan inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{breadcrumbLabel}</span>
+              </button>
+            )}
+
+            <div className="inline-flex items-center gap-1.5 bg-surface-sub border border-line rounded-xl px-1.5 py-1">
+              <button
+                type="button"
+                onClick={() => handleStepRange(-1)}
+                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                aria-label="Khung thời gian trước"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-2 text-xs sm:text-sm font-semibold font-mono text-ink tabular-nums">
+                {rangeTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleStepRange(1)}
+                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                aria-label="Khung thời gian sau"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Sub-mode Toggle inside Month Detail or Year Detail */}
+          {drill.type === 'month_detail' && (
+            <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line text-xs">
+              <button
+                type="button"
+                onClick={() => setDrill({ ...drill, subMode: 'weeks' })}
+                className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                  drill.subMode === 'weeks'
+                    ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                Theo Tuần
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrill({ ...drill, subMode: 'days' })}
+                className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                  drill.subMode === 'days'
+                    ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                Theo Ngày (1–31)
+              </button>
+            </div>
+          )}
+
+          {drill.type === 'year_detail' && (
+            <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line text-xs">
+              <button
+                type="button"
+                onClick={() => setDrill({ ...drill, subMode: 'months' })}
+                className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                  drill.subMode === 'months'
+                    ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                12 Tháng (T1–T12)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrill({ ...drill, subMode: 'weeks' })}
+                className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                  drill.subMode === 'weeks'
+                    ? 'bg-brand-cyan text-white dark:text-[#0F1115]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                {getISOWeeksInYear(drill.year)} Tuần (W1–W{getISOWeeksInYear(drill.year)})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Active Bar Readout Strip */}
         {activeBar && (
-          <div className="py-4 flex flex-wrap items-baseline justify-between gap-3 text-sm">
-            <div className="flex items-baseline gap-2.5">
-              <span className="font-mono font-bold text-ink-gold text-base">{activeBar.label}</span>
+          <div className="py-2.5 flex flex-wrap items-baseline justify-between gap-2 text-sm border-b border-line/60">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono font-bold text-ink-gold text-sm sm:text-base">
+                {activeBar.fullLabel}
+              </span>
               <span className="text-xs text-ink-muted font-mono tabular-nums">
                 {activeBar.sublabel}
               </span>
             </div>
-            <div className="flex items-center gap-3 font-mono tabular-nums text-xs sm:text-sm">
+            <div className="flex items-center gap-2.5 font-mono tabular-nums text-xs sm:text-sm">
               <span className="text-ink font-semibold">
                 {activeBar.steps.toLocaleString()} {t.weather.stepsUnit}
               </span>
@@ -404,41 +1001,61 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
           </div>
         )}
 
-        {/* Interactive Hover & Touch Personal Bar Chart */}
+        {/* Balanced Apple Health Bar Chart Canvas (Fixed h-60 = 240px) */}
         <div
-          className="mt-2 pt-24"
+          className="mt-2 pt-28"
           onMouseLeave={() => {
             if (pinnedTooltipIndex === null) setHoveredIndex(null);
           }}
         >
-          <div className="h-56 sm:h-64 flex items-end gap-2 sm:gap-3 px-1">
+          <div
+            className={`h-60 flex items-end ${
+              isDenseBars ? 'gap-[2px] sm:gap-[3px]' : 'gap-2 sm:gap-3'
+            } px-1 relative`}
+          >
+            {/* Unified Dashed Horizontal Target Line for consistent daily/weekly target views */}
+            {chartBars.length > 0 && (
+              <div
+                style={{
+                  bottom: `${Math.min(
+                    96,
+                    Math.max(
+                      8,
+                      Math.round(((chartBars[0]?.target || baseDailyTarget) / maxBarVal) * 100)
+                    )
+                  )}%`,
+                }}
+                className="absolute inset-x-1 border-t border-dashed border-ink-gold/45 pointer-events-none z-0"
+              >
+                <span className="absolute right-0 -top-4 text-[10px] font-mono font-semibold text-ink-gold/80 bg-surface-card/90 px-1 rounded">
+                  Mục tiêu
+                </span>
+              </div>
+            )}
+
             {chartBars.map((bar, idx) => {
-              const heightPct = Math.max(8, Math.round((bar.steps / maxBarVal) * 100));
-              const targetLinePct = Math.min(100, Math.round((bar.target / maxBarVal) * 100));
-              const hitTarget = bar.steps >= bar.target;
+              const hasSteps = bar.steps > 0;
+              const rawHeightPct = Math.round((bar.steps / maxBarVal) * 100);
+              const heightPct = hasSteps ? Math.max(6, Math.min(100, rawHeightPct)) : 2;
               const pctOfTarget =
                 bar.target > 0 ? Math.round((bar.steps / bar.target) * 100) : 0;
               const isSelected = activeBar?.key === bar.key;
               const isTooltipOpen = activeTooltipIdx === idx;
+              const showTick = shouldShowTickLabel(idx, chartBars.length, bar.isCurrent);
 
-              const barFillColor = bar.isCurrent
+              const barFillColor = bar.isFrozen
+                ? '#00ADE3'
+                : !hasSteps
                 ? theme === 'light'
-                  ? '#008FB8'
-                  : '#00ADE3'
-                : hitTarget
-                ? theme === 'light'
-                  ? '#5D8A1E'
-                  : '#8FC341'
-                : theme === 'light'
-                ? '#94A3B8'
-                : '#3B4254';
+                  ? '#CBD5E1'
+                  : '#2B3140'
+                : userBarColor;
 
+              const ratioPos = chartBars.length > 1 ? idx / (chartBars.length - 1) : 0.5;
               const tooltipAlignClass =
-                chartBars.length <= 2
-                  ? 'left-1/2 -translate-x-1/2'
-                  : idx === 0
+                ratioPos < 0.22
                   ? 'left-0 translate-x-0'
-                  : idx === chartBars.length - 1
+                  : ratioPos > 0.78
                   ? 'right-0 translate-x-0'
                   : 'left-1/2 -translate-x-1/2';
 
@@ -450,69 +1067,80 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                   onMouseEnter={() => {
                     if (pinnedTooltipIndex === null) setHoveredIndex(idx);
                   }}
-                  onClick={() => {
-                    setSelectedIndex(idx);
-                    setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
-                    setHoveredIndex(idx);
+                  onClick={() => handleBarInteraction(bar, idx)}
+                  onDoubleClick={() => {
+                    if (bar.drillAction) bar.drillAction();
                   }}
-                  className="relative flex-1 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none select-none"
+                  className="relative flex-1 min-w-0 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none select-none z-10"
                 >
                   {/* Floating Pop-up Tooltip */}
                   {isTooltipOpen && (
                     <div
                       role="tooltip"
-                      className={`absolute bottom-[calc(100%+8px)] ${tooltipAlignClass} z-30 w-52 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-xl px-3 py-2.5 text-left`}
+                      className={`absolute bottom-[calc(100%+10px)] ${tooltipAlignClass} z-40 w-56 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-2xl px-3 py-2.5 text-left`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold font-mono text-ink-gold">
-                          {bar.label}
+                        <span className="text-xs font-bold font-mono text-ink-gold truncate">
+                          {bar.fullLabel}
                         </span>
-                        <span className="text-[11px] font-mono text-ink-muted">
-                          {bar.sublabel}
+                        <span
+                          className={`text-[10px] font-mono font-bold shrink-0 ${
+                            bar.isFrozen
+                              ? 'text-brand-cyan'
+                              : bar.passed
+                              ? 'text-brand-green'
+                              : 'text-ink-muted'
+                          }`}
+                        >
+                          {bar.isFrozen ? '❄️ Đóng băng' : bar.passed ? 'PASS' : `${pctOfTarget}%`}
                         </span>
                       </div>
                       <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
                         {bar.steps.toLocaleString()} / {bar.target.toLocaleString()} bước
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
-                        <span
-                          className={
-                            hitTarget
-                              ? 'text-brand-green font-semibold'
-                              : 'text-ink-muted'
-                          }
-                        >
-                          {pctOfTarget}% mục tiêu
-                        </span>
+                        <span className="text-ink-muted">{pctOfTarget}% mục tiêu</span>
                         <span className="font-bold text-brand-amber">+{bar.pts} PTS</span>
                       </div>
+                      {bar.drillAction && (
+                        <div className="mt-1.5 pt-1.5 border-t border-line text-[10px] text-brand-cyan font-medium">
+                          👆 Nhấn đúp (double-click) để xem chi tiết bên trong
+                        </div>
+                      )}
                     </div>
                   )}
 
                   <div className="w-full h-full relative flex items-end justify-center">
                     <div
-                      style={{ bottom: `${targetLinePct}%` }}
-                      className="absolute inset-x-0 border-t border-dashed border-ink-gold/35 pointer-events-none"
-                    />
-                    <div
                       style={{
                         height: `${heightPct}%`,
                         backgroundColor: barFillColor,
+                        opacity: !hasSteps
+                          ? 0.45
+                          : bar.isCurrent || isTooltipOpen || isSelected
+                          ? 1
+                          : bar.passed
+                          ? 0.92
+                          : 0.65,
                       }}
-                      className={`w-full max-w-[44px] rounded-t-lg transition-all duration-200 ${
+                      className={`w-full ${
+                        isDenseBars ? 'max-w-[14px] rounded-t-[3px]' : 'max-w-[44px] rounded-t-lg'
+                      } transition-all duration-200 ${
                         isTooltipOpen
-                          ? 'ring-2 ring-brand-cyan opacity-100 scale-[1.03]'
-                          : isSelected
-                          ? 'ring-2 ring-ink-gold opacity-100'
-                          : 'opacity-85 group-hover:opacity-100'
+                          ? 'ring-2 ring-ink scale-[1.03]'
+                          : bar.isCurrent
+                          ? 'ring-1 ring-ink-gold'
+                          : 'group-hover:opacity-100'
                       }`}
                     />
                   </div>
                   <span
-                    className={`mt-2.5 text-[11px] font-mono tabular-nums ${
-                      isTooltipOpen
+                    className={`mt-2 text-[10px] sm:text-[11px] font-mono tabular-nums truncate max-w-full ${
+                      !showTick
+                        ? 'opacity-0 select-none'
+                        : isTooltipOpen
                         ? 'text-brand-cyan font-bold'
-                        : isSelected
+                        : bar.isCurrent
                         ? 'text-ink-gold font-bold'
                         : 'text-ink-muted'
                     }`}
@@ -524,8 +1152,11 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             })}
           </div>
         </div>
-        <p className="mt-2 text-[11px] text-ink-muted">
-          Chạm hoặc rê chuột vào từng cột để xem chi tiết số bước thực tế / mục tiêu &amp; điểm PTS.
+
+        <p className="mt-2.5 text-[11px] text-ink-muted">
+          {canAnyBarDrill
+            ? 'Rê chuột hoặc chạm 1 lần để xem Pop-up chi tiết · Nhấn đúp (double-click) vào bất kỳ cột Tuần/Tháng/Năm nào để mở sâu bên trong.'
+            : 'Rê chuột hoặc chạm vào từng ngày để xem bước chân thực tế, mục tiêu, trạng thái PASS / ❄️ Đóng băng & điểm PTS.'}
         </p>
       </section>
 
@@ -625,6 +1256,6 @@ const KpiBox: React.FC<{
     >
       {value}
     </div>
-    <div className="mt-1 text-xs text-ink-muted font-mono tabular-nums">{sub}</div>
+    <div className="mt-1 text-xs text-ink-muted font-mono tabular-nums truncate">{sub}</div>
   </div>
 );

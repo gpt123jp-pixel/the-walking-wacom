@@ -46,9 +46,11 @@ import {
 } from './lib/firebase';
 import {
   adminUpdateUserInFirestore,
+  awardSpecialEventChampionsInFirestore,
   cleanupLegacyAlexNguyenInFirestore,
   createMomentInFirestore,
   deleteMembersWithLogsInFirestore,
+  deleteSpecialEventFromFirestore,
   deployShieldInFirestore,
   exportFullFirestoreBackupJson,
   FirestoreDailyLogDoc,
@@ -56,15 +58,20 @@ import {
   isAlexAdminName,
   isProtectedRootAlexMember,
   mapFirestoreUserToMember,
+  postCrossBanterToFirestore,
   publishMemberJoinEvent,
   resetGlobalSeasonInFirestore,
   resetSingleMemberInFirestore,
+  saveSpecialEventToFirestore,
   saveUserProfileToFirestore,
   seedSampleTeamToFirestore,
   submitFreezeRequestInFirestore,
   submitStepsToFirestore,
   subscribeRealtimeCollections,
+  subscribeSpecialEvents,
+  toggleActivityReactionInFirestore,
   toggleMomentLikeInFirestore,
+  updateUserChartColorInFirestore,
 } from './lib/firestoreSync';
 import {
   AccessRole,
@@ -74,14 +81,21 @@ import {
   Language,
   Member,
   MomentPost,
+  ReactionEmojiKey,
   SeasonId,
   SharePayload,
+  SpecialEvent,
   SquadId,
   TabId,
   ThemeMode,
   TierId,
   WeatherData,
 } from './types/wacom';
+import {
+  canMemberPostBanterNow,
+  evaluateCrossBanter,
+  markMemberBanterPosted,
+} from './utils/banterEngine';
 import {
   getOrCreateDeviceId,
   hashPin,
@@ -164,6 +178,7 @@ export default function App() {
   const [moments, setMoments] = useState<MomentPost[]>([]);
   const [momentsLimit, setMomentsLimit] = useState<number>(30);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
+  const [specialEvents, setSpecialEvents] = useState<SpecialEvent[]>([]);
 
   // Firebase Auth & Real-time Sync
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -420,6 +435,20 @@ export default function App() {
     return unsubscribe;
   }, [authReady, localTime.dateKey, momentsLimit, retryNonce, syncMembersFromCloudSnapshots]);
 
+  // Real-time subscription to Special Events Arena (`specialEvents` collection)
+  useEffect(() => {
+    if (!authReady) return;
+    const unsubscribe = subscribeSpecialEvents(
+      (cloudEvents) => {
+        setSpecialEvents(cloudEvents);
+      },
+      () => {
+        // Non-fatal if collection is empty or offline
+      }
+    );
+    return unsubscribe;
+  }, [authReady, retryNonce]);
+
   const t = TRANSLATIONS[prefs.language];
 
   // Root logged-in session (NEVER overwritten when Admin Alex uses View-As impersonation)
@@ -598,6 +627,58 @@ export default function App() {
     showToast('Đã lưu Mã PIN 4 số mới lên Cloud');
   };
 
+  const handleUpdateChartColor = async (hex: string) => {
+    if (!activeMember) return;
+    await updateUserChartColorInFirestore(activeMember.id, hex);
+    showToast('🎨 Đã cập nhật màu cột Wacom trên biểu đồ & ảnh Share');
+  };
+
+  const handleToggleActivityReaction = async (
+    activityId: string,
+    emojiKey: ReactionEmojiKey,
+    alreadyReacted: boolean
+  ) => {
+    if (!activeMember) return;
+    try {
+      await toggleActivityReactionInFirestore({
+        activityId,
+        emojiKey,
+        userId: activeMember.id,
+        alreadyReacted,
+      });
+    } catch {
+      showToast('Không thể cập nhật biểu cảm lúc này');
+    }
+  };
+
+  const handleSaveSpecialEvent = async (event: SpecialEvent) => {
+    await saveSpecialEventToFirestore(event);
+    showToast(`🎪 Đã lưu sự kiện "${event.name}" lên Cloud`);
+  };
+
+  const handleDeleteSpecialEvent = async (eventId: string) => {
+    await deleteSpecialEventFromFirestore(eventId);
+    showToast('Đã xóa Special Event khỏi Cloud');
+  };
+
+  const handleAwardSpecialEventChampions = async (params: {
+    eventId: string;
+    winnerTeamId: string;
+    winnerTeamName: string;
+    winnerMemberIds: string[];
+    bonusPts: number;
+    eventName: string;
+  }) => {
+    const res = await awardSpecialEventChampionsInFirestore(params);
+    if (res.alreadyAwarded) {
+      showToast('Sự kiện này đã được trao điểm thưởng trước đó');
+    } else {
+      showToast(
+        `🏆 Đã trao +${params.bonusPts} PTS vô địch cho ${res.awardedCount} thành viên ${params.winnerTeamName}!`
+      );
+    }
+  };
+
   // Idempotent Step Submission via Firestore runTransaction
   const handleSubmitSteps = async (payload: StepSubmissionPayload) => {
     if (!activeMember) return;
@@ -668,6 +749,30 @@ export default function App() {
       localTime.dateKey
     );
 
+    const buildDailyRankSnapshot = (list: Member[]) => {
+      const scored = list.map((m) => {
+        const tgt = getTodayTargetSteps(m, weather);
+        const pct = tgt > 0 ? Math.round((m.todaySteps / tgt) * 100) : 0;
+        return { id: m.id, pct, steps: m.todaySteps, name: m.name };
+      });
+      scored.sort((a, b) => b.pct - a.pct || b.steps - a.steps || a.name.localeCompare(b.name));
+      const rankMap = new Map<string, number>();
+      const pctMap = new Map<string, number>();
+      scored.forEach((row, idx) => {
+        rankMap.set(row.id, idx + 1);
+        pctMap.set(row.id, row.pct);
+      });
+      const top1Id = scored[0] && scored[0].steps > 0 ? scored[0].id : undefined;
+      return { rankMap, pctMap, top1Id };
+    };
+
+    const prevRankSnap = buildDailyRankSnapshot(members);
+    const nextMembersSnapshot = members.map((m) => (m.id === updatedDraft.id ? updatedDraft : m));
+    const nextRankSnap = buildDailyRankSnapshot(nextMembersSnapshot);
+    const frozenMemberIds = new Set(
+      members.filter((m) => isMemberFrozenOnDate(m, localTime.dateKey)).map((m) => m.id)
+    );
+
     try {
       const txRes = await submitStepsToFirestore({
         member: { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
@@ -687,6 +792,32 @@ export default function App() {
         newlyUnlockedBadges: newlyUnlocked,
         nextUnlockedBadgeIds: nextBadgeIds,
       });
+
+      // Evaluate humorous cross-banter feed (15-min per-member cooldown, non-blocking)
+      if (canMemberPostBanterNow(activeMember.id, activities)) {
+        const generatedBanter = evaluateCrossBanter({
+          actor: updatedDraft,
+          allMembers: nextMembersSnapshot,
+          todayDateKey: localTime.dateKey,
+          currentHour: submittedHour,
+          previousRankByMemberId: prevRankSnap.rankMap,
+          nextRankByMemberId: nextRankSnap.rankMap,
+          nextPercentByMemberId: nextRankSnap.pctMap,
+          previousTop1Id: prevRankSnap.top1Id,
+          actorPreviouslyPassed: wasPassed,
+          actorNowPassed: nowPassed,
+          frozenMemberIds,
+        });
+        if (generatedBanter) {
+          markMemberBanterPosted(activeMember.id);
+          postCrossBanterToFirestore({
+            member: updatedDraft,
+            targetMemberId: generatedBanter.targetMemberId,
+            scenario: generatedBanter.scenario,
+            banterTexts: generatedBanter.banterTexts,
+          }).catch(() => {});
+        }
+      }
 
       if (newlyUnlocked.length > 0) {
         showToast(
@@ -1538,6 +1669,9 @@ export default function App() {
                 todayDateKey={localTime.dateKey}
                 teamPassRate={teamPassRate}
                 theme={theme}
+                memberRank={activeMemberRank}
+                totalMembers={members.length}
+                onUpdateChartColor={handleUpdateChartColor}
                 onShare={handleOneTapShare}
               />
             )}
@@ -1545,19 +1679,24 @@ export default function App() {
             {prefs.activeTab === 'feed' && (
               <FeedTab
                 t={t}
+                language={prefs.language}
                 members={members}
                 activeMember={activeMember}
                 weather={weather}
                 todayDateKey={localTime.dateKey}
+                isoWeek={localTime.isoWeek}
+                isoYear={localTime.isoYear}
                 activeSeason={prefs.activeSeason}
                 activities={activities}
                 buddyPairs={buddyPairs}
+                specialEvents={specialEvents}
                 isoWeekLabel={localTime.isoWeekLabel}
                 theme={theme}
                 onSelectSeason={(season: SeasonId) =>
                   setPrefs((prev) => ({ ...prev, activeSeason: season }))
                 }
                 onDeployShield={handleDeployShield}
+                onToggleReaction={handleToggleActivityReaction}
                 onShare={handleOneTapShare}
               />
             )}
@@ -1632,6 +1771,7 @@ export default function App() {
           onUpdateAvatar={handleUpdateProfileAvatar}
           onLinkGoogle={handleLinkGoogleToProfile}
           onUpdatePin={handleUpdateProfilePin}
+          onUpdateChartColor={handleUpdateChartColor}
           onSignOut={handleSignOut}
         />
       )}
@@ -1697,6 +1837,11 @@ export default function App() {
           onResetGlobalSeason={handleResetGlobalSeason}
           onDeleteMembers={handleDeleteMembers}
           onResetToOnboarding={handleSignOut}
+          specialEvents={specialEvents}
+          teamPassRate={teamPassRate}
+          onSaveSpecialEvent={handleSaveSpecialEvent}
+          onDeleteSpecialEvent={handleDeleteSpecialEvent}
+          onAwardSpecialEventChampions={handleAwardSpecialEventChampions}
         />
       )}
 

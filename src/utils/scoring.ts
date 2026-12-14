@@ -113,6 +113,29 @@ export function formatISOWeekDateRange(isoYear: number, isoWeek: number): string
 }
 
 /**
+ * Subtract 1 calendar day from a YYYY-MM-DD dateKey (handles month/year/leap-year rollovers cleanly).
+ */
+export function getPreviousDateKey(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return dateKey;
+  const utc = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  utc.setUTCDate(utc.getUTCDate() - 1);
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utc.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Format YYYY-MM-DD as DD/MM.
+ */
+export function formatDateKeyDM(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return dateKey;
+  return `${match[3]}/${match[2]}`;
+}
+
+/**
  * Return all calendar days (1..28/29/30/31) in a given calendar month (1..12).
  */
 export function getDatesOfMonth(

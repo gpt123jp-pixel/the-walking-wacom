@@ -17,6 +17,8 @@ export interface OcrVerificationResult {
   steps: number | null;
   detectedDateText: string;
   dateStatus: OcrDateStatus;
+  targetLogDate?: string; // YYYY-MM-DD (todayDate or yesterdayDate when MATCH)
+  matchedDay?: 'today' | 'yesterday';
   confidence: number;
   source: 'gemini' | 'tesseract';
   aiUnavailable?: boolean;

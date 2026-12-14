@@ -1008,149 +1008,209 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
             if (pinnedTooltipIndex === null) setHoveredIndex(null);
           }}
         >
-          <div
-            className={`h-60 flex items-end ${
-              isDenseBars ? 'gap-[2px] sm:gap-[3px]' : 'gap-2 sm:gap-3'
-            } px-1 relative`}
-          >
-            {/* Unified Dashed Horizontal Target Line for consistent daily/weekly target views */}
-            {chartBars.length > 0 && (
-              <div
-                style={{
-                  bottom: `${Math.min(
-                    96,
-                    Math.max(
-                      8,
-                      Math.round(((chartBars[0]?.target || baseDailyTarget) / maxBarVal) * 100)
-                    )
-                  )}%`,
-                }}
-                className="absolute inset-x-1 border-t border-dashed border-ink-gold/45 pointer-events-none z-0"
-              >
-                <span className="absolute right-0 -top-4 text-[10px] font-mono font-semibold text-ink-gold/80 bg-surface-card/90 px-1 rounded">
-                  Mục tiêu
-                </span>
-              </div>
-            )}
+          {(() => {
+            const referenceTarget =
+              activeBar?.target || chartBars[0]?.target || baseDailyTarget;
+            const targetLinePct = Math.min(
+              86,
+              Math.max(8, Math.round((referenceTarget / maxBarVal) * 84))
+            );
+            const formatBarTopSteps = (steps: number, totalBars: number): string => {
+              if (steps <= 0) return totalBars <= 7 ? '0' : '';
+              if (totalBars <= 7) return steps.toLocaleString('vi-VN');
+              if (totalBars <= 12) {
+                if (steps >= 100000) return `${Math.round(steps / 1000)}k`;
+                if (steps >= 10000) return `${(steps / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+                return steps.toLocaleString('vi-VN');
+              }
+              // Dense 30-day or 53-week view: compact "10.5k" format so labels never overlap
+              if (steps >= 1000) {
+                const kVal = steps / 1000;
+                return kVal >= 100
+                  ? `${Math.round(kVal)}k`
+                  : `${kVal.toFixed(1).replace(/\.0$/, '')}k`;
+              }
+              return String(steps);
+            };
 
-            {chartBars.map((bar, idx) => {
-              const hasSteps = bar.steps > 0;
-              const rawHeightPct = Math.round((bar.steps / maxBarVal) * 100);
-              const heightPct = hasSteps ? Math.max(6, Math.min(100, rawHeightPct)) : 2;
-              const pctOfTarget =
-                bar.target > 0 ? Math.round((bar.steps / bar.target) * 100) : 0;
-              const isSelected = activeBar?.key === bar.key;
-              const isTooltipOpen = activeTooltipIdx === idx;
-              const showTick = shouldShowTickLabel(idx, chartBars.length, bar.isCurrent);
-
-              const barFillColor = bar.isFrozen
-                ? '#00ADE3'
-                : !hasSteps
-                ? theme === 'light'
-                  ? '#CBD5E1'
-                  : '#2B3140'
-                : userBarColor;
-
-              const ratioPos = chartBars.length > 1 ? idx / (chartBars.length - 1) : 0.5;
-              const tooltipAlignClass =
-                ratioPos < 0.22
-                  ? 'left-0 translate-x-0'
-                  : ratioPos > 0.78
-                  ? 'right-0 translate-x-0'
-                  : 'left-1/2 -translate-x-1/2';
-
-              return (
-                <button
-                  key={bar.key}
-                  type="button"
-                  data-progress-chart-bar
-                  onMouseEnter={() => {
-                    if (pinnedTooltipIndex === null) setHoveredIndex(idx);
-                  }}
-                  onClick={() => handleBarInteraction(bar, idx)}
-                  onDoubleClick={() => {
-                    if (bar.drillAction) bar.drillAction();
-                  }}
-                  className="relative flex-1 min-w-0 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none select-none z-10"
+            return (
+              <div>
+                {/* Bar Plot Area (Fixed h-60 = 240px) with Target Dashed Line aligned to 84% bar scale */}
+                <div
+                  className={`h-60 flex items-end ${
+                    isDenseBars ? 'gap-[2px] sm:gap-[3px]' : 'gap-2 sm:gap-3'
+                  } px-1 relative`}
                 >
-                  {/* Floating Pop-up Tooltip */}
-                  {isTooltipOpen && (
+                  {/* Unified Dashed Horizontal Target Line with exact step count */}
+                  {chartBars.length > 0 && referenceTarget > 0 && (
                     <div
-                      role="tooltip"
-                      className={`absolute bottom-[calc(100%+10px)] ${tooltipAlignClass} z-40 w-56 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-2xl px-3 py-2.5 text-left`}
+                      style={{ bottom: `${targetLinePct}%` }}
+                      className="absolute inset-x-1 border-t border-dashed border-brand-amber/65 pointer-events-none z-20"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold font-mono text-ink-gold truncate">
-                          {bar.fullLabel}
-                        </span>
-                        <span
-                          className={`text-[10px] font-mono font-bold shrink-0 ${
-                            bar.isFrozen
-                              ? 'text-brand-cyan'
-                              : bar.passed
-                              ? 'text-brand-green'
-                              : 'text-ink-muted'
-                          }`}
-                        >
-                          {bar.isFrozen ? '❄️ Đóng băng' : bar.passed ? 'PASS' : `${pctOfTarget}%`}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
-                        {bar.steps.toLocaleString()} / {bar.target.toLocaleString()} bước
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
-                        <span className="text-ink-muted">{pctOfTarget}% mục tiêu</span>
-                        <span className="font-bold text-brand-amber">+{bar.pts} PTS</span>
-                      </div>
-                      {bar.drillAction && (
-                        <div className="mt-1.5 pt-1.5 border-t border-line text-[10px] text-brand-cyan font-medium">
-                          👆 Nhấn đúp (double-click) để xem chi tiết bên trong
-                        </div>
-                      )}
+                      <span className="absolute right-0 -top-5 text-[10px] sm:text-[11px] font-mono font-bold tabular-nums text-ink-gold bg-surface-card/95 border border-brand-amber/35 px-1.5 py-0.5 rounded-md shadow-xs whitespace-nowrap">
+                        🎯 Mục tiêu: {referenceTarget.toLocaleString('vi-VN')} bước
+                      </span>
                     </div>
                   )}
 
-                  <div className="w-full h-full relative flex items-end justify-center">
-                    <div
-                      style={{
-                        height: `${heightPct}%`,
-                        backgroundColor: barFillColor,
-                        opacity: !hasSteps
-                          ? 0.45
-                          : bar.isCurrent || isTooltipOpen || isSelected
-                          ? 1
-                          : bar.passed
-                          ? 0.92
-                          : 0.65,
-                      }}
-                      className={`w-full ${
-                        isDenseBars ? 'max-w-[14px] rounded-t-[3px]' : 'max-w-[44px] rounded-t-lg'
-                      } transition-all duration-200 ${
-                        isTooltipOpen
-                          ? 'ring-2 ring-ink scale-[1.03]'
-                          : bar.isCurrent
-                          ? 'ring-1 ring-ink-gold'
-                          : 'group-hover:opacity-100'
-                      }`}
-                    />
-                  </div>
-                  <span
-                    className={`mt-2 text-[10px] sm:text-[11px] font-mono tabular-nums truncate max-w-full ${
-                      !showTick
-                        ? 'opacity-0 select-none'
-                        : isTooltipOpen
-                        ? 'text-brand-cyan font-bold'
-                        : bar.isCurrent
-                        ? 'text-ink-gold font-bold'
-                        : 'text-ink-muted'
-                    }`}
-                  >
-                    {bar.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  {chartBars.map((bar, idx) => {
+                    const hasSteps = bar.steps > 0;
+                    const rawHeightPct = Math.round((bar.steps / maxBarVal) * 84);
+                    const heightPct = hasSteps ? Math.max(5, Math.min(86, rawHeightPct)) : 2;
+                    const pctOfTarget =
+                      bar.target > 0 ? Math.round((bar.steps / bar.target) * 100) : 0;
+                    const isSelected = activeBar?.key === bar.key;
+                    const isTooltipOpen = activeTooltipIdx === idx;
+                    const topStepsLabel = formatBarTopSteps(bar.steps, chartBars.length);
+
+                    const barFillColor = bar.isFrozen
+                      ? '#00ADE3'
+                      : !hasSteps
+                      ? theme === 'light'
+                        ? '#CBD5E1'
+                        : '#2B3140'
+                      : userBarColor;
+
+                    const ratioPos = chartBars.length > 1 ? idx / (chartBars.length - 1) : 0.5;
+                    const tooltipAlignClass =
+                      ratioPos < 0.22
+                        ? 'left-0 translate-x-0'
+                        : ratioPos > 0.78
+                        ? 'right-0 translate-x-0'
+                        : 'left-1/2 -translate-x-1/2';
+
+                    return (
+                      <button
+                        key={bar.key}
+                        type="button"
+                        data-progress-chart-bar
+                        onMouseEnter={() => {
+                          if (pinnedTooltipIndex === null) setHoveredIndex(idx);
+                        }}
+                        onClick={() => handleBarInteraction(bar, idx)}
+                        onDoubleClick={() => {
+                          if (bar.drillAction) bar.drillAction();
+                        }}
+                        className="relative flex-1 min-w-0 h-full flex flex-col items-center justify-end group cursor-pointer focus-visible:outline-none select-none z-10"
+                      >
+                        {/* Floating Pop-up Tooltip */}
+                        {isTooltipOpen && (
+                          <div
+                            role="tooltip"
+                            className={`absolute bottom-[calc(100%+10px)] ${tooltipAlignClass} z-40 w-56 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-2xl px-3 py-2.5 text-left`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold font-mono text-ink-gold truncate">
+                                {bar.fullLabel}
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono font-bold shrink-0 ${
+                                  bar.isFrozen
+                                    ? 'text-brand-cyan'
+                                    : bar.passed
+                                    ? 'text-brand-green'
+                                    : 'text-ink-muted'
+                                }`}
+                              >
+                                {bar.isFrozen ? '❄️ Đóng băng' : bar.passed ? 'PASS' : `${pctOfTarget}%`}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-body">
+                              {bar.steps.toLocaleString()} / {bar.target.toLocaleString()} bước
+                            </div>
+                            <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                              <span className="text-ink-muted">{pctOfTarget}% mục tiêu</span>
+                              <span className="font-bold text-brand-amber">+{bar.pts} PTS</span>
+                            </div>
+                            {bar.drillAction && (
+                              <div className="mt-1.5 pt-1.5 border-t border-line text-[10px] text-brand-cyan font-medium">
+                                👆 Nhấn đúp (double-click) để xem chi tiết bên trong
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Direct step count label perched right above bar top */}
+                        {topStepsLabel && (
+                          <span
+                            className={`mb-1 font-mono tabular-nums leading-none whitespace-nowrap ${
+                              isDenseBars
+                                ? 'text-[8px] sm:text-[9px] tracking-tighter'
+                                : chartBars.length > 7
+                                ? 'text-[9px] sm:text-[10px]'
+                                : 'text-[10px] sm:text-[11px]'
+                            } ${
+                              bar.isFrozen
+                                ? 'text-brand-cyan font-bold'
+                                : isTooltipOpen || bar.isCurrent
+                                ? 'text-ink-gold font-bold'
+                                : hasSteps
+                                ? 'text-ink-body font-semibold'
+                                : 'text-ink-faint'
+                            }`}
+                          >
+                            {bar.isFrozen && !hasSteps ? '❄️' : topStepsLabel}
+                          </span>
+                        )}
+
+                        <div
+                          style={{
+                            height: `${heightPct}%`,
+                            backgroundColor: barFillColor,
+                            opacity: !hasSteps
+                              ? 0.45
+                              : bar.isCurrent || isTooltipOpen || isSelected
+                              ? 1
+                              : bar.passed
+                              ? 0.92
+                              : 0.65,
+                          }}
+                          className={`w-full ${
+                            isDenseBars ? 'max-w-[14px] rounded-t-[3px]' : 'max-w-[44px] rounded-t-lg'
+                          } transition-all duration-200 ${
+                            isTooltipOpen
+                              ? 'ring-2 ring-ink scale-[1.03]'
+                              : bar.isCurrent
+                              ? 'ring-1 ring-ink-gold'
+                              : 'group-hover:opacity-100'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* X-Axis Labels Row (cleanly separated below the plot baseline) */}
+                <div
+                  className={`mt-2 flex items-center ${
+                    isDenseBars ? 'gap-[2px] sm:gap-[3px]' : 'gap-2 sm:gap-3'
+                  } px-1`}
+                >
+                  {chartBars.map((bar, idx) => {
+                    const isTooltipOpen = activeTooltipIdx === idx;
+                    const showTick = shouldShowTickLabel(idx, chartBars.length, bar.isCurrent);
+                    return (
+                      <div key={`${bar.key}-tick`} className="flex-1 min-w-0 text-center">
+                        <span
+                          className={`block text-[10px] sm:text-[11px] font-mono tabular-nums truncate ${
+                            !showTick
+                              ? 'opacity-0 select-none'
+                              : isTooltipOpen
+                              ? 'text-brand-cyan font-bold'
+                              : bar.isCurrent
+                              ? 'text-ink-gold font-bold'
+                              : 'text-ink-muted'
+                          }`}
+                        >
+                          {bar.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <p className="mt-2.5 text-[11px] text-ink-muted">

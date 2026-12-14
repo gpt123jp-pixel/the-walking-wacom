@@ -1,5 +1,5 @@
 import { OcrDateStatus, OcrDeviceType, OcrVerificationResult } from '../types/wacom';
-import { cropCenterWatchFace, releaseCanvas } from './scoring';
+import { cropCenterWatchFace, getPreviousDateKey, releaseCanvas } from './scoring';
 
 export const AI_DISCONNECTED_PREFIX = '⚠️ Mất kết nối AI';
 
@@ -347,31 +347,62 @@ function classifyLocalScreenshotType(
 }
 
 /**
- * Local Rule 3: Match visible date / "Hôm nay" / "Today" / DD/MM / DD-MM / "DD thg MM" / "Mon DD"
- * against todayDate (YYYY-MM-DD in TP. Bắc Ninh GMT+7).
+ * Local Rule 3: Match visible date / "Hôm nay" / "Today" / "Hôm qua" / "Yesterday" /
+ * YYYY-MM-DD / DD/MM / MM/DD / "DD thg MM" / "Mon DD" against BOTH todayDate and yesterdayDate (GMT+7).
  */
 function detectDateFromAppText(
   normalizedLower: string,
   todayDate: string
-): { detectedDateText: string; dateStatus: OcrDateStatus } {
-  const [, monthStr, dayStr] = todayDate.split('-');
-  const todayMonth = Number(monthStr);
-  const todayDay = Number(dayStr);
+): {
+  detectedDateText: string;
+  dateStatus: OcrDateStatus;
+  targetLogDate?: string;
+  matchedDay?: 'today' | 'yesterday';
+} {
+  const yesterdayDate = getPreviousDateKey(todayDate);
+  const [tYearStr, tMonthStr, tDayStr] = todayDate.split('-');
+  const todayYear = Number(tYearStr);
+  const todayMonth = Number(tMonthStr);
+  const todayDay = Number(tDayStr);
 
-  // Match "Hôm nay" (including common Tesseract 'eng' OCR diacritic variants like Hém/H6m nay) & "Today"
+  const [yYearStr, yMonthStr, yDayStr] = yesterdayDate.split('-');
+  const yYear = Number(yYearStr);
+  const yMonth = Number(yMonthStr);
+  const yDay = Number(yDayStr);
+
+  const matchDayMonth = (
+    d: number,
+    m: number,
+    y?: number
+  ): { status: OcrDateStatus; matchedDay?: 'today' | 'yesterday'; targetLogDate?: string } => {
+    if (d === todayDay && m === todayMonth && (!y || y === todayYear)) {
+      return { status: 'MATCH', matchedDay: 'today', targetLogDate: todayDate };
+    }
+    if (d === yDay && m === yMonth && (!y || y === yYear)) {
+      return { status: 'MATCH', matchedDay: 'yesterday', targetLogDate: yesterdayDate };
+    }
+    return { status: 'MISMATCH' };
+  };
+
+  // Match "Hôm nay" (including Tesseract 'eng' OCR diacritic variants like Hém/H6m nay) & "Today"
   if (/\b(h[o0e6au]m\s+nay|today)\b/.test(normalizedLower)) {
     const isTodayEn = /\btoday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+nay\b/.test(normalizedLower);
     return {
       detectedDateText: isTodayEn ? 'Today' : 'Hôm nay',
       dateStatus: 'MATCH',
+      matchedDay: 'today',
+      targetLogDate: todayDate,
     };
   }
+  // Match "Hôm qua" & "Yesterday" -> VALID 1-day backfill!
   if (/\b(h[o0e6au]m\s+qua|yesterday)\b/.test(normalizedLower)) {
     const isYesterdayEn =
       /\byesterday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+qua\b/.test(normalizedLower);
     return {
       detectedDateText: isYesterdayEn ? 'Yesterday' : 'Hôm qua',
-      dateStatus: 'MISMATCH',
+      dateStatus: 'MATCH',
+      matchedDay: 'yesterday',
+      targetLogDate: yesterdayDate,
     };
   }
 
@@ -381,15 +412,35 @@ function detectDateFromAppText(
     .replace(/\d{1,3}[.,]\d{3}\s*\/\s*\d{1,3}[.,]\d{3}/g, ' ')
     .replace(/\b\d{3,6}\s*\/\s*\d{3,6}\b/g, ' ');
 
+  // ISO format: YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = /\b(20\d{2})[/-](\d{1,2})[/-](\d{1,2})\b/.exec(withoutMetrics);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
+      const res = matchDayMonth(d, m, y);
+      return {
+        detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
+        dateStatus: res.status,
+        matchedDay: res.matchedDay,
+        targetLogDate: res.targetLogDate,
+      };
+    }
+  }
+
   // Vietnamese: "10 thg 12", "10 thang 12" (plus OCR typo "th9" / "thq")
   const viDateMatch = /(\d{1,2})\s*(?:th[gq9]|thang)\s*(\d{1,2})/.exec(withoutMetrics);
   if (viDateMatch) {
     const d = Number(viDateMatch[1]);
     const m = Number(viDateMatch[2]);
     if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
+      const res = matchDayMonth(d, m);
       return {
-        detectedDateText: `${d} thg ${m}`,
-        dateStatus: d === todayDay && m === todayMonth ? 'MATCH' : 'MISMATCH',
+        detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
+        dateStatus: res.status,
+        matchedDay: res.matchedDay,
+        targetLogDate: res.targetLogDate,
       };
     }
   }
@@ -418,9 +469,12 @@ function detectDateFromAppText(
       const d = Number(enMatch[1]);
       const m = mIdx + 1;
       if (d >= 1 && d <= 31) {
+        const res = matchDayMonth(d, m);
         return {
           detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
-          dateStatus: d === todayDay && m === todayMonth ? 'MATCH' : 'MISMATCH',
+          dateStatus: res.status,
+          matchedDay: res.matchedDay,
+          targetLogDate: res.targetLogDate,
         };
       }
     }
@@ -433,12 +487,17 @@ function detectDateFromAppText(
   if (sepMatch) {
     const a = Number(sepMatch[1]);
     const b = Number(sepMatch[2]);
+    const rawYear = sepMatch[3] ? Number(sepMatch[3]) : undefined;
+    const normYear = rawYear && rawYear < 100 ? 2000 + rawYear : rawYear;
     if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && (a <= 12 || b <= 12)) {
-      const isMatch =
-        (a === todayDay && b === todayMonth) || (a === todayMonth && b === todayDay);
+      const asDM = matchDayMonth(a, b, normYear);
+      const asMD = matchDayMonth(b, a, normYear);
+      const best = asDM.status === 'MATCH' ? asDM : asMD.status === 'MATCH' ? asMD : asDM;
       return {
         detectedDateText: `${sepMatch[1]}/${sepMatch[2]}`,
-        dateStatus: isMatch ? 'MATCH' : 'MISMATCH',
+        dateStatus: best.status,
+        matchedDay: best.matchedDay,
+        targetLogDate: best.targetLogDate,
       };
     }
   }
@@ -727,7 +786,10 @@ async function runLocalAppScreenshotOcr(params: {
       return { result: null, classifiedAs: 'app_screenshot' };
     }
 
-    const { detectedDateText, dateStatus } = detectDateFromAppText(normalizedLower, params.todayDate);
+    const { detectedDateText, dateStatus, targetLogDate, matchedDay } = detectDateFromAppText(
+      normalizedLower,
+      params.todayDate
+    );
 
     return {
       classifiedAs: 'app_screenshot',
@@ -736,6 +798,8 @@ async function runLocalAppScreenshotOcr(params: {
         steps,
         detectedDateText,
         dateStatus,
+        ...(targetLogDate ? { targetLogDate } : {}),
+        ...(matchedDay ? { matchedDay } : {}),
         confidence: 0.8,
         source: 'tesseract',
         aiUnavailable: false,
@@ -747,7 +811,11 @@ async function runLocalAppScreenshotOcr(params: {
   }
 }
 
-function parseGeminiOcrData(data: Partial<OcrVerificationResult>): OcrVerificationResult {
+function parseGeminiOcrData(
+  data: Partial<OcrVerificationResult>,
+  todayDate: string
+): OcrVerificationResult {
+  const yesterdayDate = getPreviousDateKey(todayDate);
   const deviceType: OcrDeviceType =
     data.deviceType === 'watch_photo' || data.deviceType === 'app_screenshot'
       ? data.deviceType
@@ -758,7 +826,7 @@ function parseGeminiOcrData(data: Partial<OcrVerificationResult>): OcrVerificati
       ? Math.round(data.steps)
       : null;
 
-  const dateStatus: OcrDateStatus =
+  let dateStatus: OcrDateStatus =
     data.dateStatus === 'MATCH' ||
     data.dateStatus === 'MISMATCH' ||
     data.dateStatus === 'UNREADABLE'
@@ -767,6 +835,36 @@ function parseGeminiOcrData(data: Partial<OcrVerificationResult>): OcrVerificati
 
   const detectedDateText =
     typeof data.detectedDateText === 'string' ? data.detectedDateText.trim() : '';
+
+  let matchedDay: 'today' | 'yesterday' | undefined =
+    data.matchedDay === 'today' || data.matchedDay === 'yesterday'
+      ? data.matchedDay
+      : data.targetLogDate === yesterdayDate
+      ? 'yesterday'
+      : data.targetLogDate === todayDate
+      ? 'today'
+      : dateStatus === 'MATCH'
+      ? 'today'
+      : undefined;
+
+  // Client safety re-check on detectedDateText so yesterday labels are always recognized
+  if (detectedDateText && dateStatus !== 'MATCH') {
+    const localCheck = detectDateFromAppText(
+      stripDiacritics(detectedDateText).toLowerCase(),
+      todayDate
+    );
+    if (localCheck.dateStatus === 'MATCH' && localCheck.matchedDay) {
+      dateStatus = 'MATCH';
+      matchedDay = localCheck.matchedDay;
+    }
+  }
+
+  const targetLogDate =
+    dateStatus === 'MATCH'
+      ? matchedDay === 'yesterday'
+        ? yesterdayDate
+        : todayDate
+      : undefined;
 
   const confidence =
     typeof data.confidence === 'number' && Number.isFinite(data.confidence)
@@ -778,6 +876,8 @@ function parseGeminiOcrData(data: Partial<OcrVerificationResult>): OcrVerificati
     steps,
     detectedDateText,
     dateStatus,
+    ...(targetLogDate ? { targetLogDate } : {}),
+    ...(dateStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
     confidence,
     source: 'gemini',
     aiUnavailable: false,
@@ -829,7 +929,7 @@ async function executeVerificationFlow(params: {
     const attemptResult = await callGeminiWithSilentRetry(params);
 
     if (attemptResult.ok && attemptResult.data) {
-      const firstResult = parseGeminiOcrData(attemptResult.data);
+      const firstResult = parseGeminiOcrData(attemptResult.data, params.todayDate);
 
       // AUTO-ZOOM PASS 2 (Smartwatch Center 65% Crop):
       // If Pass 1 returns steps: null on a smartwatch photo (or camera aspect ratio < 1.38),
@@ -850,7 +950,7 @@ async function executeVerificationFlow(params: {
               timezone: params.timezone,
             });
             if (zoomAttempt.ok && zoomAttempt.data) {
-              const zoomedResult = parseGeminiOcrData(zoomAttempt.data);
+              const zoomedResult = parseGeminiOcrData(zoomAttempt.data, params.todayDate);
               if (zoomedResult.steps !== null && zoomedResult.steps > 0) {
                 const useZoomDate = zoomedResult.dateStatus !== 'UNREADABLE';
                 return {
@@ -860,6 +960,10 @@ async function executeVerificationFlow(params: {
                     ? zoomedResult.detectedDateText
                     : firstResult.detectedDateText,
                   dateStatus: useZoomDate ? zoomedResult.dateStatus : firstResult.dateStatus,
+                  targetLogDate: useZoomDate
+                    ? zoomedResult.targetLogDate
+                    : firstResult.targetLogDate,
+                  matchedDay: useZoomDate ? zoomedResult.matchedDay : firstResult.matchedDay,
                 };
               }
             }

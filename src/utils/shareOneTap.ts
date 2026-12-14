@@ -1002,20 +1002,32 @@ export async function buildPersonalChartCanvas(params: {
   const plotH = plotBottom - plotTop;
   const dense = shown.length > 14;
 
-  // Target dashed line
+  // Target dashed line + exact target steps label
   if (shown.length > 0) {
     const refTarget = shown[0].target;
     const targetY = plotBottom - Math.min(plotH, Math.round((refTarget / maxVal) * plotH));
     ctx.save();
     ctx.setLineDash([7, 5]);
     ctx.strokeStyle = pal.amber;
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.65;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(chartX + 28, targetY);
     ctx.lineTo(chartX + chartW - 28, targetY);
     ctx.stroke();
     ctx.restore();
+
+    if (refTarget > 0) {
+      ctx.fillStyle = pal.inkGold;
+      ctx.font = '700 17px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `🎯 Mục tiêu: ${refTarget.toLocaleString('vi-VN')} bước`,
+        chartX + chartW - 28,
+        Math.max(chartY + 28, targetY - 10)
+      );
+      ctx.textAlign = 'left';
+    }
   }
 
   if (shown.length > 0) {
@@ -1041,11 +1053,22 @@ export async function buildPersonalChartCanvas(params: {
         ctx.fillStyle = pal.inkBody;
         ctx.font = '700 16px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(
-          b.steps >= 1000 ? `${(b.steps / 1000).toFixed(1)}k` : String(b.steps),
-          cx,
-          barTop - 10
-        );
+        const labelVal =
+          shown.length <= 7
+            ? b.steps.toLocaleString('vi-VN')
+            : b.steps >= 10000
+            ? `${(b.steps / 1000).toFixed(1).replace(/\.0$/, '')}k`
+            : b.steps.toLocaleString('vi-VN');
+        ctx.fillText(labelVal, cx, barTop - 10);
+      } else if (hasSteps && shown.length <= 31) {
+        ctx.fillStyle = pal.inkBody;
+        ctx.font = '600 11px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const compactVal =
+          b.steps >= 1000
+            ? `${(b.steps / 1000).toFixed(1).replace(/\.0$/, '')}k`
+            : String(b.steps);
+        ctx.fillText(compactVal, cx, barTop - 6);
       }
 
       const showX =

@@ -124,8 +124,11 @@ import {
   calculateMemberTodayBreakdown,
   evaluateEarnedBadgeIds,
   fetchBacNinhWeather,
+  formatDateKeyDM,
+  getISOWeekInfo,
   getLocalTimeInfo,
   getMemberTotalPts,
+  getPreviousDateKey,
   getTodayTargetSteps,
   getWeeklyEditStatus,
   isMemberFrozenOnDate,
@@ -738,7 +741,7 @@ export default function App() {
     }
   };
 
-  // Idempotent Step Submission via Firestore runTransaction
+  // Idempotent Step Submission via Firestore runTransaction (supports Today & 1-Day Yesterday Backfill)
   const handleSubmitSteps = async (payload: StepSubmissionPayload) => {
     if (!activeMember) return;
     const {
@@ -749,7 +752,74 @@ export default function App() {
       ocrDateStatus,
       ocrDateText,
       isManualEdited,
+      targetLogDate,
+      isYesterdayBackfill,
     } = payload;
+
+    const yesterdayKey = getPreviousDateKey(localTime.dateKey);
+    const isBackfill = Boolean(isYesterdayBackfill && targetLogDate === yesterdayKey);
+
+    if (isBackfill) {
+      const target = getTodayTargetSteps(activeMember, weather);
+      const percent = target > 0 ? Math.round((steps / target) * 100) : 0;
+      const [y, m, d] = yesterdayKey.split('-').map(Number);
+      const yesterdayIsoWeek = getISOWeekInfo(new Date(y, m - 1, d)).isoWeek;
+
+      const backfillBreakdown = calculateMemberTodayBreakdown(
+        activeMember,
+        weather,
+        0,
+        steps,
+        23,
+        0,
+        yesterdayKey
+      );
+
+      try {
+        const txRes = await submitStepsToFirestore({
+          member: activeMember,
+          logDate: yesterdayKey,
+          isoWeek: yesterdayIsoWeek,
+          steps,
+          targetSteps: target,
+          pctAchieved: percent,
+          ptsEarned: backfillBreakdown.totalTodayPts,
+          submittedHour: 23,
+          proofImageUrl: proofImage,
+          proofSizeKB,
+          isDateVerified,
+          ocrDateStatus,
+          ocrDateText,
+          isManualEdited,
+          isYesterdayBackfill: true,
+          todayDateKey: localTime.dateKey,
+          penaltyApplied: false,
+          newlyUnlockedBadges: [],
+          nextUnlockedBadgeIds: activeMember.unlockedBadgeIds,
+        });
+
+        const dmLabel = formatDateKeyDM(yesterdayKey);
+        const refundNote = txRes.penaltyRefundPts > 0 ? ' · Hoàn +5 PTS phạt nghỉ!' : '';
+        const streakNote =
+          txRes.nextStreak > activeMember.streakDays ? ` · Nối Streak ${txRes.nextStreak} ngày!` : '';
+        const deltaNote =
+          txRes.ptsDelta > 0
+            ? ` (+${txRes.ptsDelta} PTS)`
+            : txRes.ptsDelta === 0
+            ? ' (Đã chống cộng trùng điểm)'
+            : '';
+
+        showToast(
+          `⏪ Đã nộp bù ${dmLabel}: ${steps.toLocaleString()} bước (${percent}%)${deltaNote}${streakNote}${refundNote}`
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? `Lỗi nộp bù Firestore: ${err.message}` : 'Lỗi đồng bộ nộp bù Cloud Firestore'
+        );
+      }
+      return;
+    }
+
     const submittedHour = localTime.hour;
     const nowIso = new Date().toISOString();
 
@@ -848,6 +918,7 @@ export default function App() {
         ocrDateStatus,
         ocrDateText,
         isManualEdited,
+        penaltyApplied: breakdown.penaltyPts < 0,
         newlyUnlockedBadges: newlyUnlocked,
         nextUnlockedBadgeIds: nextBadgeIds,
       });

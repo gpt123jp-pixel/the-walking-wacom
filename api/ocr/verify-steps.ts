@@ -24,6 +24,8 @@ interface OcrVerifyResponse {
   steps: number | null;
   detectedDateText: string;
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  targetLogDate?: string;
+  matchedDay?: 'today' | 'yesterday';
   confidence: number;
 }
 
@@ -35,6 +37,7 @@ interface RawGeminiOcrPayload {
   steps?: number | null;
   detectedDateText?: string;
   dateStatus?: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  matchedDay?: 'today' | 'yesterday' | 'other' | 'unknown';
   confidence?: number;
 }
 
@@ -181,7 +184,18 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const todayYear = Number(yearStr);
     const todayMonth = Number(monthStr);
     const todayDay = Number(dayStr);
-    const dow = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay)).getUTCDay();
+    const todayUtc = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay));
+    const dow = todayUtc.getUTCDay();
+
+    const yesterdayUtc = new Date(todayUtc.getTime() - 86400000);
+    const yYear = yesterdayUtc.getUTCFullYear();
+    const yMonth = yesterdayUtc.getUTCMonth() + 1;
+    const yDay = yesterdayUtc.getUTCDate();
+    const yYearStr = String(yYear);
+    const yMonthStr = String(yMonth).padStart(2, '0');
+    const yDayStr = String(yDay).padStart(2, '0');
+    const yesterdayDate = `${yYearStr}-${yMonthStr}-${yDayStr}`;
+    const yDow = yesterdayUtc.getUTCDay();
 
     const enWeekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
     const enMonths = [
@@ -208,29 +222,43 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const jaWeekday = jaWeekdays[dow];
     const zhWeekday = zhWeekdays[dow];
 
+    const yViWeekdayFull = yDow === 0 ? 'Chủ Nhật' : `Thứ ${yDow + 1}`;
+    const yViWeekdayShort = yDow === 0 ? 'CN' : `T${yDow + 1}`;
+    const yViWeekdayAlt = yDow === 0 ? 'CN' : `Th ${yDow + 1}`;
+    const yEnWeekday = enWeekdays[yDow];
+    const yEnMonth = enMonths[yMonth - 1] || '';
+    const yJaWeekday = jaWeekdays[yDow];
+    const yZhWeekday = zhWeekdays[yDow];
+
     const dmy = `${dayStr}/${monthStr}/${yearStr}`;
     const dm = `${dayStr}/${monthStr}`;
     const md = `${monthStr}/${dayStr}`;
+
+    const ydmy = `${yDayStr}/${yMonthStr}/${yYearStr}`;
+    const ydm = `${yDayStr}/${yMonthStr}`;
+    const ymd = `${yMonthStr}/${yDayStr}`;
 
     const systemInstruction = [
       'You are a precision Visual OCR & Anti-Cheat Verifier for "The Walking Wacom", a corporate step challenge app.',
       'Your #1 rule: NEVER merge or concatenate digits from separate UI elements (such as combining date digits "Thứ 4 9" + digital clock "19:14" into a fake number like 49149).',
       'First classify whether the image is a physical smartwatch/fitness-band photo ("watch_photo") or a mobile fitness app screenshot ("app_screenshot").',
-      'Then visually isolate the exact single daily step count number and verify the visible date against today.',
+      'Then visually isolate the exact single daily step count number and verify the visible date against BOTH today AND yesterday (1-day backfill is allowed).',
       'Return ONLY valid JSON matching the required schema.',
     ].join('\n');
 
     const prompt = [
-      `TODAY'S EXACT LOCAL DATE (${timezone}, TP. Bắc Ninh GMT+7):`,
-      `- ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
-      `- Vietnamese watch/app formats: "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}"`,
-      `- English / International formats: "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}"`,
-      `- Japanese / Chinese formats: "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
+      `ALLOWED VALID LOCAL DATES (${timezone}, TP. Bắc Ninh GMT+7) — BOTH TODAY AND YESTERDAY ARE VALID (dateStatus="MATCH"):`,
+      `1) TODAY (matchedDay="today", targetLogDate="${todayDate}"):`,
+      `   - ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
+      `   - Labels: "Hôm nay", "Today", "今日", "今天", "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}", "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
+      `2) YESTERDAY — 1-DAY BACKFILL ALLOWED (matchedDay="yesterday", targetLogDate="${yesterdayDate}"):`,
+      `   - ISO: ${yesterdayDate} | DD/MM/YYYY: ${ydmy} | DD/MM: ${ydm} | MM/DD: ${ymd} | D/M: ${yDay}/${yMonth} | M/D: ${yMonth}/${yDay}`,
+      `   - Labels: "Hôm qua", "Yesterday", "昨日", "昨天", "${yDay} thg ${yMonth}", "${yViWeekdayFull} ${yDay}", "${yViWeekdayShort} ${yDay}", "${yViWeekdayAlt}", "${ydm} ${yViWeekdayShort}", "${ymd} ${yEnWeekday}", "${yEnWeekday} ${yDay}", "${yEnMonth} ${yDay}", "${yDay} ${yEnMonth}", "${yDay}日 ${yJaWeekday}", "${yMonth}月${yDay}日", "${yZhWeekday} ${yDay}"`,
       '',
       'CASE 1 — PHYSICAL SMARTWATCH / FITNESS BAND PHOTO (deviceType="watch_photo"):',
       '- Isolate watch dial only (including round/square dials on colorful, blue/purple/magenta galaxy, gradient, or custom photo wallpapers). Ignore wrist, skin, background.',
       '- Record clock time in "detectedClockTime" (horizontal "06:48", "19:14", "19 14 00" or 2-line stacked Mi Band clock "20"/"47") and NEVER use or merge its digits into "steps".',
-      '- Date text ("12/10" [MM/DD = 10/12], "10/12", "Thứ 4 9", "T4 9", "12/09 WED", "Dec 10") is strictly for "detectedDateText"/"dateStatus". NEVER merge date + clock digits into steps.',
+      '- Date text ("12/10" [MM/DD = 10/12], "10/12", "Thứ 4 9", "T4 9", "12/09 WED", "Dec 10") is strictly for "detectedDateText"/"dateStatus"/"matchedDay". NEVER merge date + clock digits into steps.',
       '- Carefully scan the entire dial (especially bottom arc / lower half) for the footprint (👣 — double footprints) or shoe (👟) icon and extract the exact integer immediately to its RIGHT or directly BELOW it, even when glued with no space/comma over a colorful background (e.g. "👣6517" -> 6517, "👣5,280" -> 5280, "👣3621" -> 3621).',
       '- Strictly IGNORE Heart Rate (❤️88, 🤍88, 91 bpm), Battery/Goal % (🔋90%, 90%, 95%), VO2, temp, kcal, distance.',
       '',
@@ -241,10 +269,12 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       '- Apple Health: pick primary number under "TỔNG"/"TOTAL" (3.387). Ignore "Điểm nổi bật"/"Highlights" averages (2.038) and sub-sessions.',
       '- Strictly ignore km, m, kcal, Calo ("1.232" above "Calo"), phút, %, bpm, chart Y-axis ticks (6k, 4,5k, 3k).',
       '',
-      'CASE 3 — DATE VERIFICATION:',
+      'CASE 3 — DATE VERIFICATION (TODAY & YESTERDAY BOTH ACCEPTED):',
       '- NEVER misread "3.16 km" or "4,0 km" as a calendar date.',
-      '- "Hôm nay"/"Today"/"今日"/"今天" or matching watch/app date -> "MATCH".',
-      '- Clear different date or "Hôm qua"/"Yesterday" -> "MISMATCH". Otherwise -> "UNREADABLE".',
+      '- Matches TODAY ("Hôm nay"/"Today"/"今日"/"今天" or today date) -> dateStatus="MATCH", matchedDay="today".',
+      '- Matches YESTERDAY ("Hôm qua"/"Yesterday"/"昨日"/"昨天" or yesterday date) -> dateStatus="MATCH", matchedDay="yesterday".',
+      '- Older than yesterday (2+ days ago) or future date -> dateStatus="MISMATCH", matchedDay="other".',
+      '- No date/weekday indicator visible -> dateStatus="UNREADABLE", matchedDay="unknown".',
     ].join('\n');
 
     const responseSchema = {
@@ -263,6 +293,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
           type: Type.STRING,
           enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
         },
+        matchedDay: {
+          type: Type.STRING,
+          enum: ['today', 'yesterday', 'other', 'unknown'],
+        },
         confidence: { type: Type.NUMBER },
       },
       required: [
@@ -271,6 +305,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         'steps',
         'detectedDateText',
         'dateStatus',
+        'matchedDay',
         'confidence',
       ],
     };
@@ -419,12 +454,25 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         ? parsed.dateStatus
         : 'UNREADABLE';
 
+    let matchedDay: 'today' | 'yesterday' | undefined =
+      parsed.matchedDay === 'today' || parsed.matchedDay === 'yesterday'
+        ? parsed.matchedDay
+        : validStatus === 'MATCH'
+        ? 'today'
+        : undefined;
+
     const detectedDateText =
       typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
-    if (validStatus === 'UNREADABLE' && detectedDateText) {
+    if (detectedDateText) {
       const norm = detectedDateText.toLowerCase();
-      const matchesCompactWatchToday =
+      const matchesToday =
+        norm.includes('hôm nay') ||
+        norm.includes('hom nay') ||
+        norm.includes('today') ||
+        norm.includes('今日') ||
+        norm.includes('今天') ||
+        norm.includes(todayDate) ||
         norm.includes(`${todayDay}/${todayMonth}`) ||
         norm.includes(`${todayMonth}/${todayDay}`) ||
         norm.includes(dm) ||
@@ -436,10 +484,41 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         (norm.includes(viWeekdayFull.toLowerCase()) &&
           (norm.includes(String(todayDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
         (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
-      if (matchesCompactWatchToday) {
+
+      const matchesYesterday =
+        norm.includes('hôm qua') ||
+        norm.includes('hom qua') ||
+        norm.includes('yesterday') ||
+        norm.includes('昨日') ||
+        norm.includes('昨天') ||
+        norm.includes(yesterdayDate) ||
+        norm.includes(`${yDay}/${yMonth}`) ||
+        norm.includes(`${yMonth}/${yDay}`) ||
+        norm.includes(ydm) ||
+        norm.includes(ymd) ||
+        norm.includes(`${yDay} thg ${yMonth}`) ||
+        norm.includes(`${yMonth}月${yDay}日`) ||
+        (norm.includes(`${yDay}日`) && norm.includes(yJaWeekday)) ||
+        (norm.includes(yEnWeekday.toLowerCase()) && norm.includes(String(yDay))) ||
+        (norm.includes(yViWeekdayFull.toLowerCase()) &&
+          (norm.includes(String(yDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
+        (norm.includes(yViWeekdayShort.toLowerCase()) && norm.includes(String(yDay)));
+
+      if (matchesToday) {
         validStatus = 'MATCH';
+        matchedDay = 'today';
+      } else if (matchesYesterday) {
+        validStatus = 'MATCH';
+        matchedDay = 'yesterday';
       }
     }
+
+    const targetLogDate =
+      validStatus === 'MATCH'
+        ? matchedDay === 'yesterday'
+          ? yesterdayDate
+          : todayDate
+        : undefined;
 
     const validConfidence =
       typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
@@ -451,6 +530,8 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       steps: validSteps,
       detectedDateText,
       dateStatus: validStatus,
+      ...(targetLogDate ? { targetLogDate } : {}),
+      ...(validStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
       confidence: validConfidence,
     };
 

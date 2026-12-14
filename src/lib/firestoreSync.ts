@@ -50,7 +50,13 @@ import {
   MIN_BASE_STEPS,
   VALID_WACOM_CHART_HEXES,
 } from '../config/gameRules';
-import { calculateTodayTarget, getISOWeekInfo, TIER_CONFIGS } from '../utils/scoring';
+import {
+  calculateTodayTarget,
+  formatDateKeyDM,
+  getISOWeekInfo,
+  getPreviousDateKey,
+  TIER_CONFIGS,
+} from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -125,6 +131,8 @@ export interface FirestoreDailyLogDoc {
   ocrDateStatus?: OcrDateStatus;
   ocrDateText?: string;
   isManualEdited?: boolean;
+  penaltyApplied?: boolean;
+  penaltyRefunded?: boolean;
   createdAt?: unknown;
 }
 
@@ -1064,10 +1072,13 @@ export async function submitStepsToFirestore(params: {
   isManualEdited?: boolean;
   isAdminCorrection?: boolean;
   adminCorrectionMessage?: string;
+  isYesterdayBackfill?: boolean;
+  todayDateKey?: string;
+  penaltyApplied?: boolean;
   newlyUnlockedBadges: string[];
   nextUnlockedBadgeIds: string[];
-}): Promise<{ ptsDelta: number; totalPtsAfter: number }> {
-  if (!db) return { ptsDelta: 0, totalPtsAfter: 0 };
+}): Promise<{ ptsDelta: number; penaltyRefundPts: number; totalPtsAfter: number; nextStreak: number }> {
+  if (!db) return { ptsDelta: 0, penaltyRefundPts: 0, totalPtsAfter: 0, nextStreak: 0 };
   const {
     member,
     logDate,
@@ -1085,11 +1096,15 @@ export async function submitStepsToFirestore(params: {
     isManualEdited,
     isAdminCorrection,
     adminCorrectionMessage,
+    isYesterdayBackfill,
+    todayDateKey,
+    penaltyApplied,
     newlyUnlockedBadges,
     nextUnlockedBadgeIds,
   } = params;
 
   const safeLogDate = sanitizeDateKey(logDate, new Date().toISOString().slice(0, 10));
+  const safeTodayDateKey = todayDateKey ? sanitizeDateKey(todayDateKey, safeLogDate) : safeLogDate;
   const safeIsoWeek = sanitizeBoundedInt(isoWeek, 1, 53, 1);
   const safeSteps = sanitizeBoundedInt(steps, 0, MAX_DAILY_STEPS, 0);
   const safeTargetSteps = sanitizeBoundedInt(targetSteps, MIN_BASE_STEPS, MAX_DAILY_STEPS, 5000);
@@ -1102,21 +1117,59 @@ export async function submitStepsToFirestore(params: {
   const logRef = doc(db, 'dailyLogs', logId);
   const userRef = doc(db, 'users', member.id);
 
+  const getIsoWeekIdForKey = (dk: string): string => {
+    const [y, m, d] = dk.split('-').map(Number);
+    const info = getISOWeekInfo(new Date(y, m - 1, d));
+    return `${info.isoYear}-W${info.isoWeek}`;
+  };
+
   try {
     const txResult = await runTransaction(db, async (tx) => {
-      const [existingLogSnap, userSnap] = await Promise.all([tx.get(logRef), tx.get(userRef)]);
+      const dayBeforeYesterdayKey = getPreviousDateKey(safeLogDate);
+      const todayLogRef = doc(db, 'dailyLogs', `${member.id}_${safeTodayDateKey}`);
+      const dayBeforeLogRef = doc(db, 'dailyLogs', `${member.id}_${dayBeforeYesterdayKey}`);
+
+      const [existingLogSnap, userSnap, todayLogSnap, dayBeforeLogSnap] = isYesterdayBackfill
+        ? await Promise.all([
+            tx.get(logRef),
+            tx.get(userRef),
+            tx.get(todayLogRef),
+            tx.get(dayBeforeLogRef),
+          ])
+        : [...(await Promise.all([tx.get(logRef), tx.get(userRef)])), null, null];
+
       const existingLog = existingLogSnap.exists()
         ? (existingLogSnap.data() as FirestoreDailyLogDoc)
         : null;
       const existingUser = userSnap.exists() ? (userSnap.data() as FirestoreUserDoc) : null;
+      const todayLog =
+        todayLogSnap && todayLogSnap.exists()
+          ? (todayLogSnap.data() as FirestoreDailyLogDoc)
+          : null;
+      const dayBeforeLog =
+        dayBeforeLogSnap && dayBeforeLogSnap.exists()
+          ? (dayBeforeLogSnap.data() as FirestoreDailyLogDoc)
+          : null;
 
-      const previousPtsEarnedToday = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
+      const previousPtsEarnedForDate = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
       const previousPctAchieved = existingLog ? Number(existingLog.pctAchieved) || 0 : 0;
       const previousWasPassed = previousPctAchieved >= 100;
       const nowPassed = safePctAchieved >= 100;
 
-      // Exact idempotent delta — works for both upward updates and Admin downward corrections!
-      const ptsDelta = safePtsEarned - previousPtsEarnedToday;
+      // Exact idempotent delta — works for both upward updates, yesterday backfill, and Admin corrections!
+      const rawPtsDelta = safePtsEarned - previousPtsEarnedForDate;
+
+      // Yesterday backfill +5 PTS penalty recovery (idempotent via penaltyRefunded guard)
+      let penaltyRefundPts = 0;
+      const wasPenalizedForMissing = Boolean(
+        (existingUser && Number(existingUser.consecutiveMissedDays || 0) >= 2) ||
+          todayLog?.penaltyApplied === true
+      );
+      if (isYesterdayBackfill && safeSteps > 0 && !existingLog?.penaltyRefunded && wasPenalizedForMissing) {
+        penaltyRefundPts = 5;
+      }
+
+      const ptsDelta = rawPtsDelta + penaltyRefundPts;
 
       const currentTotalPts = existingUser ? Number(existingUser.totalPts) || 0 : member.baseCareerPts;
       const currentMonthlyPts = existingUser
@@ -1138,12 +1191,37 @@ export async function submitStepsToFirestore(params: {
 
       let nextStreak = currentStreak;
       let nextWeekPassDays = currentWeekPassDays;
-      if (nowPassed && !previousWasPassed) {
-        nextStreak = currentStreak + 1;
-        nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
-      } else if (isAdminCorrection && previousWasPassed && !nowPassed) {
-        nextStreak = Math.max(0, currentStreak - 1);
-        nextWeekPassDays = Math.max(0, currentWeekPassDays - 1);
+
+      if (isYesterdayBackfill) {
+        const sameIsoWeekAsToday =
+          getIsoWeekIdForKey(safeLogDate) === getIsoWeekIdForKey(safeTodayDateKey);
+        if (nowPassed && !previousWasPassed) {
+          const todayPassed = (Number(todayLog?.pctAchieved) || 0) >= 100;
+          const frozenDates = existingUser?.frozenDates || member.frozenDates || [];
+          const dayBeforePassed =
+            (Number(dayBeforeLog?.pctAchieved) || 0) >= 100 ||
+            frozenDates.includes(dayBeforeYesterdayKey);
+
+          if (currentStreak === 0) {
+            nextStreak = (dayBeforePassed ? 2 : 1) + (todayPassed ? 1 : 0);
+          } else if (todayPassed) {
+            nextStreak = Math.max(currentStreak + 1, (dayBeforePassed ? 2 : 1) + 1);
+          } else {
+            nextStreak = currentStreak + 1;
+          }
+
+          if (sameIsoWeekAsToday) {
+            nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
+          }
+        }
+      } else {
+        if (nowPassed && !previousWasPassed) {
+          nextStreak = currentStreak + 1;
+          nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
+        } else if (isAdminCorrection && previousWasPassed && !nowPassed) {
+          nextStreak = Math.max(0, currentStreak - 1);
+          nextWeekPassDays = Math.max(0, currentWeekPassDays - 1);
+        }
       }
 
       // If Admin corrects down an erroneously inflated single-day % (like 49,149 -> 3,621), fix bestSingleDayPct too
@@ -1171,10 +1249,17 @@ export async function submitStepsToFirestore(params: {
         ocrDateStatus: ocrDateStatus ?? existingLog?.ocrDateStatus,
         ocrDateText: ocrDateText ?? existingLog?.ocrDateText ?? '',
         isManualEdited: Boolean(isManualEdited),
+        penaltyApplied: isYesterdayBackfill ? false : Boolean(penaltyApplied),
+        penaltyRefunded: Boolean(existingLog?.penaltyRefunded || penaltyRefundPts > 0),
         createdAt: serverTimestamp(),
       };
 
       tx.set(logRef, logPayload, { merge: true });
+
+      if (isYesterdayBackfill && penaltyRefundPts > 0 && todayLog?.penaltyApplied) {
+        tx.set(todayLogRef, { penaltyApplied: false }, { merge: true });
+      }
+
       tx.set(
         userRef,
         {
@@ -1191,7 +1276,7 @@ export async function submitStepsToFirestore(params: {
         { merge: true }
       );
 
-      return { ptsDelta, totalPtsAfter: nextTotalPts };
+      return { ptsDelta, penaltyRefundPts, totalPtsAfter: nextTotalPts, nextStreak };
     });
 
     await addDoc(collection(db, 'activityFeed'), {
@@ -1200,10 +1285,14 @@ export async function submitStepsToFirestore(params: {
       eventType: 'step_update',
       message:
         adminCorrectionMessage ||
-        `${member.name} logged ${safeSteps.toLocaleString()} steps (${safePctAchieved}%)`,
+        (isYesterdayBackfill
+          ? `⏪ ${member.name} nộp bù ngày ${formatDateKeyDM(safeLogDate)}: ${safeSteps.toLocaleString()} bước (${safePctAchieved}%)${
+              txResult.penaltyRefundPts > 0 ? ' · Hoàn +5 PTS' : ''
+            }`
+          : `${member.name} logged ${safeSteps.toLocaleString()} steps (${safePctAchieved}%)`),
       steps: safeSteps,
       percent: safePctAchieved,
-      pts: safePtsEarned,
+      pts: safePtsEarned + txResult.penaltyRefundPts,
       imageUrl: proofImageUrl || '',
       isDateVerified: isDateVerified ?? true,
       ocrDateStatus,

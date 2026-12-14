@@ -40,9 +40,11 @@ import {
   calculateMemberTodayBreakdown,
   compressForAiVision,
   compressProofOrMomentFile,
+  formatDateKeyDM,
   formatJoinedDateDDMMYYYY,
   getDaysSinceJoined,
   getMemberTotalPts,
+  getPreviousDateKey,
   getTodayTargetSteps,
   isMemberFrozenOnDate,
   isRookieGracePeriod,
@@ -61,6 +63,8 @@ export interface StepSubmissionPayload {
   ocrDateStatus?: OcrDateStatus;
   ocrDateText?: string;
   isManualEdited?: boolean;
+  targetLogDate?: string;
+  isYesterdayBackfill?: boolean;
 }
 
 interface TodayTabProps {
@@ -98,6 +102,10 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   onOpenFreezeModal,
   onShare,
 }) => {
+  const yesterdayDateKey = getPreviousDateKey(localTime.dateKey);
+  const yesterdayDisplayDM = formatDateKeyDM(yesterdayDateKey);
+  const [selectedLogDay, setSelectedLogDay] = useState<'today' | 'yesterday'>('today');
+
   const [stepsInput, setStepsInput] = useState<string>(String(member.todaySteps || ''));
   const [proofPreview, setProofPreview] = useState<string | undefined>(member.todayProofImage);
   const [proofSizeKB, setProofSizeKB] = useState<number | undefined>(member.todayProofSizeKB);
@@ -112,6 +120,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
           dateStatus: member.todayOcrDateStatus,
           confidence: 0.9,
           source: 'gemini',
+          matchedDay: 'today',
+          targetLogDate: localTime.dateKey,
         }
       : null
   );
@@ -130,7 +140,14 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const pendingAiDataUrlRef = useRef<string | null>(null);
   const isScanningAiRef = useRef<boolean>(false);
 
+  // Reset selected day when switching member
   useEffect(() => {
+    setSelectedLogDay('today');
+  }, [member.id]);
+
+  // Sync today's saved cloud proof/steps only when viewing "today"
+  useEffect(() => {
+    if (selectedLogDay !== 'today') return;
     setStepsInput(String(member.todaySteps || ''));
     setProofPreview(member.todayProofImage);
     setProofSizeKB(member.todayProofSizeKB);
@@ -141,6 +158,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
         dateStatus: member.todayOcrDateStatus,
         confidence: 0.9,
         source: 'gemini',
+        matchedDay: 'today',
+        targetLogDate: localTime.dateKey,
       });
     } else {
       setOcrResult(null);
@@ -158,7 +177,44 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     member.todayProofSizeKB,
     member.todayOcrDateStatus,
     member.todayOcrDateText,
+    selectedLogDay,
+    localTime.dateKey,
   ]);
+
+  const handleSelectLogDay = (day: 'today' | 'yesterday') => {
+    if (day === selectedLogDay) return;
+    setSelectedLogDay(day);
+    // Only clear/restore cached today proof if user hasn't just scanned a fresh photo
+    if (ocrDetectedSteps === null && !pendingRawFileRef.current) {
+      if (day === 'yesterday') {
+        setStepsInput('');
+        setProofPreview(undefined);
+        setProofSizeKB(undefined);
+        setOcrResult(null);
+        setOcrFailedUnreadable(false);
+        setAnomalyConfirmed(false);
+      } else {
+        setStepsInput(String(member.todaySteps || ''));
+        setProofPreview(member.todayProofImage);
+        setProofSizeKB(member.todayProofSizeKB);
+        setOcrResult(
+          member.todayOcrDateStatus
+            ? {
+                steps: member.todaySteps || null,
+                detectedDateText: member.todayOcrDateText || '',
+                dateStatus: member.todayOcrDateStatus,
+                confidence: 0.9,
+                source: 'gemini',
+                matchedDay: 'today',
+                targetLogDate: localTime.dateKey,
+              }
+            : null
+        );
+        setOcrFailedUnreadable(false);
+        setAnomalyConfirmed(false);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!isLightboxOpen) return;
@@ -184,29 +240,32 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   );
 
   const isFrozenToday = isMemberFrozenOnDate(member, localTime.dateKey);
+  const isYesterdayMode = selectedLogDay === 'yesterday';
+  const activeTargetDateKey = isYesterdayMode ? yesterdayDateKey : localTime.dateKey;
 
-  // Preview breakdown for what the user is typing right now
+  // Preview breakdown for what the user is submitting right now (today or yesterday backfill)
   const draftPassed = parsedSteps >= todayTarget;
-  const projectedTeamPassRate =
-    teamTotalCount > 0
-      ? (teamPassedCount +
-          (!isFrozenToday
-            ? draftPassed && !liveBreakdown.passed
-              ? 1
-              : !draftPassed && liveBreakdown.passed
-              ? -1
-              : 0
-            : 0)) /
-        teamTotalCount
-      : 0;
+  const projectedTeamPassRate = isYesterdayMode
+    ? 0
+    : teamTotalCount > 0
+    ? (teamPassedCount +
+        (!isFrozenToday
+          ? draftPassed && !liveBreakdown.passed
+            ? 1
+            : !draftPassed && liveBreakdown.passed
+            ? -1
+            : 0
+          : 0)) /
+      teamTotalCount
+    : 0;
   const draftBreakdown = calculateMemberTodayBreakdown(
     member,
     weather,
     projectedTeamPassRate,
     parsedSteps,
-    localTime.hour,
+    isYesterdayMode ? 23 : localTime.hour,
     0,
-    localTime.dateKey
+    activeTargetDateKey
   );
 
   const isGoldenHourNow = localTime.hour < GOLDEN_HOUR_CUTOFF;
@@ -254,6 +313,12 @@ export const TodayTab: React.FC<TodayTabProps> = ({
         onStatusChange: (msg) => setOcrStatusText(msg),
       });
       setOcrResult(verification);
+      // Auto-switch target day toggle when AI detects Today vs Yesterday on the photo
+      if (verification.dateStatus === 'MATCH' && verification.matchedDay === 'yesterday') {
+        setSelectedLogDay('yesterday');
+      } else if (verification.dateStatus === 'MATCH' && verification.matchedDay === 'today') {
+        setSelectedLogDay('today');
+      }
       if (verification.aiUnavailable) {
         setOcrDetectedSteps(null);
         setStepsInput('');
@@ -347,7 +412,18 @@ export const TodayTab: React.FC<TodayTabProps> = ({
         ocrDateStatus: ocrResult?.dateStatus,
         ocrDateText: ocrResult?.detectedDateText,
         isManualEdited: false,
+        targetLogDate: activeTargetDateKey,
+        isYesterdayBackfill: isYesterdayMode,
       });
+      if (isYesterdayMode) {
+        setOcrDetectedSteps(null);
+        setStepsInput('');
+        setProofPreview(undefined);
+        setProofSizeKB(undefined);
+        setOcrResult(null);
+        setOcrFailedUnreadable(false);
+        setAnomalyConfirmed(false);
+      }
       setJustSubmitted(true);
       window.setTimeout(() => setJustSubmitted(false), 2400);
     } finally {
@@ -669,21 +745,64 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 </span>
               </div>
 
-              {/* Golden Hour vs Late Window Notice */}
+              {/* Today vs Yesterday 1-Day Backfill Quick Switcher */}
               <div
-                className={`flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border ${
-                  isGoldenHourNow
-                    ? 'bg-brand-amber/10 border-brand-amber/35 text-ink-gold'
-                    : 'bg-surface-sub border-line text-ink-muted'
-                }`}
+                className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-sub border border-line"
+                role="tablist"
+                aria-label="Chọn ngày ghi nhận bước chân"
               >
-                <Clock
-                  className={`w-4 h-4 mt-0.5 shrink-0 ${
-                    isGoldenHourNow ? 'text-brand-amber' : 'text-ink-muted'
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isYesterdayMode}
+                  onClick={() => handleSelectLogDay('today')}
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    !isYesterdayMode
+                      ? 'bg-brand-cyan text-white dark:text-[#0F1115] shadow-sm'
+                      : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
                   }`}
-                />
-                <span>{isGoldenHourNow ? t.today.goldenHourActive : t.today.lateWindowActive}</span>
+                >
+                  <span>📅 Hôm nay ({localTime.displayDateDM})</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isYesterdayMode}
+                  onClick={() => handleSelectLogDay('yesterday')}
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    isYesterdayMode
+                      ? 'bg-brand-amber text-white dark:text-[#0F1115] shadow-sm'
+                      : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
+                  }`}
+                >
+                  <span>⏪ Hôm qua ({yesterdayDisplayDM})</span>
+                </button>
               </div>
+
+              {/* Golden Hour vs Late Window Notice (or Yesterday Backfill Notice) */}
+              {isYesterdayMode ? (
+                <div className="flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border bg-brand-amber/10 border-brand-amber/35 text-ink-gold">
+                  <Clock className="w-4 h-4 mt-0.5 shrink-0 text-brand-amber" />
+                  <span>
+                    Chế độ nộp bù <strong>Hôm qua ({yesterdayDisplayDM})</strong>: lưu thẳng vào nhật ký ngày {yesterdayDisplayDM}, tự động nối lại chuỗi Streak và hoàn <strong>+5 PTS</strong> nếu bị phạt nghỉ.
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className={`flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border ${
+                    isGoldenHourNow
+                      ? 'bg-brand-amber/10 border-brand-amber/35 text-ink-gold'
+                      : 'bg-surface-sub border-line text-ink-muted'
+                  }`}
+                >
+                  <Clock
+                    className={`w-4 h-4 mt-0.5 shrink-0 ${
+                      isGoldenHourNow ? 'text-brand-amber' : 'text-ink-muted'
+                    }`}
+                  />
+                  <span>{isGoldenHourNow ? t.today.goldenHourActive : t.today.lateWindowActive}</span>
+                </div>
+              )}
 
               {/* Two-step AI Vision OCR Proof Photo Upload */}
               <div>
@@ -808,7 +927,15 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <div className="p-2.5 rounded-xl bg-brand-green/12 border border-brand-green/40 text-xs text-brand-green flex items-start gap-2">
                             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                             <span>
-                              ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Đúng ngày hôm nay ({localTime.displayDateDM})
+                              {ocrResult.matchedDay === 'yesterday' ? (
+                                <>
+                                  ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Thành tích hôm qua ({yesterdayDisplayDM}) • Hợp lệ nộp bù
+                                </>
+                              ) : (
+                                <>
+                                  ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Đúng ngày hôm nay ({localTime.displayDateDM})
+                                </>
+                              )}
                               {ocrResult.steps
                                 ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
                                 : ''}
@@ -819,12 +946,12 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           <div className="p-2.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink-body flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
                             <span>
-                              ⚠️ Cảnh báo: Ảnh ghi ngày{' '}
+                              ⚠️ Ảnh ghi ngày{' '}
                               <strong className="text-brand-magenta">
                                 {ocrResult.detectedDateText || 'khác'}
                               </strong>{' '}
-                              (khác hôm nay {localTime.displayDateDM}) — sẽ gắn cờ chưa xác thực ngày
-                              trên Bảng Tin.
+                              (Chỉ hỗ trợ hôm nay {localTime.displayDateDM} hoặc 1 ngày trước đó{' '}
+                              {yesterdayDisplayDM})
                             </span>
                           </div>
                         ) : (
@@ -956,9 +1083,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
                 <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
                   {canSubmitEvidence
-                    ? `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước từ ảnh bằng chứng — sẵn sàng nộp lên Cloud.`
-                    : member.todaySteps > 0 && proofPreview && !ocrFailedUnreadable
+                    ? isYesterdayMode
+                      ? `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước cho hôm qua (${yesterdayDisplayDM}) — sẵn sàng nộp bù lên Cloud.`
+                      : `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước từ ảnh bằng chứng — sẵn sàng nộp lên Cloud.`
+                    : !isYesterdayMode && member.todaySteps > 0 && proofPreview && !ocrFailedUnreadable
                     ? `Đã ghi nhận ${member.todaySteps.toLocaleString()} bước hôm nay. Bấm "Đổi ảnh khác" ở góc trên để cập nhật thêm bước mới.`
+                    : isYesterdayMode
+                    ? `Tải ảnh màn hình bước chân của ngày hôm qua (${yesterdayDisplayDM}) để AI xác thực và nộp bù.`
                     : 'Không cho phép nhập tay thủ công để đảm bảo công bằng 100%. Nếu có sự cố kỹ thuật, liên hệ Admin Alex trong Admin Panel.'}
                 </p>
               </div>
@@ -966,7 +1097,10 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
             <div className="pt-2 space-y-2">
               <div className="flex items-center justify-between text-xs text-ink-muted font-mono tabular-nums">
-                <span>Preview: {draftBreakdown.percent}%</span>
+                <span>
+                  {isYesterdayMode ? `Nộp bù (${yesterdayDisplayDM}):` : 'Preview:'}{' '}
+                  {draftBreakdown.percent}%
+                </span>
                 <span
                   className={draftBreakdown.totalTodayPts > 0 ? 'text-brand-green font-semibold' : ''}
                 >
@@ -977,7 +1111,9 @@ export const TodayTab: React.FC<TodayTabProps> = ({
               <button
                 type="submit"
                 disabled={isSubmitting || !canSubmitEvidence}
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-brand-green hover:opacity-90 disabled:bg-line disabled:text-ink-faint disabled:opacity-80 disabled:cursor-not-allowed active:scale-[0.99] text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl hover:opacity-90 disabled:bg-line disabled:text-ink-faint disabled:opacity-80 disabled:cursor-not-allowed active:scale-[0.99] text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  isYesterdayMode ? 'bg-brand-amber' : 'bg-brand-green'
+                }`}
               >
                 {isSubmitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -998,9 +1134,13 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                     : isAnomalousStepCount && !anomalyConfirmed
                     ? 'Cần xác nhận số bước bất thường phía trên'
                     : !canSubmitEvidence
-                    ? member.todaySteps > 0
+                    ? isYesterdayMode
+                      ? `Tải ảnh ngày ${yesterdayDisplayDM} để nộp bù`
+                      : member.todaySteps > 0
                       ? 'Tải ảnh Evidence mới để cập nhật bước'
                       : 'Tải ảnh Evidence để mở khóa nộp bước'
+                    : isYesterdayMode
+                    ? `⏪ Nộp bù hôm qua (${yesterdayDisplayDM})`
                     : member.todaySteps > 0
                     ? t.today.updateBtn
                     : t.today.submitBtn}

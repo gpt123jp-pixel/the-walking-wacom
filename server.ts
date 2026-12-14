@@ -22,6 +22,8 @@ interface OcrVerifyResponse {
   steps: number | null;
   detectedDateText: string;
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  targetLogDate?: string;
+  matchedDay?: 'today' | 'yesterday';
   confidence: number;
 }
 
@@ -149,7 +151,18 @@ async function createServer() {
       const todayYear = Number(yearStr);
       const todayMonth = Number(monthStr);
       const todayDay = Number(dayStr);
-      const dow = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay)).getUTCDay();
+      const todayUtc = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay));
+      const dow = todayUtc.getUTCDay();
+
+      const yesterdayUtc = new Date(todayUtc.getTime() - 86400000);
+      const yYear = yesterdayUtc.getUTCFullYear();
+      const yMonth = yesterdayUtc.getUTCMonth() + 1;
+      const yDay = yesterdayUtc.getUTCDate();
+      const yYearStr = String(yYear);
+      const yMonthStr = String(yMonth).padStart(2, '0');
+      const yDayStr = String(yDay).padStart(2, '0');
+      const yesterdayDate = `${yYearStr}-${yMonthStr}-${yDayStr}`;
+      const yDow = yesterdayUtc.getUTCDay();
 
       const enWeekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
       const enMonths = [
@@ -176,9 +189,21 @@ async function createServer() {
       const jaWeekday = jaWeekdays[dow];
       const zhWeekday = zhWeekdays[dow];
 
+      const yViWeekdayFull = yDow === 0 ? 'Chủ Nhật' : `Thứ ${yDow + 1}`;
+      const yViWeekdayShort = yDow === 0 ? 'CN' : `T${yDow + 1}`;
+      const yViWeekdayAlt = yDow === 0 ? 'CN' : `Th ${yDow + 1}`;
+      const yEnWeekday = enWeekdays[yDow];
+      const yEnMonth = enMonths[yMonth - 1] || '';
+      const yJaWeekday = jaWeekdays[yDow];
+      const yZhWeekday = zhWeekdays[yDow];
+
       const dmy = `${dayStr}/${monthStr}/${yearStr}`;
       const dm = `${dayStr}/${monthStr}`;
       const md = `${monthStr}/${dayStr}`;
+
+      const ydmy = `${yDayStr}/${yMonthStr}/${yYearStr}`;
+      const ydm = `${yDayStr}/${yMonthStr}`;
+      const ymd = `${yMonthStr}/${yDayStr}`;
 
       const apiKeys = getGeminiApiKeys();
       if (apiKeys.length === 0) {
@@ -193,16 +218,18 @@ async function createServer() {
         'You are a precision Visual OCR & Anti-Cheat Verifier for "The Walking Wacom", a corporate step challenge app.',
         'Your #1 rule: NEVER merge or concatenate digits from separate UI elements (such as combining date digits "Thứ 4 9" + digital clock "19:14" into a fake number like 49149).',
         'First classify whether the image is a physical smartwatch/fitness-band photo ("watch_photo") or a mobile fitness app screenshot ("app_screenshot").',
-        'Then visually isolate the exact single daily step count number and verify the visible date against today.',
+        'Then visually isolate the exact single daily step count number and verify the visible date against BOTH today AND yesterday (1-day backfill is allowed).',
         'Return ONLY valid JSON matching the required schema.',
       ].join('\n');
 
       const prompt = [
-        `TODAY'S EXACT LOCAL DATE (${timezone}, TP. Bắc Ninh GMT+7):`,
-        `- ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
-        `- Vietnamese watch/app formats: "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}"`,
-        `- English / International formats: "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}"`,
-        `- Japanese / Chinese formats: "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
+        `ALLOWED VALID LOCAL DATES (${timezone}, TP. Bắc Ninh GMT+7) — BOTH TODAY AND YESTERDAY ARE VALID (dateStatus="MATCH"):`,
+        `1) TODAY (matchedDay="today", targetLogDate="${todayDate}"):`,
+        `   - ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
+        `   - Labels: "Hôm nay", "Today", "今日", "今天", "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}", "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
+        `2) YESTERDAY — 1-DAY BACKFILL ALLOWED (matchedDay="yesterday", targetLogDate="${yesterdayDate}"):`,
+        `   - ISO: ${yesterdayDate} | DD/MM/YYYY: ${ydmy} | DD/MM: ${ydm} | MM/DD: ${ymd} | D/M: ${yDay}/${yMonth} | M/D: ${yMonth}/${yDay}`,
+        `   - Labels: "Hôm qua", "Yesterday", "昨日", "昨天", "${yDay} thg ${yMonth}", "${yViWeekdayFull} ${yDay}", "${yViWeekdayShort} ${yDay}", "${yViWeekdayAlt}", "${ydm} ${yViWeekdayShort}", "${ymd} ${yEnWeekday}", "${yEnWeekday} ${yDay}", "${yEnMonth} ${yDay}", "${yDay} ${yEnMonth}", "${yDay}日 ${yJaWeekday}", "${yMonth}月${yDay}日", "${yZhWeekday} ${yDay}"`,
         '',
         '========================================================================',
         'CASE 1 — PHYSICAL SMARTWATCH / FITNESS BAND PHOTO (deviceType="watch_photo")',
@@ -212,7 +239,7 @@ async function createServer() {
         '2. COMPLETELY EXCLUDE THE TIME GROUP (EVEN IF IT IS THE BIGGEST TEXT AT CENTER):',
         '   - Record the clock in "detectedClockTime" (e.g. "06:48", "19:14", "19:14 00", "20:47") and NEVER use or merge its digits into "steps".',
         '   - Includes horizontal clocks ("06:48", "19:14", "19 14 00", "191400", "08:30 AM/PM") AND 2-line stacked clocks on Mi Band / Apple Watch (e.g., big "20" on top + big "47" below = 20:47 -> NEVER 20, 47, or 2047).',
-        '3. DATE GROUP (FOR "detectedDateText" & "dateStatus" ONLY):',
+        '3. DATE GROUP (FOR "detectedDateText", "dateStatus" & "matchedDay" ONLY):',
         '   - Phrases like "12/10" (MM/DD = 10/12), "10/12", "Thứ 4 9", "T4 9", "12/09 WED", "09/12", "Dec 10", "9日 水" are DATES ONLY.',
         '   - NEVER concatenate date digits (e.g. "12", "10", "4", "9") with clock digits ("06:48", "19:14") into bogus step counts!',
         '4. STEP GROUP ("steps" — EXTRACT THIS EXACT SINGLE NUMBER):',
@@ -245,13 +272,13 @@ async function createServer() {
         '   - NEVER pick numbers paired with km, m, kcal, Calo (including "1.232" directly above "Calo"), phút, min, %, bpm, °C, or chart Y-axis ticks under "Dòng thời gian hàng ngày" (6k, 4,5k, 3k, 1,5k).',
         '',
         '========================================================================',
-        'CASE 3 — DATE VERIFICATION ("detectedDateText" & "dateStatus")',
+        'CASE 3 — DATE VERIFICATION ("detectedDateText", "dateStatus" & "matchedDay")',
         '========================================================================',
         '- NEVER misread distance/metrics like "3.16 km" or "4,0 km" as a calendar date (e.g. NEVER read 3.16 km as 16/3)!',
-        '- If "Hôm nay", "Today", "今日", or "今天" appears -> dateStatus="MATCH".',
-        `- If a watch face or header date matches today (${dm}, ${md}, "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${md} ${enWeekday}", "${enMonth} ${todayDay}", "${todayDay} thg ${todayMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日") -> dateStatus="MATCH".`,
-        '- Return "MISMATCH" ONLY if a genuine calendar date or "Hôm qua"/"Yesterday" clearly differs from today.',
-        '- Return "UNREADABLE" if no date/weekday indicator is visible.',
+        '- If "Hôm nay", "Today", "今日", "今天", or TODAY\'S date matches -> dateStatus="MATCH", matchedDay="today".',
+        '- If "Hôm qua", "Yesterday", "昨日", "昨天", or YESTERDAY\'S date matches -> dateStatus="MATCH", matchedDay="yesterday".',
+        '- Return dateStatus="MISMATCH", matchedDay="other" ONLY if a genuine calendar date is 2+ days old or in the future.',
+        '- Return dateStatus="UNREADABLE", matchedDay="unknown" if no date/weekday indicator is visible.',
       ].join('\n');
 
       interface RawGeminiOcrPayload {
@@ -262,6 +289,7 @@ async function createServer() {
         steps?: number | null;
         detectedDateText?: string;
         dateStatus?: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+        matchedDay?: 'today' | 'yesterday' | 'other' | 'unknown';
         confidence?: number;
       }
 
@@ -300,12 +328,17 @@ async function createServer() {
           detectedDateText: {
             type: Type.STRING,
             description:
-              'Exact date/weekday/today text detected on watch face or app header (e.g. "Thứ 4 9", "Hôm nay", "12/09 WED").',
+              'Exact date/weekday/today/yesterday text detected on watch face or app header (e.g. "Thứ 4 9", "Hôm nay", "Hôm qua", "12/09 WED").',
           },
           dateStatus: {
             type: Type.STRING,
             enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
-            description: 'Whether the visible date/weekday matches today.',
+            description: 'MATCH if visible date matches today or yesterday; MISMATCH if 2+ days old or future; UNREADABLE otherwise.',
+          },
+          matchedDay: {
+            type: Type.STRING,
+            enum: ['today', 'yesterday', 'other', 'unknown'],
+            description: 'Whether the visible date corresponds to today, yesterday, another day, or unknown.',
           },
           confidence: {
             type: Type.NUMBER,
@@ -318,6 +351,7 @@ async function createServer() {
           'steps',
           'detectedDateText',
           'dateStatus',
+          'matchedDay',
           'confidence',
         ],
       };
@@ -469,13 +503,26 @@ async function createServer() {
           ? parsed.dateStatus
           : 'UNREADABLE';
 
+      let matchedDay: 'today' | 'yesterday' | undefined =
+        parsed.matchedDay === 'today' || parsed.matchedDay === 'yesterday'
+          ? parsed.matchedDay
+          : validStatus === 'MATCH'
+          ? 'today'
+          : undefined;
+
       const detectedDateText =
         typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
-      // Deterministic compact watch-face date post-check if Gemini left dateStatus UNREADABLE
-      if (validStatus === 'UNREADABLE' && detectedDateText) {
+      // Deterministic Today + Yesterday post-check across watch faces and app headers
+      if (detectedDateText) {
         const norm = detectedDateText.toLowerCase();
-        const matchesCompactWatchToday =
+        const matchesToday =
+          norm.includes('hôm nay') ||
+          norm.includes('hom nay') ||
+          norm.includes('today') ||
+          norm.includes('今日') ||
+          norm.includes('今天') ||
+          norm.includes(todayDate) ||
           norm.includes(`${todayDay}/${todayMonth}`) ||
           norm.includes(`${todayMonth}/${todayDay}`) ||
           norm.includes(dm) ||
@@ -487,10 +534,41 @@ async function createServer() {
           (norm.includes(viWeekdayFull.toLowerCase()) &&
             (norm.includes(String(todayDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
           (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
-        if (matchesCompactWatchToday) {
+
+        const matchesYesterday =
+          norm.includes('hôm qua') ||
+          norm.includes('hom qua') ||
+          norm.includes('yesterday') ||
+          norm.includes('昨日') ||
+          norm.includes('昨天') ||
+          norm.includes(yesterdayDate) ||
+          norm.includes(`${yDay}/${yMonth}`) ||
+          norm.includes(`${yMonth}/${yDay}`) ||
+          norm.includes(ydm) ||
+          norm.includes(ymd) ||
+          norm.includes(`${yDay} thg ${yMonth}`) ||
+          norm.includes(`${yMonth}月${yDay}日`) ||
+          (norm.includes(`${yDay}日`) && norm.includes(yJaWeekday)) ||
+          (norm.includes(yEnWeekday.toLowerCase()) && norm.includes(String(yDay))) ||
+          (norm.includes(yViWeekdayFull.toLowerCase()) &&
+            (norm.includes(String(yDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
+          (norm.includes(yViWeekdayShort.toLowerCase()) && norm.includes(String(yDay)));
+
+        if (matchesToday) {
           validStatus = 'MATCH';
+          matchedDay = 'today';
+        } else if (matchesYesterday) {
+          validStatus = 'MATCH';
+          matchedDay = 'yesterday';
         }
       }
+
+      const targetLogDate =
+        validStatus === 'MATCH'
+          ? matchedDay === 'yesterday'
+            ? yesterdayDate
+            : todayDate
+          : undefined;
 
       const validConfidence =
         typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
@@ -502,6 +580,8 @@ async function createServer() {
         steps: validSteps,
         detectedDateText,
         dateStatus: validStatus,
+        ...(targetLogDate ? { targetLogDate } : {}),
+        ...(validStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
         confidence: validConfidence,
       };
 

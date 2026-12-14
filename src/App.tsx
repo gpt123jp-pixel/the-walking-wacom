@@ -59,6 +59,7 @@ import {
   isProtectedRootAlexMember,
   mapFirestoreUserToMember,
   postCrossBanterToFirestore,
+  publishDailyChartSnapshotIfMissing,
   publishMemberJoinEvent,
   resetGlobalSeasonInFirestore,
   resetSingleMemberInFirestore,
@@ -112,6 +113,11 @@ import {
   TEAM_BONUS_THRESHOLD,
 } from './config/gameRules';
 import {
+  buildDailyChartSnapshotPayload,
+  getActiveChartSnapshotSlot,
+  getChartSnapshotDocId,
+} from './utils/scheduledSnapshot';
+import {
   BAC_NINH_LOCATION_NAME,
   BAC_NINH_TIMEZONE,
   buildWeatherData,
@@ -121,6 +127,7 @@ import {
   getLocalTimeInfo,
   getMemberTotalPts,
   getTodayTargetSteps,
+  getWeeklyEditStatus,
   isMemberFrozenOnDate,
   isMemberPassedToday,
   TIER_CONFIGS,
@@ -448,6 +455,58 @@ export default function App() {
     );
     return unsubscribe;
   }, [authReady, retryNonce]);
+
+  // Idempotent Scheduled Team Chart Snapshots at 21:00, 22:00 & 23:59 (GMT+7)
+  const snapshotAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!authReady || !initialCloudLoaded || syncStatus !== 'live' || members.length === 0) {
+      return;
+    }
+    const activeSlot = getActiveChartSnapshotSlot(localTime.hour, localTime.minute);
+    if (!activeSlot) return;
+
+    const docId = getChartSnapshotDocId(localTime.dateKey, activeSlot);
+    if (
+      snapshotAttemptedRef.current.has(docId) ||
+      activities.some((act) => act.id === docId)
+    ) {
+      snapshotAttemptedRef.current.add(docId);
+      return;
+    }
+
+    snapshotAttemptedRef.current.add(docId);
+    const payload = buildDailyChartSnapshotPayload({
+      slot: activeSlot,
+      dateKey: localTime.dateKey,
+      displayDateDM: localTime.displayDateDM,
+      members,
+      weather,
+    });
+
+    publishDailyChartSnapshotIfMissing({
+      slot: payload.slot,
+      snapshotDate: payload.snapshotDate,
+      bars: payload.bars,
+      missingMemberNames: payload.missingMemberNames,
+      passedCount: payload.passedCount,
+      totalCount: payload.totalCount,
+      teamBonusUnlocked: payload.teamBonusUnlocked,
+      banterTexts: payload.banterTexts,
+    }).catch(() => {
+      snapshotAttemptedRef.current.delete(docId);
+    });
+  }, [
+    authReady,
+    initialCloudLoaded,
+    syncStatus,
+    localTime.dateKey,
+    localTime.displayDateDM,
+    localTime.hour,
+    localTime.minute,
+    members,
+    activities,
+    weather,
+  ]);
 
   const t = TRANSLATIONS[prefs.language];
 
@@ -943,7 +1002,7 @@ export default function App() {
     }
   };
 
-  // Weekly Tier & Step Base ±15% + Monday 2-Edit Window save
+  // Weekly Tier & Step Base ±15% + Monday 00:00–20:00 GMT+7 (2-Edit Window) save
   const handleSaveTier = async (params: {
     tier: TierId;
     growthPct: number;
@@ -952,8 +1011,17 @@ export default function App() {
     newAvatarUrl?: string;
   }) => {
     if (!activeMember) return;
+    const freshTime = getLocalTimeInfo(weather.timezone);
+    const editCheck = getWeeklyEditStatus(activeMember, freshTime);
+    if (!editCheck.canEdit) {
+      throw new Error(
+        editCheck.reason === 'locked_limit'
+          ? 'Bạn đã sử dụng hết 2 lần chỉnh sửa mục tiêu trong tuần này.'
+          : 'Đã quá 20:00 tối Thứ Hai (GMT+7) — mục tiêu tuần đã khóa cứng đến 00:00 Thứ Hai tuần sau.'
+      );
+    }
     const prevCount =
-      activeMember.weeklyEditWeekKey === localTime.weekKey
+      activeMember.weeklyEditWeekKey === freshTime.weekKey
         ? Math.max(0, activeMember.weeklyEditCount || 0)
         : 0;
     const updatedMember: Member = {

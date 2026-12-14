@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Clock,
   Download,
   KeyRound,
   Lock,
@@ -21,6 +22,7 @@ import {
   compressAvatarFile,
   expandDateRange,
   formatJoinedDateDDMMYYYY,
+  getMondayEditWindowCountdown,
   getMonthlyFrozenCount,
   getStepBaseFlexRange,
   getWeeklyEditStatus,
@@ -829,7 +831,21 @@ export const WeeklyTierModal: React.FC<{
     [member, fetchedPrevAvg]
   );
 
-  const editStatus = useMemo(() => getWeeklyEditStatus(member, localTime), [member, localTime]);
+  const [windowCountdown, setWindowCountdown] = useState(() => getMondayEditWindowCountdown());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setWindowCountdown(getMondayEditWindowCountdown());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const editStatus = useMemo(
+    () => getWeeklyEditStatus(member, localTime),
+    // Also recompute right when the live 1s countdown flips open -> closed at 20:01 Monday
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [member, localTime, windowCountdown.isOpen]
+  );
 
   const numericBase = Math.max(0, parseInt(baseStepsStr, 10) || 0);
   const isBaseInRange =
@@ -887,33 +903,54 @@ export const WeeklyTierModal: React.FC<{
   return (
     <ModalShell
       title={`${t.modals.tierModalTitle} (${localTime.isoWeekLabel})`}
-      subtitle="Điều chỉnh Step Base (±15% so với TB tuần trước) & Hệ tuần vào Thứ Hai (tối đa 2 lần/tuần)."
+      subtitle="Điều chỉnh Step Base (±15% so với TB tuần trước) & Hệ tuần vào Thứ Hai 00:00 – 20:00 GMT+7 (tối đa 2 lần)."
       onClose={onClose}
     >
       <div className="space-y-4">
-        {/* Monday Edit Window Status Banner */}
+        {/* Monday 00:00–20:00 GMT+7 Edit Window Status Banner + Live Countdown */}
         {editStatus.canEdit ? (
-          <div className="p-3 rounded-xl bg-brand-green/10 border border-brand-green/35 text-xs text-brand-green flex items-center justify-between gap-2">
-            <span>
-              {editStatus.reason === 'admin_unlocked'
-                ? '🔓 Admin Alex đã mở khóa sửa mục tiêu tuần cho bạn'
-                : editStatus.reason === 'rookie'
-                ? '🌱 Tân binh 3 ngày đầu — được phép tinh chỉnh mục tiêu tuần'
-                : '📅 Khung giờ Thứ Hai (00:00–23:59) đang mở'}
-            </span>
-            <span className="font-mono font-bold shrink-0">
-              Còn {editStatus.remainingEdits}/2 lần sửa
-            </span>
+          <div className="p-3.5 rounded-xl bg-brand-green/10 border border-brand-green/35 text-xs text-brand-green space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">
+                {editStatus.reason === 'admin_unlocked'
+                  ? '🔓 Admin Alex đã mở khóa sửa mục tiêu tuần cho bạn'
+                  : editStatus.reason === 'rookie'
+                  ? '🌱 Tân binh 3 ngày đầu — được phép tinh chỉnh mục tiêu tuần'
+                  : '📅 Khung giờ Thứ Hai (00:00 – 20:00 GMT+7) đang mở'}
+              </span>
+              <span className="font-mono font-bold shrink-0">
+                Còn {editStatus.remainingEdits}/2 lần sửa
+              </span>
+            </div>
+            {editStatus.reason === 'monday' && windowCountdown.isOpen && (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-brand-green/20 text-[11px] font-mono tabular-nums text-ink-body">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-brand-amber shrink-0" />
+                  <span>Tự động khóa cứng lúc 20:01 tối Thứ Hai</span>
+                </span>
+                <span className="font-bold text-brand-amber shrink-0">
+                  ⏳ Còn {windowCountdown.countdownText}
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="p-3.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink flex items-start gap-2.5">
             <Lock className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <div className="font-bold text-ink-gold">🔒 Đã chốt mục tiêu tuần</div>
+            <div className="space-y-1 flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="font-bold text-ink-gold">🔒 Đã chốt mục tiêu tuần</div>
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums text-[11px] text-brand-cyan">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  Mở lại sau: {windowCountdown.countdownText}
+                </span>
+              </div>
               <p className="text-ink-muted leading-relaxed">
                 {editStatus.reason === 'locked_limit'
-                  ? 'Bạn đã sử dụng hết 2 lần chỉnh sửa trong tuần này. Hẹn Thứ Hai tuần sau hoặc liên hệ Admin Alex nếu cần mở khóa đặc biệt.'
-                  : 'Mục tiêu Step Base & Hệ tuần chỉ mở chỉnh sửa vào Thứ Hai (00:00–23:59). Liên hệ Admin Alex nếu bạn có tình huống đặc biệt cần mở khóa.'}
+                  ? 'Bạn đã sử dụng hết 2 lần chỉnh sửa trong ngày Thứ Hai. Hẹn 00:00 Thứ Hai tuần sau hoặc liên hệ Admin Alex nếu cần mở khóa đặc biệt.'
+                  : editStatus.reason === 'locked_cutoff'
+                  ? 'Đã quá 20:00 tối Thứ Hai (GMT+7) — hệ thống khóa cứng mục tiêu tuần từ 20:01 Thứ Hai đến hết 23:59 Chủ Nhật. Liên hệ Admin Alex nếu cần hỗ trợ đặc biệt.'
+                  : 'Mục tiêu Step Base & Hệ tuần chỉ mở chỉnh sửa từ 00:00 đến 20:00 Thứ Hai (GMT+7) và khóa cứng đến hết Chủ Nhật. Liên hệ Admin Alex nếu bạn có tình huống đặc biệt.'}
               </p>
             </div>
           </div>

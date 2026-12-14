@@ -197,6 +197,21 @@ export type ReactionEmojiKey = 'laugh' | 'fire' | 'clap';
 
 export type BanterScenario = 'top_battle' | 'pass_nudge' | 'rank_chase' | 'golden_hour';
 
+export type ChartSnapshotSlot = '2100' | '2200' | '2359';
+
+export interface ChartSnapshotBar {
+  memberId: string;
+  name: string;
+  avatarUrl?: string;
+  chartColor: string;
+  steps: number;
+  targetSteps: number;
+  pct: number;
+  passed: boolean;
+  frozen: boolean;
+  pts: number;
+}
+
 export interface ActivityEvent {
   id: string;
   type:
@@ -206,7 +221,8 @@ export interface ActivityEvent {
     | 'shield_save'
     | 'member_join'
     | 'freeze_active'
-    | 'cross_banter';
+    | 'cross_banter'
+    | 'daily_chart_snapshot';
   memberId: string;
   targetMemberId?: string;
   timestamp: string;
@@ -219,6 +235,13 @@ export interface ActivityEvent {
   banterTexts?: Record<Language, string>;
   banterScenario?: BanterScenario;
   reactions?: Partial<Record<ReactionEmojiKey, string[]>>;
+  snapshotSlot?: ChartSnapshotSlot;
+  snapshotDate?: string; // YYYY-MM-DD
+  snapshotBars?: ChartSnapshotBar[];
+  missingMemberNames?: string[];
+  passedCount?: number;
+  totalCount?: number;
+  teamBonusUnlocked?: boolean;
   isDateVerified?: boolean;
   ocrDateStatus?: OcrDateStatus;
   ocrDateText?: string;

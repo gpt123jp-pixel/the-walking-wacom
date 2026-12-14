@@ -26,7 +26,8 @@ export const ROOKIE_GRACE_DAYS = 3;
 export const GOLDEN_HOUR_CUTOFF = 20; // < 20:00 GMT+7 earns +2 PTS when PASS
 export const DEFAULT_FREEZE_QUOTA = 3; // days / month auto-approved
 export const DEFAULT_BASE_FLEX_PCT = 15; // ±15% vs previous week's daily average
-export const MAX_WEEKLY_EDITS = 2; // Monday edit window limit
+export const MAX_WEEKLY_EDITS = 2; // Monday edit window limit (00:00 - 20:00 GMT+7)
+export const MONDAY_EDIT_CUTOFF_HOUR = 20; // Locks at 20:01 Monday GMT+7 until 23:59 Sunday
 export const TEAM_BONUS_THRESHOLD = 0.8; // >= 80% non-frozen team PASS -> +3 PTS
 
 /**

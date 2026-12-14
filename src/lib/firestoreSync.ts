@@ -6,6 +6,7 @@ import {
   deleteDoc,
   doc,
   DocumentReference,
+  getDoc,
   getDocs,
   increment,
   limit,
@@ -26,6 +27,8 @@ import {
   ActivityEvent,
   AppState,
   BanterScenario,
+  ChartSnapshotBar,
+  ChartSnapshotSlot,
   FreezeRequest,
   Language,
   Member,
@@ -150,11 +153,19 @@ export interface FirestoreActivityDoc {
     | 'shield_gift'
     | 'member_join'
     | 'freeze_active'
-    | 'cross_banter';
+    | 'cross_banter'
+    | 'daily_chart_snapshot';
   message: string;
   banterTexts?: Record<Language, string>;
   banterScenario?: BanterScenario;
   reactions?: Partial<Record<ReactionEmojiKey, string[]>>;
+  snapshotSlot?: ChartSnapshotSlot;
+  snapshotDate?: string;
+  snapshotBars?: ChartSnapshotBar[];
+  missingMemberNames?: string[];
+  passedCount?: number;
+  totalCount?: number;
+  teamBonusUnlocked?: boolean;
   steps?: number;
   percent?: number;
   pts?: number;
@@ -437,6 +448,7 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     member_join: 'member_join',
     freeze_active: 'freeze_active',
     cross_banter: 'cross_banter',
+    daily_chart_snapshot: 'daily_chart_snapshot',
   };
 
   return {
@@ -454,6 +466,16 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     banterTexts: data.banterTexts,
     banterScenario: data.banterScenario,
     reactions: data.reactions,
+    snapshotSlot: data.snapshotSlot,
+    snapshotDate: data.snapshotDate,
+    snapshotBars: Array.isArray(data.snapshotBars) ? data.snapshotBars : undefined,
+    missingMemberNames: Array.isArray(data.missingMemberNames)
+      ? data.missingMemberNames
+      : undefined,
+    passedCount: typeof data.passedCount === 'number' ? data.passedCount : undefined,
+    totalCount: typeof data.totalCount === 'number' ? data.totalCount : undefined,
+    teamBonusUnlocked:
+      typeof data.teamBonusUnlocked === 'boolean' ? data.teamBonusUnlocked : undefined,
     isDateVerified: data.isDateVerified,
     ocrDateStatus: data.ocrDateStatus,
     ocrDateText: data.ocrDateText,
@@ -1948,4 +1970,80 @@ export async function awardSpecialEventChampionsInFirestore(params: {
     throw err;
   }
 }
+
+const publishedChartSnapshotGuard = new Set<string>();
+
+/**
+ * Idempotently publish a scheduled Daily Team Comparison Chart Snapshot card to `activityFeed`
+ * at 21:00 (`2100`), 22:00 (`2200`), or 23:59 (`2359`) GMT+7.
+ * Uses fixed deterministic doc ID `chartSnapshot_${snapshotDate}_${slot}` and checks existence
+ * before writing via `setDoc(..., { merge: false })` so multiple concurrent users never create duplicates.
+ */
+export async function publishDailyChartSnapshotIfMissing(params: {
+  slot: ChartSnapshotSlot;
+  snapshotDate: string;
+  bars: ChartSnapshotBar[];
+  missingMemberNames: string[];
+  passedCount: number;
+  totalCount: number;
+  teamBonusUnlocked: boolean;
+  banterTexts: Record<Language, string>;
+}): Promise<boolean> {
+  if (!db) return false;
+  const safeDate = sanitizeDateKey(params.snapshotDate, '2026-01-01');
+  const docId = `chartSnapshot_${safeDate}_${params.slot}`;
+
+  if (publishedChartSnapshotGuard.has(docId)) {
+    return false;
+  }
+  publishedChartSnapshotGuard.add(docId);
+
+  const docRef = doc(db, 'activityFeed', docId);
+  try {
+    const existing = await getDoc(docRef);
+    if (existing.exists()) {
+      return false;
+    }
+
+    // Keep Firestore document tiny & fast on 4G by omitting large base64 avatar strings
+    const lightweightBars: ChartSnapshotBar[] = params.bars.map((b) => ({
+      memberId: b.memberId,
+      name: b.name,
+      chartColor: b.chartColor,
+      steps: b.steps,
+      targetSteps: b.targetSteps,
+      pct: b.pct,
+      passed: b.passed,
+      frozen: b.frozen,
+      pts: b.pts,
+    }));
+
+    await setDoc(
+      docRef,
+      {
+        userId: 'system_wacom_scheduler',
+        userName: 'The Walking Wacom',
+        eventType: 'daily_chart_snapshot',
+        message: params.banterTexts.VN,
+        banterTexts: params.banterTexts,
+        reactions: { laugh: [], fire: [], clap: [] },
+        snapshotSlot: params.slot,
+        snapshotDate: safeDate,
+        snapshotBars: lightweightBars,
+        missingMemberNames: params.missingMemberNames.slice(0, 30),
+        passedCount: params.passedCount,
+        totalCount: params.totalCount,
+        teamBonusUnlocked: params.teamBonusUnlocked,
+        createdAt: serverTimestamp(),
+      } satisfies FirestoreActivityDoc,
+      { merge: false }
+    );
+    return true;
+  } catch (err) {
+    publishedChartSnapshotGuard.delete(docId);
+    logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
+    return false;
+  }
+}
+
 

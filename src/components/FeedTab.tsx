@@ -1289,6 +1289,252 @@ export const FeedTab: React.FC<FeedTabProps> = ({
 
           <div className="divide-y divide-line">
             {activities.slice(0, 18).map((act) => {
+              // Part 7: Automated 21:00, 22:00 & 23:59 Daily Team Comparison Chart Snapshot Card
+              if (act.type === 'daily_chart_snapshot') {
+                const slot = act.snapshotSlot || '2100';
+                const slotMeta =
+                  slot === '2359'
+                    ? {
+                        label: '🏁 23:59 · Chốt sổ ngày',
+                        borderClass: 'border-brand-green/45',
+                        bgClass: 'bg-brand-green/10',
+                        badgeClass: 'text-brand-green',
+                      }
+                    : slot === '2200'
+                    ? {
+                        label: '🕙 22:00 · Nước rút',
+                        borderClass: 'border-brand-amber/45',
+                        bgClass: 'bg-brand-amber/10',
+                        badgeClass: 'text-brand-amber',
+                      }
+                    : {
+                        label: '🕘 21:00 · Điểm danh',
+                        borderClass: 'border-brand-cyan/45',
+                        bgClass: 'bg-brand-cyan/10',
+                        badgeClass: 'text-brand-cyan',
+                      };
+
+                const headline =
+                  act.banterTexts?.[language] ||
+                  act.banterTexts?.VN ||
+                  act.message ||
+                  '';
+                const bars = act.snapshotBars || [];
+                const maxPct = Math.max(120, ...bars.map((b) => b.pct));
+                const passedCnt = act.passedCount ?? bars.filter((b) => b.passed).length;
+                const totalCnt = act.totalCount ?? bars.filter((b) => !b.frozen).length;
+                const passRatePct = totalCnt > 0 ? Math.round((passedCnt / totalCnt) * 100) : 0;
+                const missingNames = act.missingMemberNames || [];
+
+                const handleShareSnapshot = async () => {
+                  const snapshotMembers = bars.map((b) => {
+                    const liveM = memberMap.get(b.memberId);
+                    const memberObj: Member = liveM
+                      ? { ...liveM, todaySteps: b.steps, chartColor: b.chartColor }
+                      : {
+                          ...activeMember,
+                          id: b.memberId,
+                          name: b.name,
+                          avatarUrl: undefined,
+                          chartColor: b.chartColor,
+                          todaySteps: b.steps,
+                        };
+                    return {
+                      member: memberObj,
+                      percent: b.pct,
+                      passed: b.passed,
+                      isFrozen: b.frozen,
+                    };
+                  });
+                  const frozenCnt = bars.filter((b) => b.frozen).length;
+                  const canvas = await buildTeamOverviewCanvas({
+                    members: snapshotMembers,
+                    sharer: activeMember,
+                    totalMembers: bars.length,
+                    passedCount: passedCnt,
+                    totalCount: totalCnt,
+                    frozenCount: frozenCnt,
+                    passRate: totalCnt > 0 ? passedCnt / totalCnt : 0,
+                    isoWeekLabel,
+                    dateKey: act.snapshotDate || todayDateKey,
+                    temperature: weather.temperature,
+                    timeframeTitle: `${slotMeta.label} (${act.snapshotDate || todayDateKey})`,
+                    summaryBadgeText: act.teamBonusUnlocked
+                      ? `🎉 TEAM BONUS +3 PTS (${passRatePct}%)`
+                      : `${passedCnt}/${totalCnt} PASS (${passRatePct}%)`,
+                    theme,
+                  });
+                  onShare({
+                    title: `The Walking Wacom · ${slotMeta.label}`,
+                    highlight: headline,
+                    summary: `${passedCnt}/${totalCnt} PASS (${passRatePct}%) · "${t.slogan}"`,
+                    canvas,
+                    member: activeMember,
+                    theme,
+                    fileName: `TheWalkingWacom_Snapshot_${act.snapshotDate || todayDateKey}_${slot}.png`,
+                  });
+                };
+
+                return (
+                  <div key={act.id} className="py-3.5">
+                    <div
+                      className={`p-3.5 rounded-xl border ${slotMeta.bgClass} ${slotMeta.borderClass} space-y-3`}
+                    >
+                      {/* Header */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`text-[11px] font-bold uppercase tracking-wide ${slotMeta.badgeClass}`}
+                            >
+                              {slotMeta.label}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                              · {passedCnt}/{totalCnt} PASS ({passRatePct}%)
+                            </span>
+                            {act.teamBonusUnlocked && (
+                              <span className="text-[10px] font-mono font-bold text-brand-green">
+                                · +3 PTS Bonus
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm text-ink leading-relaxed font-medium">
+                            {headline}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleShareSnapshot}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
+                          title={t.feed.shareZalo}
+                          aria-label={t.feed.shareZalo}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Embedded Compact Team Bar Chart */}
+                      {bars.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-surface-card/90 border border-line overflow-x-auto">
+                          <div
+                            className="relative h-28 flex items-end gap-1.5 pt-4"
+                            style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
+                          >
+                            {/* 100% PASS dashed target line */}
+                            <div
+                              style={{ bottom: `${(100 / maxPct) * 100}%` }}
+                              className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end"
+                            >
+                              <span className="text-[9px] font-mono text-brand-amber -mt-3.5 bg-surface-card px-1">
+                                100%
+                              </span>
+                            </div>
+
+                            {bars.map((bar) => {
+                              const barH =
+                                bar.pct > 0
+                                  ? Math.max(6, Math.min(88, (bar.pct / maxPct) * 100))
+                                  : 3;
+                              const barColor = bar.frozen
+                                ? '#00ADE3'
+                                : bar.pct > 0
+                                ? bar.chartColor
+                                : theme === 'light'
+                                ? '#E2DDD2'
+                                : '#262A34';
+                              return (
+                                <div
+                                  key={bar.memberId}
+                                  title={`${bar.name}: ${bar.steps.toLocaleString()} / ${bar.targetSteps.toLocaleString()} bước (${bar.pct}%) · ${bar.pts >= 0 ? '+' : ''}${bar.pts} PTS`}
+                                  className="flex-1 min-w-[28px] h-full flex flex-col items-center justify-end"
+                                >
+                                  <span
+                                    className={`text-[9px] font-mono tabular-nums mb-0.5 leading-none ${
+                                      bar.frozen
+                                        ? 'text-brand-cyan font-bold'
+                                        : bar.passed
+                                        ? 'text-brand-green font-bold'
+                                        : 'text-ink-muted'
+                                    }`}
+                                  >
+                                    {bar.frozen ? '❄️' : `${bar.pct}%`}
+                                  </span>
+                                  <div
+                                    style={{
+                                      height: `${barH}%`,
+                                      backgroundColor: barColor,
+                                      opacity: bar.frozen ? 0.55 : bar.passed ? 0.95 : 0.72,
+                                    }}
+                                    className="w-full max-w-[22px] rounded-t"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Member first-name axis */}
+                          <div
+                            className="mt-1.5 flex items-center gap-1.5"
+                            style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
+                          >
+                            {bars.map((bar) => (
+                              <div
+                                key={`${bar.memberId}-lbl`}
+                                className="flex-1 min-w-[28px] text-center"
+                              >
+                                <span className="text-[10px] text-ink-muted truncate block">
+                                  {bar.name.split(' ')[0]}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Missing members reminder strip (for 21:00 & 22:00) */}
+                      {slot !== '2359' && missingNames.length > 0 && (
+                        <div className="text-[11px] text-ink-muted leading-relaxed">
+                          <span className="font-semibold text-brand-magenta">
+                            Chưa lên sóng ({missingNames.length}):
+                          </span>{' '}
+                          {missingNames.join(', ')}
+                        </div>
+                      )}
+
+                      {/* Emoji Reactions (😂 🔥 👏) + Timestamp */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {REACTION_BUTTONS.map(({ key, emoji, label }) => {
+                            const list = act.reactions?.[key] || [];
+                            const reacted = list.includes(activeMember.id);
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                onClick={() => onToggleReaction?.(act.id, key, reacted)}
+                                title={label}
+                                className={`min-h-[30px] px-2.5 py-1 rounded-full text-xs font-mono tabular-nums inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                                  reacted
+                                    ? 'bg-brand-cyan/20 border-brand-cyan text-ink font-bold'
+                                    : 'bg-surface-card border-line text-ink-muted hover:text-ink hover:border-line-strong'
+                                }`}
+                              >
+                                <span>{emoji}</span>
+                                {list.length > 0 && <span>{list.length}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <span className="text-[11px] font-mono text-ink-muted">
+                          {formatRelativeTime(act.timestamp)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
               const actor = memberMap.get(act.memberId);
               if (!actor) return null;
               const targetMember = act.targetMemberId

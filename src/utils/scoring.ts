@@ -9,6 +9,7 @@ import {
   MAX_BASE_STEPS,
   MAX_WEEKLY_EDITS,
   MIN_BASE_STEPS,
+  MONDAY_EDIT_CUTOFF_HOUR,
   PTS_RULES,
   ROOKIE_GRACE_DAYS,
   TEAM_BONUS_THRESHOLD,
@@ -462,22 +463,28 @@ export function validateStepBaseRange(
 export const getStepBaseFlexRange = validateStepBaseRange;
 
 /**
- * Monday Edit Window (00:00-23:59) + Max 2 Edits/Week rule.
+ * Monday Edit Window (00:00–20:00 GMT+7; locks starting 20:01 Monday through 23:59 Sunday)
+ * + Max 2 Edits/Week rule.
  * Rookies in their first 3 days or members explicitly unlocked by Admin Alex can also edit up to 2 times.
  */
 export function getWeeklyEditStatus(
   member: Member,
-  localTime: Pick<LocalTimeInfo, 'dateKey' | 'dayOfWeek' | 'weekKey'>
+  localTime: Pick<LocalTimeInfo, 'dateKey' | 'dayOfWeek' | 'weekKey' | 'hour' | 'minute'>
 ): {
   canEdit: boolean;
   usedEdits: number;
   remainingEdits: number;
-  reason: 'monday' | 'rookie' | 'admin_unlocked' | 'locked_day' | 'locked_limit';
+  reason: 'monday' | 'rookie' | 'admin_unlocked' | 'locked_day' | 'locked_cutoff' | 'locked_limit';
 } {
   const usedEdits =
     member.weeklyEditWeekKey === localTime.weekKey ? Math.max(0, member.weeklyEditCount || 0) : 0;
   const adminUnlocked = member.adminUnlockedWeekKey === localTime.weekKey;
   const isMonday = localTime.dayOfWeek === 1;
+  // Open 00:00 through 20:00 inclusive; locked at 20:01 Monday through 23:59 Sunday
+  const isWithinMondayWindow =
+    isMonday &&
+    (localTime.hour < MONDAY_EDIT_CUTOFF_HOUR ||
+      (localTime.hour === MONDAY_EDIT_CUTOFF_HOUR && localTime.minute === 0));
   const isRookie = isRookieGracePeriod(member.joinedAtDate, localTime.dateKey);
 
   if (adminUnlocked) {
@@ -489,7 +496,7 @@ export function getWeeklyEditStatus(
     return { canEdit: false, usedEdits, remainingEdits: 0, reason: 'locked_limit' };
   }
 
-  if (isMonday) {
+  if (isWithinMondayWindow) {
     return {
       canEdit: true,
       usedEdits,
@@ -507,7 +514,77 @@ export function getWeeklyEditStatus(
     };
   }
 
-  return { canEdit: false, usedEdits, remainingEdits: 0, reason: 'locked_day' };
+  return {
+    canEdit: false,
+    usedEdits,
+    remainingEdits: 0,
+    reason: isMonday ? 'locked_cutoff' : 'locked_day',
+  };
+}
+
+/**
+ * Live countdown for the Monday 00:00–20:00 (GMT+7) Step Base & Tier configuration window.
+ * - While open (Monday 00:00:00..20:00:59): counts down to lock at 20:01:00 Monday.
+ * - While locked (Monday 20:01:00..Sunday 23:59:59): counts down to reopen next Monday 00:00:00.
+ */
+export function getMondayEditWindowCountdown(
+  timezone: string = BAC_NINH_TIMEZONE
+): {
+  isOpen: boolean;
+  countdownText: string;
+  targetLabel: string;
+} {
+  const now = new Date();
+  const tz = getSafeTimezone(timezone);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  const year = Number(get('year'));
+  const month = Number(get('month'));
+  const day = Number(get('day'));
+  const hour = parseInt(get('hour'), 10) % 24;
+  const minute = parseInt(get('minute'), 10);
+  const second = parseInt(get('second'), 10);
+
+  const localUtcDate = new Date(Date.UTC(year, month - 1, day));
+  const dayOfWeek = localUtcDate.getUTCDay() || 7; // 1=Mon .. 7=Sun
+  const secondsToday = hour * 3600 + minute * 60 + second;
+  const lockSecondsMonday = MONDAY_EDIT_CUTOFF_HOUR * 3600 + 60; // 20:01:00 exact lock moment
+
+  if (dayOfWeek === 1 && secondsToday < lockSecondsMonday) {
+    const left = Math.max(0, lockSecondsMonday - secondsToday);
+    const h = String(Math.floor(left / 3600)).padStart(2, '0');
+    const m = String(Math.floor((left % 3600) / 60)).padStart(2, '0');
+    const s = String(left % 60).padStart(2, '0');
+    return {
+      isOpen: true,
+      countdownText: `${h}:${m}:${s}`,
+      targetLabel: '20:00 Thứ Hai',
+    };
+  }
+
+  // Locked: compute seconds remaining until next Monday 00:00:00
+  const daysUntilNextMon = dayOfWeek === 1 ? 7 : 8 - dayOfWeek;
+  const totalSecLeft = Math.max(0, daysUntilNextMon * 86400 - secondsToday);
+  const d = Math.floor(totalSecLeft / 86400);
+  const rem = totalSecLeft % 86400;
+  const h = String(Math.floor(rem / 3600)).padStart(2, '0');
+  const m = String(Math.floor((rem % 3600) / 60)).padStart(2, '0');
+  const s = String(rem % 60).padStart(2, '0');
+  return {
+    isOpen: false,
+    countdownText: d > 0 ? `${d} ngày ${h}:${m}:${s}` : `${h}:${m}:${s}`,
+    targetLabel: '00:00 Thứ Hai tuần sau',
+  };
 }
 
 /**

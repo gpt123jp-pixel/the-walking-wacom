@@ -31,7 +31,6 @@ import {
   TIER_ORDER,
 } from '../utils/scoring';
 import { getMemberChartColor } from '../config/gameRules';
-import { shareOneTapToZaloTeams } from '../utils/shareOneTap';
 import { PWAInstallButton } from './PWAInstallButton';
 import { WacomColorPicker } from './WacomColorPicker';
 import { MemberAvatar } from './WacomLogo';
@@ -1120,6 +1119,7 @@ export const ShareModal: React.FC<{
   const handleOneTapShare = async () => {
     setSharingOneTap(true);
     try {
+      const { shareOneTapToZaloTeams } = await import('../utils/shareOneTap');
       const res = await shareOneTapToZaloTeams({
         payload,
         canvas: payload.canvas,

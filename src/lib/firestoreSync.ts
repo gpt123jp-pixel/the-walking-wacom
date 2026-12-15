@@ -492,17 +492,48 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
 }
 
 /**
+ * Dedicated real-time listener for `moments` pagination so expanding `momentsLimit`
+ * never tears down or re-reads `users`, `dailyLogs`, or `activityFeed`.
+ */
+export function subscribeMomentsRealtime(params: {
+  momentsLimit?: number;
+  onMoments: (moments: MomentPost[]) => void;
+  onError: (err: unknown, path: string) => void;
+}): () => void {
+  if (!db) return () => {};
+  const momentsQ = query(
+    collection(db, 'moments'),
+    orderBy('createdAt', 'desc'),
+    limit(params.momentsLimit ?? 30)
+  );
+  return onSnapshot(
+    momentsQ,
+    (snap) => {
+      const posts = snap.docs.map((d) =>
+        mapFirestoreMomentToPost(d.id, d.data() as FirestoreMomentDoc)
+      );
+      params.onMoments(posts);
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, 'moments');
+      params.onError(err, 'moments');
+    }
+  );
+}
+
+/**
  * Subscribe in real time (onSnapshot) with optimized Firestore limits:
  * - dailyLogs: ONLY today's logDate == params.logDate
  * - activityFeed: orderBy('createdAt', 'desc'), limit(25)
- * - moments: orderBy('createdAt', 'desc'), limit(momentsLimit default 30)
+ * - moments: optional (use subscribeMomentsRealtime independently for zero-overhead pagination)
  */
 export function subscribeRealtimeCollections(params: {
   logDate: string;
   momentsLimit?: number;
+  skipMoments?: boolean;
   onUsers: (users: Array<{ id: string; data: FirestoreUserDoc }>) => void;
   onDailyLogs: (logs: Array<{ id: string; data: FirestoreDailyLogDoc }>) => void;
-  onMoments: (moments: MomentPost[]) => void;
+  onMoments?: (moments: MomentPost[]) => void;
   onActivities: (events: ActivityEvent[]) => void;
   onError: (err: unknown, path: string) => void;
 }): () => void {
@@ -553,27 +584,16 @@ export function subscribeRealtimeCollections(params: {
     )
   );
 
-  // 3. moments collection (paginated limit 30 + "Xem thêm")
-  const momentsQ = query(
-    collection(db, 'moments'),
-    orderBy('createdAt', 'desc'),
-    limit(params.momentsLimit ?? 30)
-  );
-  unsubs.push(
-    onSnapshot(
-      momentsQ,
-      (snap) => {
-        const posts = snap.docs.map((d) =>
-          mapFirestoreMomentToPost(d.id, d.data() as FirestoreMomentDoc)
-        );
-        params.onMoments(posts);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'moments');
-        params.onError(err, 'moments');
-      }
-    )
-  );
+  // 3. moments collection (only attached here if caller didn't split it out)
+  if (!params.skipMoments && params.onMoments) {
+    unsubs.push(
+      subscribeMomentsRealtime({
+        momentsLimit: params.momentsLimit,
+        onMoments: params.onMoments,
+        onError: params.onError,
+      })
+    );
+  }
 
   // 4. activityFeed collection (strictly limit 25)
   const feedQ = query(

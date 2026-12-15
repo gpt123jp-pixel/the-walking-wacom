@@ -51,7 +51,6 @@ import {
   LocalTimeInfo,
   TIER_CONFIGS,
 } from '../utils/scoring';
-import { buildAchievementCardCanvas, exportAchievementCardDataUrl } from '../utils/shareOneTap';
 import { MidnightCountdown } from './MidnightCountdown';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 
@@ -85,7 +84,7 @@ interface TodayTabProps {
   onShare: (payload: SharePayload) => void;
 }
 
-export const TodayTab: React.FC<TodayTabProps> = ({
+export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   t,
   member,
   weather,
@@ -433,6 +432,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
   const handleExportPng = async () => {
     const totalCareerPts = getMemberTotalPts(member, weather, teamPassRate, localTime.dateKey);
+    const { exportAchievementCardDataUrl } = await import('../utils/shareOneTap');
     const dataUrl = await exportAchievementCardDataUrl({
       member,
       weather,
@@ -456,6 +456,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
 
   const handleShareToday = async () => {
     const totalCareerPts = getMemberTotalPts(member, weather, teamPassRate, localTime.dateKey);
+    const { buildAchievementCardCanvas } = await import('../utils/shareOneTap');
     const cardCanvas = await buildAchievementCardCanvas({
       member,
       weather,
@@ -1306,7 +1307,7 @@ export const TodayTab: React.FC<TodayTabProps> = ({
       )}
     </div>
   );
-};
+});
 
 const PtsRow: React.FC<{
   label: string;

@@ -1,6 +1,12 @@
 import { SeasonId, SquadId, TierConfig, TierId } from '../types/wacom';
 
 /**
+ * Fixed Production Web Release Version
+ */
+export const APP_VERSION = '1.00';
+export const APP_VERSION_LABEL = `Web v${APP_VERSION}`;
+
+/**
  * Fixed Geographic & Timezone Configuration — TP. Bắc Ninh (GMT+7)
  * Used strictly for clock sync (00:00 reset, < 20:00 Golden Hour, 23:59 cutoff)
  * and reference weather / local weekend meetup suggestions.

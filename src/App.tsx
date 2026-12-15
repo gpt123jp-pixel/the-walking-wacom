@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -16,18 +16,6 @@ import {
   Sun,
   Zap,
 } from 'lucide-react';
-import { AdminConsoleModal } from './components/AdminConsoleModal';
-import {
-  FreezeRequestModal,
-  ProfileModal,
-  QuickRegisterModal,
-  ShareModal,
-  WeeklyTierModal,
-} from './components/AppModals';
-import { FeedTab } from './components/FeedTab';
-import { MomentsTab } from './components/MomentsTab';
-import { OnboardingGate } from './components/OnboardingGate';
-import { ProgressTab } from './components/ProgressTab';
 import {
   OfflineIndicator,
   PWAInstallButton,
@@ -35,10 +23,10 @@ import {
 } from './components/PWAInstallButton';
 import { StepSubmissionPayload, TodayTab } from './components/TodayTab';
 import { MemberAvatar, WacomFiveConesLogo } from './components/WacomLogo';
-import { createInitialAppState } from './data/seedData';
 import { TRANSLATIONS } from './i18n/translations';
 import {
   auth,
+  ensureFirestoreOnline,
   signInAnonymousUser,
   signInWithGoogleOptional,
   signOutCurrentUser,
@@ -68,6 +56,7 @@ import {
   seedSampleTeamToFirestore,
   submitFreezeRequestInFirestore,
   submitStepsToFirestore,
+  subscribeMomentsRealtime,
   subscribeRealtimeCollections,
   subscribeSpecialEvents,
   toggleActivityReactionInFirestore,
@@ -104,6 +93,7 @@ import {
   markDeviceCreatedAccountId,
 } from './utils/deviceAuth';
 import {
+  APP_VERSION_LABEL,
   AVATAR_PALETTE,
   DEFAULT_BASE_FLEX_PCT,
   DEFAULT_FREEZE_QUOTA,
@@ -135,7 +125,43 @@ import {
   isMemberPassedToday,
   TIER_CONFIGS,
 } from './utils/scoring';
-import { shareOneTapToZaloTeams } from './utils/shareOneTap';
+
+// Lazy-loaded heavy tabs & modals to keep initial Web v1.00 bundle fast on mobile 4G
+const ProgressTab = lazy(() =>
+  import('./components/ProgressTab').then((m) => ({ default: m.ProgressTab }))
+);
+const FeedTab = lazy(() => import('./components/FeedTab').then((m) => ({ default: m.FeedTab })));
+const MomentsTab = lazy(() =>
+  import('./components/MomentsTab').then((m) => ({ default: m.MomentsTab }))
+);
+const OnboardingGate = lazy(() =>
+  import('./components/OnboardingGate').then((m) => ({ default: m.OnboardingGate }))
+);
+const AdminConsoleModal = lazy(() =>
+  import('./components/AdminConsoleModal').then((m) => ({ default: m.AdminConsoleModal }))
+);
+const ProfileModal = lazy(() =>
+  import('./components/AppModals').then((m) => ({ default: m.ProfileModal }))
+);
+const FreezeRequestModal = lazy(() =>
+  import('./components/AppModals').then((m) => ({ default: m.FreezeRequestModal }))
+);
+const WeeklyTierModal = lazy(() =>
+  import('./components/AppModals').then((m) => ({ default: m.WeeklyTierModal }))
+);
+const QuickRegisterModal = lazy(() =>
+  import('./components/AppModals').then((m) => ({ default: m.QuickRegisterModal }))
+);
+const ShareModal = lazy(() =>
+  import('./components/AppModals').then((m) => ({ default: m.ShareModal }))
+);
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="bg-surface-card border border-line rounded-2xl p-8 text-center space-y-2.5 animate-pulse">
+    <div className="h-5 w-44 mx-auto rounded-lg bg-surface-sub" />
+    <div className="h-36 w-full rounded-xl bg-surface-sub" />
+  </div>
+);
 
 const PREFS_KEY = 'the_walking_wacom_ui_prefs_v3';
 const THEME_KEY = 'wacom_theme';
@@ -214,7 +240,7 @@ export default function App() {
     })
   );
   const [isRefreshingWeather, setIsRefreshingWeather] = useState(false);
-  const [clockTick, setClockTick] = useState(0);
+  const [minuteStamp, setMinuteStamp] = useState(() => Math.floor(Date.now() / 60000));
 
   // Modals (note: QuickRegisterModal is opened ONLY from inside Admin Console)
   const [adminAddMemberOpen, setAdminAddMemberOpen] = useState(false);
@@ -232,11 +258,13 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Re-sync toast when connectivity returns
+  // Re-sync cleanly once when network connectivity returns
   useEffect(() => {
     if (!prevOnlineRef.current && isOnline) {
       showToast('Đã có mạng trở lại — Đang tự đồng bộ Cloud Firestore...');
-      setRetryNonce((n) => n + 1);
+      ensureFirestoreOnline().finally(() => {
+        setRetryNonce((n) => n + 1);
+      });
     }
     prevOnlineRef.current = isOnline;
   }, [isOnline, showToast]);
@@ -264,16 +292,11 @@ export default function App() {
     }
   }, [theme]);
 
-  // Boot Firebase Auth (browserLocalPersistence) & verify Cloud Firestore reachability
+  const isCloudLiveRef = useRef(false);
+
+  // Boot Firebase Auth (browserLocalPersistence)
   useEffect(() => {
     let cancelled = false;
-
-    testFirestoreConnection().then((res) => {
-      if (!cancelled && !res.ok) {
-        setSyncStatus('error');
-        setSyncError(res.error || 'Không thể kết nối Cloud Firestore.');
-      }
-    });
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (cancelled) return;
@@ -302,12 +325,22 @@ export default function App() {
     };
   }, [retryNonce]);
 
-  // Auto-clean legacy "Alex Nguyen" records once upon connecting
+  // Verify Cloud Firestore reachability once auth is ready (never overrides live snapshots)
   useEffect(() => {
-    if (!authReady || syncStatus !== 'live' || legacyCleanedRef.current) return;
-    legacyCleanedRef.current = true;
-    cleanupLegacyAlexNguyenInFirestore().catch(() => {});
-  }, [authReady, syncStatus]);
+    if (!authReady) return;
+    let cancelled = false;
+
+    testFirestoreConnection().then((res) => {
+      if (!cancelled && !res.ok && !isCloudLiveRef.current) {
+        setSyncStatus('error');
+        setSyncError(res.error || 'Không thể kết nối Cloud Firestore.');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, retryNonce]);
 
   // Fetch live TP. Bắc Ninh weather via Open-Meteo (reference only, zero GPS prompt)
   const refreshLiveWeather = useCallback(async () => {
@@ -324,19 +357,20 @@ export default function App() {
     refreshLiveWeather();
   }, [refreshLiveWeather]);
 
-  // 30-second clock sync for HH:mm, Golden Hour & midnight dateKey rollover
-  // (1-second HH:mm:ss countdown is isolated inside <MidnightCountdown /> to prevent whole-app re-renders)
+  // Minute-boundary clock sync for HH:mm, Golden Hour & midnight dateKey rollover
+  // Only triggers a re-render when the actual calendar minute changes (cuts idle renders in half)
   useEffect(() => {
     const id = window.setInterval(() => {
-      setClockTick((n) => n + 1);
-    }, 30000);
+      const nowMin = Math.floor(Date.now() / 60000);
+      setMinuteStamp((prev) => (prev === nowMin ? prev : nowMin));
+    }, 20000);
     return () => window.clearInterval(id);
   }, []);
 
   const localTime = useMemo(
     () => getLocalTimeInfo(weather.timezone),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [weather.timezone, clockTick]
+    [weather.timezone, minuteStamp]
   );
 
   // Refs keep `syncMembersFromCloudSnapshots` referentially stable so Firestore onSnapshot
@@ -407,16 +441,19 @@ export default function App() {
     });
   }, []);
 
-  // Real-time Cloud Firestore onSnapshot subscriptions (optimized queries + pagination)
+  // Real-time Cloud Firestore core subscriptions (`users`, today `dailyLogs`, `activityFeed`)
+  // Separated from `momentsLimit` so paginating Moments never re-reads core collections
   useEffect(() => {
     if (!authReady) return;
+    isCloudLiveRef.current = false;
     setSyncStatus('connecting');
     setSyncError(null);
 
     const unsubscribe = subscribeRealtimeCollections({
       logDate: localTime.dateKey,
-      momentsLimit,
+      skipMoments: true,
       onUsers: (rows) => {
+        isCloudLiveRef.current = true;
         cloudUsersRef.current = rows;
         syncMembersFromCloudSnapshots();
         setSyncStatus('live');
@@ -424,12 +461,10 @@ export default function App() {
         setInitialCloudLoaded(true);
       },
       onDailyLogs: (rows) => {
+        isCloudLiveRef.current = true;
         cloudLogsRef.current = rows;
         syncMembersFromCloudSnapshots();
         setSyncStatus('live');
-      },
-      onMoments: (cloudMoments) => {
-        setMoments(cloudMoments);
       },
       onActivities: (cloudActivities) => {
         setActivities(cloudActivities);
@@ -443,7 +478,23 @@ export default function App() {
     });
 
     return unsubscribe;
-  }, [authReady, localTime.dateKey, momentsLimit, retryNonce, syncMembersFromCloudSnapshots]);
+  }, [authReady, localTime.dateKey, retryNonce, syncMembersFromCloudSnapshots]);
+
+  // Dedicated real-time subscription for Moments feed with independent pagination
+  useEffect(() => {
+    if (!authReady) return;
+    return subscribeMomentsRealtime({
+      momentsLimit,
+      onMoments: (cloudMoments) => {
+        setMoments(cloudMoments);
+      },
+      onError: (err, path) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncStatus('error');
+        setSyncError(`Firestore (${path}): ${msg}`);
+      },
+    });
+  }, [authReady, momentsLimit, retryNonce]);
 
   // Real-time subscription to Special Events Arena (`specialEvents` collection)
   useEffect(() => {
@@ -527,6 +578,49 @@ export default function App() {
   const canAccessAdmin = Boolean(
     loggedInMember && (loggedInMember.accessRole === 'admin' || isAlexAdminName(loggedInMember.name))
   );
+
+  // One-time legacy cleanup restricted to Admin session (zero extra Firestore reads for regular members)
+  useEffect(() => {
+    if (!authReady || syncStatus !== 'live' || !canAccessAdmin || legacyCleanedRef.current) return;
+    try {
+      if (localStorage.getItem('wacom_legacy_cleaned_v100') === '1') {
+        legacyCleanedRef.current = true;
+        return;
+      }
+    } catch {
+      // ignore storage error
+    }
+    legacyCleanedRef.current = true;
+    cleanupLegacyAlexNguyenInFirestore()
+      .then(() => {
+        try {
+          localStorage.setItem('wacom_legacy_cleaned_v100', '1');
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+  }, [authReady, syncStatus, canAccessAdmin]);
+
+  // Idle-prefetch secondary tab bundles after login so switching tabs feels instant
+  useEffect(() => {
+    if (!isOnboarded) return;
+    const prefetchTabs = () => {
+      import('./components/ProgressTab').catch(() => {});
+      import('./components/FeedTab').catch(() => {});
+      import('./components/MomentsTab').catch(() => {});
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetchTabs, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetchTabs, 1200);
+    return () => window.clearTimeout(timer);
+  }, [isOnboarded]);
 
   // Active impersonated target when Root Admin Alex triggers "👁️ Truy cập acc"
   const impersonatedMember: Member | null = useMemo(() => {
@@ -1411,6 +1505,7 @@ export default function App() {
 
   const handleSeedCloud = async () => {
     try {
+      const { createInitialAppState } = await import('./data/seedData');
       const seed = createInitialAppState();
       await seedSampleTeamToFirestore(seed, localTime.dateKey);
       showToast('Đã khởi tạo danh sách thành viên mẫu lên Cloud Firestore!');
@@ -1472,11 +1567,12 @@ export default function App() {
     }
   };
 
-  // Strictly image-only 1-Tap Share (.PNG file only — zero text payload)
+  // Strictly image-only 1-Tap Share (.PNG file only — zero text payload, lazy-loaded canvas engine)
   const handleOneTapShare = useCallback(
     async (payload: SharePayload) => {
       const enriched: SharePayload = { ...payload, theme: payload.theme ?? theme };
       try {
+        const { shareOneTapToZaloTeams } = await import('./utils/shareOneTap');
         const result = await shareOneTapToZaloTeams({
           payload: enriched,
           canvas: enriched.canvas,
@@ -1490,12 +1586,23 @@ export default function App() {
     [showToast, theme]
   );
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: 'today', label: t.tabs.today, icon: <Footprints className="w-5 h-5" /> },
-    { id: 'progress', label: t.tabs.progress, icon: <BarChart3 className="w-5 h-5" /> },
-    { id: 'feed', label: t.tabs.feed, icon: <Newspaper className="w-5 h-5" /> },
-    { id: 'moments', label: t.tabs.moments, icon: <Camera className="w-5 h-5" /> },
-  ];
+  const openTierModal = useCallback(() => setTierModalOpen(true), []);
+  const openFreezeModal = useCallback(() => setFreezeModalOpen(true), []);
+  const handleSelectSeason = useCallback(
+    (season: SeasonId) => setPrefs((prev) => ({ ...prev, activeSeason: season })),
+    []
+  );
+  const handleLoadMoreMoments = useCallback(() => setMomentsLimit((n) => n + 30), []);
+
+  const navItems = useMemo<Array<{ id: TabId; label: string; icon: React.ReactNode }>>(
+    () => [
+      { id: 'today', label: t.tabs.today, icon: <Footprints className="w-5 h-5" /> },
+      { id: 'progress', label: t.tabs.progress, icon: <BarChart3 className="w-5 h-5" /> },
+      { id: 'feed', label: t.tabs.feed, icon: <Newspaper className="w-5 h-5" /> },
+      { id: 'moments', label: t.tabs.moments, icon: <Camera className="w-5 h-5" /> },
+    ],
+    [t.tabs.today, t.tabs.progress, t.tabs.feed, t.tabs.moments]
+  );
 
   return (
     <div className="min-h-dvh bg-surface-app text-ink flex flex-col overflow-x-hidden transition-colors duration-200">
@@ -1725,16 +1832,18 @@ export default function App() {
             </p>
           </div>
         ) : !isOnboarded || !activeMember ? (
-          <OnboardingGate
-            t={t}
-            weather={weather}
-            isoWeekLabel={localTime.isoWeekLabel}
-            existingMembers={members}
-            googleEmail={firebaseUser?.email}
-            onGoogleSignIn={handleGoogleSignIn}
-            onCompleteOnboarding={handleCreateMember}
-            onLoginExistingMember={handleLoginExistingMember}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <OnboardingGate
+              t={t}
+              weather={weather}
+              isoWeekLabel={localTime.isoWeekLabel}
+              existingMembers={members}
+              googleEmail={firebaseUser?.email}
+              onGoogleSignIn={handleGoogleSignIn}
+              onCompleteOnboarding={handleCreateMember}
+              onLoginExistingMember={handleLoginExistingMember}
+            />
+          </Suspense>
         ) : (
           <>
             {showNewWeekBanner && (
@@ -1792,73 +1901,83 @@ export default function App() {
                 teamTotalCount={teamTotalCount}
                 teamFrozenCount={teamFrozenCount}
                 onSubmitSteps={handleSubmitSteps}
-                onOpenTierModal={() => setTierModalOpen(true)}
-                onOpenFreezeModal={() => setFreezeModalOpen(true)}
+                onOpenTierModal={openTierModal}
+                onOpenFreezeModal={openFreezeModal}
                 onShare={handleOneTapShare}
               />
             )}
 
             {prefs.activeTab === 'progress' && (
-              <ProgressTab
-                t={t}
-                member={activeMember}
-                weather={weather}
-                isoWeek={localTime.isoWeek}
-                isoYear={localTime.isoYear}
-                todayDateKey={localTime.dateKey}
-                teamPassRate={teamPassRate}
-                theme={theme}
-                memberRank={activeMemberRank}
-                totalMembers={members.length}
-                onUpdateChartColor={handleUpdateChartColor}
-                onShare={handleOneTapShare}
-              />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <ProgressTab
+                  t={t}
+                  member={activeMember}
+                  weather={weather}
+                  isoWeek={localTime.isoWeek}
+                  isoYear={localTime.isoYear}
+                  todayDateKey={localTime.dateKey}
+                  teamPassRate={teamPassRate}
+                  theme={theme}
+                  memberRank={activeMemberRank}
+                  totalMembers={members.length}
+                  onUpdateChartColor={handleUpdateChartColor}
+                  onShare={handleOneTapShare}
+                />
+              </Suspense>
             )}
 
             {prefs.activeTab === 'feed' && (
-              <FeedTab
-                t={t}
-                language={prefs.language}
-                members={members}
-                activeMember={activeMember}
-                weather={weather}
-                todayDateKey={localTime.dateKey}
-                isoWeek={localTime.isoWeek}
-                isoYear={localTime.isoYear}
-                activeSeason={prefs.activeSeason}
-                activities={activities}
-                buddyPairs={buddyPairs}
-                specialEvents={specialEvents}
-                isoWeekLabel={localTime.isoWeekLabel}
-                theme={theme}
-                onSelectSeason={(season: SeasonId) =>
-                  setPrefs((prev) => ({ ...prev, activeSeason: season }))
-                }
-                onDeployShield={handleDeployShield}
-                onToggleReaction={handleToggleActivityReaction}
-                onShare={handleOneTapShare}
-              />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <FeedTab
+                  t={t}
+                  language={prefs.language}
+                  members={members}
+                  activeMember={activeMember}
+                  weather={weather}
+                  todayDateKey={localTime.dateKey}
+                  isoWeek={localTime.isoWeek}
+                  isoYear={localTime.isoYear}
+                  activeSeason={prefs.activeSeason}
+                  activities={activities}
+                  buddyPairs={buddyPairs}
+                  specialEvents={specialEvents}
+                  isoWeekLabel={localTime.isoWeekLabel}
+                  theme={theme}
+                  onSelectSeason={handleSelectSeason}
+                  onDeployShield={handleDeployShield}
+                  onToggleReaction={handleToggleActivityReaction}
+                  onShare={handleOneTapShare}
+                />
+              </Suspense>
             )}
 
             {prefs.activeTab === 'moments' && (
-              <MomentsTab
-                t={t}
-                moments={moments}
-                members={members}
-                activeMember={activeMember}
-                weather={weather}
-                rsvpMeetupIds={prefs.rsvpMeetupIds}
-                hasMoreMoments={moments.length >= momentsLimit}
-                theme={theme}
-                onLoadMoreMoments={() => setMomentsLimit((n) => n + 30)}
-                onCreateMoment={handleCreateMoment}
-                onToggleLike={handleToggleLike}
-                onToggleRsvp={handleToggleRsvp}
-                onShare={handleOneTapShare}
-              />
+              <Suspense fallback={<TabLoadingFallback />}>
+                <MomentsTab
+                  t={t}
+                  moments={moments}
+                  members={members}
+                  activeMember={activeMember}
+                  weather={weather}
+                  rsvpMeetupIds={prefs.rsvpMeetupIds}
+                  hasMoreMoments={moments.length >= momentsLimit}
+                  theme={theme}
+                  onLoadMoreMoments={handleLoadMoreMoments}
+                  onCreateMoment={handleCreateMoment}
+                  onToggleLike={handleToggleLike}
+                  onToggleRsvp={handleToggleRsvp}
+                  onShare={handleOneTapShare}
+                />
+              </Suspense>
             )}
           </>
         )}
+
+        {/* Fixed Release Footer Stamp */}
+        <footer className="mt-8 pt-4 border-t border-line/60 flex items-center justify-between gap-2 text-[11px] font-mono text-ink-faint">
+          <span>The Walking Wacom · You Never Walk Alone</span>
+          <span>{APP_VERSION_LABEL}</span>
+        </footer>
       </main>
 
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
@@ -1900,102 +2019,104 @@ export default function App() {
         </div>
       )}
 
-      {/* Modals */}
-      {profileModalOpen && activeMember && (
-        <ProfileModal
-          t={t}
-          member={activeMember}
-          todayDateKey={localTime.dateKey}
-          onClose={() => setProfileModalOpen(false)}
-          onUpdateAvatar={handleUpdateProfileAvatar}
-          onLinkGoogle={handleLinkGoogleToProfile}
-          onUpdatePin={handleUpdateProfilePin}
-          onUpdateChartColor={handleUpdateChartColor}
-          onSignOut={handleSignOut}
-        />
-      )}
+      {/* Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {profileModalOpen && activeMember && (
+          <ProfileModal
+            t={t}
+            member={activeMember}
+            todayDateKey={localTime.dateKey}
+            onClose={() => setProfileModalOpen(false)}
+            onUpdateAvatar={handleUpdateProfileAvatar}
+            onLinkGoogle={handleLinkGoogleToProfile}
+            onUpdatePin={handleUpdateProfilePin}
+            onUpdateChartColor={handleUpdateChartColor}
+            onSignOut={handleSignOut}
+          />
+        )}
 
-      {freezeModalOpen && activeMember && (
-        <FreezeRequestModal
-          member={activeMember}
-          todayDateKey={localTime.dateKey}
-          monthKey={localTime.monthKey}
-          onClose={() => setFreezeModalOpen(false)}
-          onSubmitFreeze={handleSubmitFreeze}
-        />
-      )}
+        {freezeModalOpen && activeMember && (
+          <FreezeRequestModal
+            member={activeMember}
+            todayDateKey={localTime.dateKey}
+            monthKey={localTime.monthKey}
+            onClose={() => setFreezeModalOpen(false)}
+            onSubmitFreeze={handleSubmitFreeze}
+          />
+        )}
 
-      {tierModalOpen && activeMember && (
-        <WeeklyTierModal
-          t={t}
-          member={activeMember}
-          localTime={localTime}
-          onClose={() => setTierModalOpen(false)}
-          onSaveTier={handleSaveTier}
-        />
-      )}
+        {tierModalOpen && activeMember && (
+          <WeeklyTierModal
+            t={t}
+            member={activeMember}
+            localTime={localTime}
+            onClose={() => setTierModalOpen(false)}
+            onSaveTier={handleSaveTier}
+          />
+        )}
 
-      {adminModalOpen && isOnboarded && canAccessAdmin && (
-        <AdminConsoleModal
-          t={t}
-          members={members}
-          activeMember={loggedInMember}
-          impersonatedMemberId={impersonatedMember?.id ?? null}
-          weather={weather}
-          todayDateKey={localTime.dateKey}
-          currentWeekKey={localTime.weekKey}
-          syncStatus={syncStatus}
-          syncError={syncError}
-          onClose={() => setAdminModalOpen(false)}
-          onOpenAddMember={() => setAdminAddMemberOpen(true)}
-          onSeedCloud={handleSeedCloud}
-          onImpersonateMember={(memberId) => {
-            if (loggedInMember && memberId === loggedInMember.id) {
-              setImpersonatedMemberId(null);
-              showToast('Đã quay về tài khoản gốc Admin Alex');
-              return;
-            }
-            const target = members.find((m) => m.id === memberId);
-            setImpersonatedMemberId(memberId);
-            setPrefs((prev) => ({
-              ...prev,
-              activeTab: 'today',
-            }));
-            if (target) {
-              showToast(`🛡️ Đang xem dưới quyền: ${target.name} (Phiên Admin Alex vẫn đang hoạt động)`);
-            }
-          }}
-          onAdminUpdateMember={handleAdminUpdateMember}
-          onAdminResetPin={handleAdminResetPin}
-          onAdminSaveSpecialLimits={handleAdminSaveSpecialLimits}
-          onAdminSetFreezeDates={handleAdminSetFreezeDates}
-          onAdminReviewFreezeRequest={handleAdminReviewFreezeRequest}
-          onAdminEditTodaySteps={handleAdminEditTodaySteps}
-          onExportBackupJson={handleExportBackupJson}
-          onResetSingleMember={handleResetSingleMember}
-          onResetGlobalSeason={handleResetGlobalSeason}
-          onDeleteMembers={handleDeleteMembers}
-          onResetToOnboarding={handleSignOut}
-          specialEvents={specialEvents}
-          teamPassRate={teamPassRate}
-          onSaveSpecialEvent={handleSaveSpecialEvent}
-          onDeleteSpecialEvent={handleDeleteSpecialEvent}
-          onAwardSpecialEventChampions={handleAwardSpecialEventChampions}
-        />
-      )}
+        {adminModalOpen && isOnboarded && canAccessAdmin && (
+          <AdminConsoleModal
+            t={t}
+            members={members}
+            activeMember={loggedInMember}
+            impersonatedMemberId={impersonatedMember?.id ?? null}
+            weather={weather}
+            todayDateKey={localTime.dateKey}
+            currentWeekKey={localTime.weekKey}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            onClose={() => setAdminModalOpen(false)}
+            onOpenAddMember={() => setAdminAddMemberOpen(true)}
+            onSeedCloud={handleSeedCloud}
+            onImpersonateMember={(memberId) => {
+              if (loggedInMember && memberId === loggedInMember.id) {
+                setImpersonatedMemberId(null);
+                showToast('Đã quay về tài khoản gốc Admin Alex');
+                return;
+              }
+              const target = members.find((m) => m.id === memberId);
+              setImpersonatedMemberId(memberId);
+              setPrefs((prev) => ({
+                ...prev,
+                activeTab: 'today',
+              }));
+              if (target) {
+                showToast(`🛡️ Đang xem dưới quyền: ${target.name} (Phiên Admin Alex vẫn đang hoạt động)`);
+              }
+            }}
+            onAdminUpdateMember={handleAdminUpdateMember}
+            onAdminResetPin={handleAdminResetPin}
+            onAdminSaveSpecialLimits={handleAdminSaveSpecialLimits}
+            onAdminSetFreezeDates={handleAdminSetFreezeDates}
+            onAdminReviewFreezeRequest={handleAdminReviewFreezeRequest}
+            onAdminEditTodaySteps={handleAdminEditTodaySteps}
+            onExportBackupJson={handleExportBackupJson}
+            onResetSingleMember={handleResetSingleMember}
+            onResetGlobalSeason={handleResetGlobalSeason}
+            onDeleteMembers={handleDeleteMembers}
+            onResetToOnboarding={handleSignOut}
+            specialEvents={specialEvents}
+            teamPassRate={teamPassRate}
+            onSaveSpecialEvent={handleSaveSpecialEvent}
+            onDeleteSpecialEvent={handleDeleteSpecialEvent}
+            onAwardSpecialEventChampions={handleAwardSpecialEventChampions}
+          />
+        )}
 
-      {/* Admin-Only Add Member Modal (never accessible from Home Header) */}
-      {adminAddMemberOpen && canAccessAdmin && (
-        <QuickRegisterModal
-          t={t}
-          onClose={() => setAdminAddMemberOpen(false)}
-          onCreateMember={handleCreateMember}
-        />
-      )}
+        {/* Admin-Only Add Member Modal (never accessible from Home Header) */}
+        {adminAddMemberOpen && canAccessAdmin && (
+          <QuickRegisterModal
+            t={t}
+            onClose={() => setAdminAddMemberOpen(false)}
+            onCreateMember={handleCreateMember}
+          />
+        )}
 
-      {sharePayload && (
-        <ShareModal t={t} payload={sharePayload} onClose={() => setSharePayload(null)} />
-      )}
+        {sharePayload && (
+          <ShareModal t={t} payload={sharePayload} onClose={() => setSharePayload(null)} />
+        )}
+      </Suspense>
     </div>
   );
 }

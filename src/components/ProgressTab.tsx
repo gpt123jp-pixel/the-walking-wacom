@@ -37,7 +37,6 @@ import {
   isMemberFrozenOnDate,
   isRookieGracePeriod,
 } from '../utils/scoring';
-import { buildPersonalChartCanvas } from '../utils/shareOneTap';
 import { WacomColorPicker } from './WacomColorPicker';
 import { WacomBadgeGlyph } from './WacomLogo';
 
@@ -698,6 +697,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
   };
 
   const handleShareChart = async () => {
+    const { buildPersonalChartCanvas } = await import('../utils/shareOneTap');
     const canvas = await buildPersonalChartCanvas({
       member,
       modeTitle: rangeTitle,

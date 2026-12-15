@@ -53,7 +53,6 @@ import {
   TIER_CONFIGS,
   TIER_ORDER,
 } from '../utils/scoring';
-import { buildTeamOverviewCanvas } from '../utils/shareOneTap';
 import { MidnightCountdown } from './MidnightCountdown';
 import { SpecialEventArena } from './SpecialEventArena';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
@@ -503,6 +502,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
     const sharerRank = sharerItem?.rank ?? rankByMemberId.get(activeMember.id);
     const isDay = teamTimeframe === 'day';
 
+    const { buildTeamOverviewCanvas } = await import('../utils/shareOneTap');
     const canvas = await buildTeamOverviewCanvas({
       members: teamChartItems.map((item) => ({
         member: item.member,
@@ -1347,6 +1347,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
                     };
                   });
                   const frozenCnt = bars.filter((b) => b.frozen).length;
+                  const { buildTeamOverviewCanvas } = await import('../utils/shareOneTap');
                   const canvas = await buildTeamOverviewCanvas({
                     members: snapshotMembers,
                     sharer: activeMember,

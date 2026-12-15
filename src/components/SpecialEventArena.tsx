@@ -17,7 +17,6 @@ import {
   calculateTodayTarget,
   formatEventCountdown,
 } from '../utils/scoring';
-import { buildSpecialEventLeaderboardCanvas } from '../utils/shareOneTap';
 import { MemberAvatar } from './WacomLogo';
 
 interface SpecialEventArenaProps {
@@ -249,6 +248,7 @@ const SingleEventArenaCard: React.FC<{
   const multiplierLabel = event.ptsMultiplier > 1 ? `x${event.ptsMultiplier} PTS` : undefined;
 
   const handleShareArena = async () => {
+    const { buildSpecialEventLeaderboardCanvas } = await import('../utils/shareOneTap');
     const canvas = await buildSpecialEventLeaderboardCanvas({
       eventName: event.name,
       description: event.description,

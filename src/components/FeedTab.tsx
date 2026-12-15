@@ -107,7 +107,7 @@ const REACTION_BUTTONS: ReadonlyArray<{ key: ReactionEmojiKey; emoji: string; la
   { key: 'clap', emoji: '👏', label: 'Vỗ tay' },
 ];
 
-export const FeedTab: React.FC<FeedTabProps> = ({
+export const FeedTab: React.FC<FeedTabProps> = React.memo(({
   t,
   language,
   members: rawMembers,
@@ -1785,7 +1785,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
       </div>
     </div>
   );
-};
+});
 
 const HonorCard: React.FC<{
   icon: React.ReactNode;

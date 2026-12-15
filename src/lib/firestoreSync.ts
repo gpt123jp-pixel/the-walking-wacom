@@ -786,15 +786,57 @@ export async function saveMemberWeeklyConfigToFirestore(params: {
       },
       { merge: true }
     );
+    invalidateFirestoreReadCaches(params.userId);
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+type MemberHistoryResult = {
+  logs: FirestoreDailyLogDoc[];
+  weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc>;
+  weeklyHistory: WeeklyHistoryEntry[];
+  monthlyHistory: MonthlyHistoryEntry[];
+  prevWeekAvgSteps: number | null;
+};
+
+const READ_CACHE_TTL_MS = 45_000;
+const MAX_READ_CACHE_ENTRIES = 32;
+
+const memberHistoryCache = new Map<string, { expiresAt: number; data: MemberHistoryResult }>();
+const memberHistoryInFlight = new Map<string, Promise<MemberHistoryResult>>();
+
+const rangeLogsCache = new Map<string, { expiresAt: number; data: FirestoreDailyLogDoc[] }>();
+const rangeLogsInFlight = new Map<string, Promise<FirestoreDailyLogDoc[]>>();
+
+function pruneCacheIfNeeded<T>(cache: Map<string, T>) {
+  if (cache.size <= MAX_READ_CACHE_ENTRIES) return;
+  const oldestKey = cache.keys().next().value;
+  if (oldestKey !== undefined) cache.delete(oldestKey);
+}
+
+/**
+ * Invalidate in-memory Firestore read caches after any step/config/reset mutation
+ * so subsequent Progress/Feed/Battle reads immediately reflect fresh Cloud data.
+ */
+export function invalidateFirestoreReadCaches(userId?: string): void {
+  rangeLogsCache.clear();
+  if (!userId) {
+    memberHistoryCache.clear();
+    return;
+  }
+  const prefix = `${userId}|`;
+  for (const key of memberHistoryCache.keys()) {
+    if (key.startsWith(prefix)) {
+      memberHistoryCache.delete(key);
+    }
   }
 }
 
 /**
  * On-demand historical dailyLogs + weeklyConfigs loader for a single member
  * (called ONLY when opening ProgressTab or WeeklyTierModal).
- * Calculates real weeklyHistory (with historical per-week targets), monthlyHistory, and prevWeekAvgSteps.
+ * Uses a 45s TTL cache + in-flight deduplication to eliminate redundant Firestore reads across tab switches.
  */
 export async function fetchMemberDailyLogsHistory(params: {
   userId: string;
@@ -803,13 +845,7 @@ export async function fetchMemberDailyLogsHistory(params: {
   currentIsoYear: number;
   frozenDates?: string[];
   joinedAtDate?: string;
-}): Promise<{
-  logs: FirestoreDailyLogDoc[];
-  weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc>;
-  weeklyHistory: WeeklyHistoryEntry[];
-  monthlyHistory: MonthlyHistoryEntry[];
-  prevWeekAvgSteps: number | null;
-}> {
+}): Promise<MemberHistoryResult> {
   if (!db) {
     return {
       logs: [],
@@ -819,22 +855,35 @@ export async function fetchMemberDailyLogsHistory(params: {
       prevWeekAvgSteps: null,
     };
   }
-  try {
-    const [snap, weeklyConfigsSnap] = await Promise.all([
-      getDocs(
-        query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(400))
-      ),
-      getDocs(collection(db, 'users', params.userId, 'weeklyConfigs')).catch(() => null),
-    ]);
 
-    const weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc> = {};
-    if (weeklyConfigsSnap) {
-      for (const docSnap of weeklyConfigsSnap.docs) {
-        const raw = docSnap.data() as FirestoreWeeklyConfigDoc;
-        const cfg: FirestoreWeeklyConfigDoc = {
-          ...raw,
-          weekId: raw.weekId || docSnap.id,
-        };
+  const cacheKey = `${params.userId}|${params.baseSteps}|${params.currentIsoYear}-W${params.currentIsoWeek}|${params.joinedAtDate || ''}|${(params.frozenDates || []).join(',')}`;
+  const now = Date.now();
+  const cached = memberHistoryCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+  const existingPromise = memberHistoryInFlight.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runFetch = (async (): Promise<MemberHistoryResult> => {
+    try {
+      const [snap, weeklyConfigsSnap] = await Promise.all([
+        getDocs(
+          query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(400))
+        ),
+        getDocs(collection(db, 'users', params.userId, 'weeklyConfigs')).catch(() => null),
+      ]);
+
+      const weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc> = {};
+      if (weeklyConfigsSnap) {
+        for (const docSnap of weeklyConfigsSnap.docs) {
+          const raw = docSnap.data() as FirestoreWeeklyConfigDoc;
+          const cfg: FirestoreWeeklyConfigDoc = {
+            ...raw,
+            weekId: raw.weekId || docSnap.id,
+          };
         weeklyConfigs[docSnap.id] = cfg;
 
         let cfgYear = typeof cfg.isoYear === 'number' ? cfg.isoYear : undefined;
@@ -876,7 +925,7 @@ export async function fetchMemberDailyLogsHistory(params: {
         isoWeek: number;
         year: number;
         steps: number;
-        recordedDailyTarget: number;
+        recordedTargetCounts: Map<number, number>;
         pts: number;
         passDays: number;
       }
@@ -916,14 +965,17 @@ export async function fetchMemberDailyLogsHistory(params: {
         isoWeek: w,
         year: logIsoYear,
         steps: 0,
-        recordedDailyTarget: 0,
+        recordedTargetCounts: new Map<number, number>(),
         pts: 0,
         passDays: 0,
       };
       wEntry.steps += steps;
       wEntry.pts += pts;
       if (recordedTarget > 0) {
-        wEntry.recordedDailyTarget = recordedTarget;
+        wEntry.recordedTargetCounts.set(
+          recordedTarget,
+          (wEntry.recordedTargetCounts.get(recordedTarget) || 0) + 1
+        );
       }
       if (passed) wEntry.passDays = Math.min(7, wEntry.passDays + 1);
       weekMap.set(wKey, wEntry);
@@ -951,6 +1003,14 @@ export async function fetchMemberDailyLogsHistory(params: {
     const weeklyHistory: WeeklyHistoryEntry[] = Array.from(weekMap.values())
       .sort((a, b) => (a.year !== b.year ? a.year - b.year : a.isoWeek - b.isoWeek))
       .map((v) => {
+        let modeRecordedDaily = 0;
+        let maxCount = 0;
+        for (const [targetVal, cnt] of v.recordedTargetCounts.entries()) {
+          if (cnt > maxCount) {
+            maxCount = cnt;
+            modeRecordedDaily = targetVal;
+          }
+        }
         const padW = String(v.isoWeek).padStart(2, '0');
         const cfg =
           weeklyConfigs[`${v.year}-W${padW}`] ||
@@ -960,10 +1020,10 @@ export async function fetchMemberDailyLogsHistory(params: {
             : undefined);
         const cfgDaily = resolveDailyTargetFromWeeklyConfig(cfg);
         const dailyTarget =
-          cfgDaily && cfgDaily > 0
+          modeRecordedDaily > 0
+            ? modeRecordedDaily
+            : cfgDaily && cfgDaily > 0
             ? cfgDaily
-            : v.recordedDailyTarget > 0
-            ? v.recordedDailyTarget
             : params.baseSteps;
 
         return {
@@ -1001,7 +1061,16 @@ export async function fetchMemberDailyLogsHistory(params: {
           )
         : null;
 
-    return { logs, weeklyConfigs, weeklyHistory, monthlyHistory, prevWeekAvgSteps };
+    const result: MemberHistoryResult = {
+      logs,
+      weeklyConfigs,
+      weeklyHistory,
+      monthlyHistory,
+      prevWeekAvgSteps,
+    };
+    memberHistoryCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, data: result });
+    pruneCacheIfNeeded(memberHistoryCache);
+    return result;
   } catch (err) {
     logFirestoreError(err, OperationType.LIST, `dailyLogs/${params.userId}`);
     return {
@@ -1011,7 +1080,13 @@ export async function fetchMemberDailyLogsHistory(params: {
       monthlyHistory: [],
       prevWeekAvgSteps: null,
     };
+  } finally {
+    memberHistoryInFlight.delete(cacheKey);
   }
+  })();
+
+  memberHistoryInFlight.set(cacheKey, runFetch);
+  return runFetch;
 }
 
 /**
@@ -1555,6 +1630,7 @@ export async function submitStepsToFirestore(params: {
       } satisfies FirestoreActivityDoc);
     }
 
+    invalidateFirestoreReadCaches(member.id);
     return txResult;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `dailyLogs/${logId}`);
@@ -1938,6 +2014,7 @@ export async function resetGlobalSeasonInFirestore(params: {
     }
 
     await commitBatchOpsChunked(ops);
+    invalidateFirestoreReadCaches();
 
     return {
       usersReset: usersSnap.size,
@@ -1990,6 +2067,7 @@ export async function resetSingleMemberInFirestore(params: {
     logsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
 
     await commitBatchOpsChunked(ops);
+    invalidateFirestoreReadCaches(params.userId);
     return { logsDeleted: logsSnap.size };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `users/${params.userId}`);
@@ -2019,6 +2097,7 @@ export async function deleteMembersWithLogsInFirestore(
     }
 
     await commitBatchOpsChunked(ops);
+    invalidateFirestoreReadCaches();
     return { deletedUsers: uniqueIds.length, deletedLogs };
   } catch (err) {
     logFirestoreError(err, OperationType.DELETE, `users[${uniqueIds.length}]`);
@@ -2063,19 +2142,42 @@ export async function fetchTeamDailyLogsForRange(params: {
   if (!db) return [];
   const start = sanitizeDateKey(params.startDate, '2026-01-01');
   const end = sanitizeDateKey(params.endDate, '2026-12-31');
-  try {
-    const q = query(
-      collection(db, 'dailyLogs'),
-      where('logDate', '>=', start),
-      where('logDate', '<=', end),
-      limit(params.maxDocs ?? 1500)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
-  } catch (err) {
-    logFirestoreError(err, OperationType.LIST, `dailyLogs[${start}..${end}]`);
-    return [];
+  const docLimit = params.maxDocs ?? 1500;
+  const cacheKey = `${start}..${end}|${docLimit}`;
+  const now = Date.now();
+
+  const cached = rangeLogsCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
   }
+  const existing = rangeLogsInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const runFetch = (async (): Promise<FirestoreDailyLogDoc[]> => {
+    try {
+      const q = query(
+        collection(db, 'dailyLogs'),
+        where('logDate', '>=', start),
+        where('logDate', '<=', end),
+        limit(docLimit)
+      );
+      const snap = await getDocs(q);
+      const rows = snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
+      rangeLogsCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, data: rows });
+      pruneCacheIfNeeded(rangeLogsCache);
+      return rows;
+    } catch (err) {
+      logFirestoreError(err, OperationType.LIST, `dailyLogs[${start}..${end}]`);
+      return [];
+    } finally {
+      rangeLogsInFlight.delete(cacheKey);
+    }
+  })();
+
+  rangeLogsInFlight.set(cacheKey, runFetch);
+  return runFetch;
 }
 
 /**

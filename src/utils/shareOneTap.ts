@@ -895,6 +895,7 @@ export async function buildPersonalChartCanvas(params: {
   rank?: number;
   totalMembers?: number;
   barColor?: string;
+  referenceTarget?: number;
   bars: Array<{
     label: string;
     steps: number;
@@ -1000,15 +1001,20 @@ export async function buildPersonalChartCanvas(params: {
   ctx.stroke();
 
   const shown = params.bars;
-  const maxVal = Math.max(1, ...shown.map((b) => Math.max(b.steps, b.target)));
+  const refTarget =
+    params.referenceTarget && params.referenceTarget > 0
+      ? params.referenceTarget
+      : shown.find((b) => b.steps > 0 && b.target > 0)?.target ||
+        shown.find((b) => b.target > 0)?.target ||
+        0;
+  const maxVal = Math.max(1, refTarget, ...shown.map((b) => b.steps));
   const plotBottom = chartY + chartH - 76;
   const plotTop = chartY + 66;
   const plotH = plotBottom - plotTop;
   const dense = shown.length > 14;
 
   // Target dashed line + exact target steps label
-  if (shown.length > 0) {
-    const refTarget = shown[0].target;
+  if (shown.length > 0 && refTarget > 0) {
     const targetY = plotBottom - Math.min(plotH, Math.round((refTarget / maxVal) * plotH));
     ctx.save();
     ctx.setLineDash([7, 5]);

@@ -4,15 +4,18 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   Unsubscribe,
-  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, logFirestoreError, OperationType } from '../../lib/firebase';
-import { FirestoreDailyLogDoc, FirestoreUserDoc } from '../../lib/firestoreSync';
+import {
+  fetchTeamDailyLogsForRange,
+  FirestoreDailyLogDoc,
+  FirestoreUserDoc,
+  invalidateFirestoreReadCaches,
+} from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
 import {
   getDatesOfISOWeek,
@@ -291,24 +294,13 @@ export async function ensureBattleAccountsAdditive(
 
 /**
  * Fetch all `dailyLogs` within a Team Battle date range (single source of truth = official `dailyLogs`).
+ * Shares the 45s TTL + in-flight deduplicated cache with FeedTab & SpecialEventArena.
  */
 export async function fetchBattleLogsForDateRange(
   startDate: string,
   endDate: string
 ): Promise<FirestoreDailyLogDoc[]> {
-  if (!db) return [];
-  try {
-    const q = query(
-      collection(db, 'dailyLogs'),
-      where('logDate', '>=', startDate),
-      where('logDate', '<=', endDate)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
-  } catch (err) {
-    logFirestoreError(err, OperationType.LIST, `dailyLogs[${startDate}..${endDate}]`);
-    return [];
-  }
+  return fetchTeamDailyLogsForRange({ startDate, endDate, maxDocs: 2500 });
 }
 
 /**
@@ -346,6 +338,7 @@ export async function adminUpdateMemberBattleDayRawSteps(params: {
       },
       { merge: true }
     );
+    invalidateFirestoreReadCaches(member.id);
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `dailyLogs/${member.id}_${logDate}`);
     throw err;

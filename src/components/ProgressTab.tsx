@@ -74,6 +74,50 @@ interface ChartBarItem {
 
 const ROOT_MODES: RootChartMode[] = ['day', 'week', 'month', 'year'];
 
+/**
+ * Pick the representative daily target from positive recorded targets within a week's 7 days (T2–CN).
+ * Uses frequency mode so a single backfilled/edited day cannot distort the whole week's target line.
+ */
+function pickDisplayedWeekTarget(
+  recordedTargets: number[],
+  isCurrentWeek: boolean,
+  currentDailyTarget: number
+): number | null {
+  const valid = recordedTargets.filter((v) => Number.isFinite(v) && v > 0);
+  if (valid.length === 0) return null;
+
+  const counts = new Map<number, { count: number; firstIdx: number; lastIdx: number }>();
+  valid.forEach((val, idx) => {
+    const prev = counts.get(val);
+    if (prev) {
+      prev.count += 1;
+      prev.lastIdx = idx;
+    } else {
+      counts.set(val, { count: 1, firstIdx: idx, lastIdx: idx });
+    }
+  });
+
+  const entries = Array.from(counts.entries());
+  entries.sort((a, b) => {
+    // 1. Highest frequency wins
+    if (b[1].count !== a[1].count) return b[1].count - a[1].count;
+    // 2. Tie-breaker for past weeks: prefer historical target distinct from current week's target, else earliest day
+    if (!isCurrentWeek) {
+      const aHistorical = a[0] !== currentDailyTarget ? 1 : 0;
+      const bHistorical = b[0] !== currentDailyTarget ? 1 : 0;
+      if (bHistorical !== aHistorical) return bHistorical - aHistorical;
+      return a[1].firstIdx - b[1].firstIdx;
+    }
+    // 3. Tie-breaker for current week: prefer current live target, else latest day
+    const aCurrent = a[0] === currentDailyTarget ? 1 : 0;
+    const bCurrent = b[0] === currentDailyTarget ? 1 : 0;
+    if (bCurrent !== aCurrent) return bCurrent - aCurrent;
+    return b[1].lastIdx - a[1].lastIdx;
+  });
+
+  return entries[0][0];
+}
+
 export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   t,
   member,
@@ -250,9 +294,11 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
 
   /**
    * Resolve exact historical daily target (`weekDailyTarget`) for any ISO week (y, w):
-   * Priority 1: `users/{userId}/weeklyConfigs/{weekId}` (baseSteps * (1 + weeklyMode / 100))
-   * Priority 2: Recorded `log.targetSteps` / `log.dailyTarget` from `dailyLogs` within that week's 7 days (T2–CN)
-   * Priority 3: Fallback to current `baseDailyTarget` ONLY when that week has no historical record
+   * - Current ISO week: uses live active `baseDailyTarget`
+   * - Past ISO weeks:
+   *   Priority 1: Recorded `log.targetSteps` / `log.dailyTarget` directly from the 7 days (T2–CN) of week (y, w)
+   *   Priority 2: Stored `users/{userId}/weeklyConfigs/{weekId}` or `weeklyHistory[weekId]`
+   *   Priority 3: Fallback to current `baseDailyTarget` ONLY when that week has zero historical records
    */
   const resolveWeekDailyTarget = useMemo(() => {
     const cache = new Map<string, number>();
@@ -261,13 +307,36 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       const cached = cache.get(cacheKey);
       if (cached !== undefined) return cached;
 
-      // Current ISO week always reflects the live active target unless overridden by explicit config
-      if (y === isoYear && w === isoWeek) {
+      const isCurrentWeek = y === isoYear && w === isoWeek;
+      if (isCurrentWeek) {
         cache.set(cacheKey, baseDailyTarget);
         return baseDailyTarget;
       }
 
-      // Priority 1: Stored weeklyConfigs/{weekId}
+      // Priority 1: Direct extraction from the 7 days (T2–CN) of week (y, w) in dailyLogs
+      const weekDates = getDatesOfISOWeek(y, w);
+      const loggedTargetsWithSteps: number[] = [];
+      const allRecordedTargets: number[] = [];
+      for (const d of weekDates) {
+        const log = dailyLogMap.get(d.dateKey);
+        if (log && log.recordedTarget > 0) {
+          allRecordedTargets.push(log.recordedTarget);
+          if (log.steps > 0) {
+            loggedTargetsWithSteps.push(log.recordedTarget);
+          }
+        }
+      }
+      const fromLogs = pickDisplayedWeekTarget(
+        loggedTargetsWithSteps.length > 0 ? loggedTargetsWithSteps : allRecordedTargets,
+        false,
+        baseDailyTarget
+      );
+      if (fromLogs && fromLogs > 0) {
+        cache.set(cacheKey, fromLogs);
+        return fromLogs;
+      }
+
+      // Priority 2a: Stored weeklyConfigs/{weekId}
       const paddedKey = `${y}-W${String(w).padStart(2, '0')}`;
       const cfg =
         weeklyConfigs[paddedKey] ||
@@ -277,20 +346,6 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       if (fromConfig && fromConfig > 0) {
         cache.set(cacheKey, fromConfig);
         return fromConfig;
-      }
-
-      // Priority 2: Scan dailyLogs across the 7 days (T2–CN) of week (y, w)
-      const weekDates = getDatesOfISOWeek(y, w);
-      let latestRecordedTarget = 0;
-      for (const d of weekDates) {
-        const log = dailyLogMap.get(d.dateKey);
-        if (log && log.recordedTarget > 0) {
-          latestRecordedTarget = log.recordedTarget;
-        }
-      }
-      if (latestRecordedTarget > 0) {
-        cache.set(cacheKey, latestRecordedTarget);
-        return latestRecordedTarget;
       }
 
       // Priority 2b: Live weeklyHistory entry if populated from real historical logs
@@ -303,7 +358,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
         }
       }
 
-      // Priority 3: Fallback to current member weekly target
+      // Priority 3: Fallback to current member weekly target (empty week with zero historical data)
       cache.set(cacheKey, baseDailyTarget);
       return baseDailyTarget;
     };
@@ -421,13 +476,41 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
 
     const buildWeekDaysBars = (y: number, w: number) => {
       const dates = getDatesOfISOWeek(y, w);
-      const weekDailyTarget = resolveWeekDailyTarget(y, w);
-      const bars: ChartBarItem[] = dates.map((d) => {
+      const isCurrentWeek = y === isoYear && w === isoWeek;
+
+      // Inspect raw 7-day entries first so displayedWeekTarget comes DIRECTLY from the displayed week's bars
+      const rawDays = dates.map((d) => {
         const log = dailyLogMap.get(d.dateKey);
-        const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey);
-        const steps = log?.steps ?? 0;
-        const target = log && log.recordedTarget > 0 ? log.recordedTarget : weekDailyTarget;
-        const pts = log?.pts ?? 0;
+        return {
+          d,
+          log,
+          steps: log?.steps ?? 0,
+          recordedTarget: log?.recordedTarget ?? 0,
+          pts: log?.pts ?? 0,
+          isFrozen: log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey),
+        };
+      });
+
+      const recordedWithSteps = rawDays
+        .filter((item) => item.steps > 0 && item.recordedTarget > 0)
+        .map((item) => item.recordedTarget);
+      const allRecorded = rawDays
+        .filter((item) => item.recordedTarget > 0)
+        .map((item) => item.recordedTarget);
+
+      const directTarget = !isCurrentWeek
+        ? pickDisplayedWeekTarget(
+            recordedWithSteps.length > 0 ? recordedWithSteps : allRecorded,
+            false,
+            baseDailyTarget
+          )
+        : null;
+
+      const displayedWeekTarget =
+        directTarget && directTarget > 0 ? directTarget : resolveWeekDailyTarget(y, w);
+
+      const bars: ChartBarItem[] = rawDays.map(({ d, steps, recordedTarget, pts, isFrozen }) => {
+        const target = recordedTarget > 0 ? recordedTarget : displayedWeekTarget;
         const passed = steps >= target && target > 0;
         return {
           key: d.dateKey,
@@ -442,7 +525,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           passed,
         };
       });
-      return { bars, weekDailyTarget };
+      return { bars, weekDailyTarget: displayedWeekTarget };
     };
 
     const buildMonthWeeksBars = (y: number, m: number) => {
@@ -648,12 +731,8 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     return () => cancelAnimationFrame(rafId);
   }, [rootMode, viewMonth, viewYear, chartBars.length]);
 
-  const referenceTarget = chartReferenceTarget || baseDailyTarget;
-  const maxBarVal = Math.max(
-    1,
-    referenceTarget,
-    ...chartBars.map((b) => Math.max(b.steps, b.target))
-  );
+  const displayedTarget = chartReferenceTarget > 0 ? chartReferenceTarget : baseDailyTarget;
+  const chartMaxY = Math.max(1, displayedTarget, ...chartBars.map((b) => b.steps));
   const tooltipBar =
     activeTooltipIdx !== null && chartBars[activeTooltipIdx]
       ? chartBars[activeTooltipIdx]
@@ -687,6 +766,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       rank: memberRank,
       totalMembers,
       barColor: userBarColor,
+      referenceTarget: displayedTarget,
       bars: chartBars.map((b) => ({
         label: b.label,
         steps: b.steps,
@@ -714,7 +794,10 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     year: 'Năm',
   };
 
-  const targetLinePct = Math.min(82, Math.max(10, Math.round((referenceTarget / maxBarVal) * 80)));
+  const targetLinePct = Math.min(
+    100,
+    Math.max(2, Number(((displayedTarget / chartMaxY) * 100).toFixed(2)))
+  );
 
   const formatBarTopSteps = (steps: number): string => {
     if (steps <= 0) return rootMode === 'day' || rootMode === 'week' ? '0' : '';
@@ -1021,115 +1104,119 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                   : undefined
               }
             >
-              {/* Fixed-height Plot Area (h-[210px] Mobile / h-[250px] Desktop) */}
-              <div
-                className={`relative h-[210px] sm:h-[250px] pt-6 flex items-end ${
-                  rootMode === 'month'
-                    ? 'gap-1'
-                    : rootMode === 'year'
-                    ? 'gap-1.5 sm:gap-2'
-                    : 'gap-2 sm:gap-3'
-                } px-1 border-b border-line/70`}
-              >
-                {/* Dashed Horizontal Target Line with exact step label */}
-                {chartBars.length > 0 && referenceTarget > 0 && (
-                  <div
-                    style={{ bottom: `${targetLinePct}%` }}
-                    className="absolute inset-x-1 border-t border-dashed border-brand-amber/65 pointer-events-none z-20"
-                  >
-                    <span className="sticky left-1 sm:left-auto float-right -mt-5 text-[10px] sm:text-[11px] font-mono font-bold tabular-nums text-ink-gold bg-surface-card/95 border border-brand-amber/35 px-1.5 py-0.5 rounded-md shadow-xs whitespace-nowrap">
-                      🎯 Mục tiêu: {referenceTarget.toLocaleString('vi-VN')} bước
-                    </span>
-                  </div>
-                )}
-
-                {chartBars.map((bar, idx) => {
-                  const hasSteps = bar.steps > 0;
-                  const rawHeightPct = Math.round((bar.steps / maxBarVal) * 80);
-                  const heightPct = hasSteps ? Math.max(5, Math.min(82, rawHeightPct)) : 2.5;
-                  const isTooltipOpen = activeTooltipIdx === idx;
-                  const topStepsLabel = formatBarTopSteps(bar.steps);
-
-                  const barFillColor = bar.isFrozen
-                    ? '#00ADE3'
-                    : !hasSteps
-                    ? theme === 'light'
-                      ? '#CBD5E1'
-                      : '#2B3140'
-                    : userBarColor;
-
-                  return (
-                    <button
-                      key={bar.key}
-                      ref={bar.isCurrent ? currentBarRef : undefined}
-                      type="button"
-                      data-progress-chart-bar
-                      onMouseEnter={() => {
-                        if (pinnedTooltipIndex === null) setHoveredIndex(idx);
-                      }}
-                      onClick={() => {
-                        setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
-                        setHoveredIndex(idx);
-                      }}
-                      aria-label={`${bar.fullLabel}: ${bar.steps.toLocaleString('vi-VN')} bước`}
-                      className={`relative flex-1 min-w-0 h-full flex flex-col items-center justify-end rounded-t-xl px-0.5 group cursor-pointer focus-visible:outline-none select-none z-10 transition-colors ${
-                        isTooltipOpen
-                          ? 'bg-brand-cyan/10 ring-1 ring-brand-cyan/45'
-                          : bar.isCurrent
-                          ? 'bg-brand-amber/8'
-                          : 'hover:bg-surface-hover/50'
-                      }`}
+              {/* Fixed-height Plot Area with Top Headroom OUTSIDE the 0–100% Coordinate Box
+                  so the dashed target line and every bar share the EXACT same pixel scale */}
+              <div className="pt-9">
+                <div
+                  className={`relative h-[176px] sm:h-[214px] flex items-end ${
+                    rootMode === 'month'
+                      ? 'gap-1'
+                      : rootMode === 'year'
+                      ? 'gap-1.5 sm:gap-2'
+                      : 'gap-2 sm:gap-3'
+                  } px-1 border-b border-line/70`}
+                >
+                  {/* Dashed Horizontal Target Line aligned strictly to displayedTarget / chartMaxY */}
+                  {chartBars.length > 0 && displayedTarget > 0 && (
+                    <div
+                      style={{ bottom: `${targetLinePct}%` }}
+                      className="absolute inset-x-1 border-t border-dashed border-brand-amber/75 pointer-events-none z-20"
                     >
-                      {/* Direct step count label perched right above bar top */}
-                      {topStepsLabel && (
-                        <span
-                          className={`mb-1 font-mono tabular-nums leading-none whitespace-nowrap ${
-                            rootMode === 'month' || rootMode === 'year'
-                              ? 'text-[9px] sm:text-[10px]'
-                              : 'text-[10px] sm:text-[11px]'
-                          } ${
-                            bar.isFrozen
-                              ? 'text-brand-cyan font-bold'
-                              : isTooltipOpen || bar.isCurrent
-                              ? 'text-ink-gold font-bold'
-                              : hasSteps
-                              ? 'text-ink-body font-semibold'
-                              : 'text-ink-faint'
-                          }`}
-                        >
-                          {bar.isFrozen && !hasSteps ? '❄️' : topStepsLabel}
-                        </span>
-                      )}
+                      <span className="sticky left-1 sm:left-auto float-right -mt-6 text-[10px] sm:text-[11px] font-mono font-bold tabular-nums text-ink-gold bg-surface-card/95 border border-brand-amber/35 px-1.5 py-0.5 rounded-md shadow-xs whitespace-nowrap">
+                        🎯 Mục tiêu: {displayedTarget.toLocaleString('vi-VN')} bước
+                      </span>
+                    </div>
+                  )}
 
-                      <div
-                        style={{
-                          height: `${heightPct}%`,
-                          backgroundColor: barFillColor,
-                          opacity: !hasSteps
-                            ? 0.42
-                            : bar.isCurrent || isTooltipOpen
-                            ? 1
-                            : bar.passed
-                            ? 0.94
-                            : 0.72,
+                  {chartBars.map((bar, idx) => {
+                    const hasSteps = bar.steps > 0;
+                    const exactPct = Number(((bar.steps / chartMaxY) * 100).toFixed(2));
+                    const heightPct = hasSteps ? Math.max(3, Math.min(100, exactPct)) : 1.5;
+                    const isTooltipOpen = activeTooltipIdx === idx;
+                    const topStepsLabel = formatBarTopSteps(bar.steps);
+
+                    const barFillColor = bar.isFrozen
+                      ? '#00ADE3'
+                      : !hasSteps
+                      ? theme === 'light'
+                        ? '#CBD5E1'
+                        : '#2B3140'
+                      : userBarColor;
+
+                    return (
+                      <button
+                        key={bar.key}
+                        ref={bar.isCurrent ? currentBarRef : undefined}
+                        type="button"
+                        data-progress-chart-bar
+                        onMouseEnter={() => {
+                          if (pinnedTooltipIndex === null) setHoveredIndex(idx);
                         }}
-                        className={`w-full ${
-                          rootMode === 'month'
-                            ? 'max-w-[22px] rounded-t-md'
-                            : rootMode === 'year'
-                            ? 'max-w-[32px] rounded-t-md'
-                            : 'max-w-[44px] rounded-t-lg'
-                        } transition-all duration-200 ${
+                        onClick={() => {
+                          setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
+                          setHoveredIndex(idx);
+                        }}
+                        aria-label={`${bar.fullLabel}: ${bar.steps.toLocaleString('vi-VN')} bước`}
+                        className={`relative flex-1 min-w-0 h-full flex items-end justify-center rounded-t-xl px-0.5 group cursor-pointer focus-visible:outline-none select-none z-10 transition-colors ${
                           isTooltipOpen
-                            ? 'ring-2 ring-brand-cyan scale-[1.03]'
+                            ? 'bg-brand-cyan/10 ring-1 ring-brand-cyan/45'
                             : bar.isCurrent
-                            ? 'ring-1 ring-ink-gold'
-                            : 'group-hover:opacity-100'
+                            ? 'bg-brand-amber/8'
+                            : 'hover:bg-surface-hover/50'
                         }`}
-                      />
-                    </button>
-                  );
-                })}
+                      >
+                        {/* Direct step count label perched right above bar top without altering bar scale */}
+                        {topStepsLabel && (
+                          <span
+                            style={{ bottom: `calc(${heightPct}% + 4px)` }}
+                            className={`absolute left-1/2 -translate-x-1/2 pointer-events-none z-30 font-mono tabular-nums leading-none whitespace-nowrap ${
+                              rootMode === 'month' || rootMode === 'year'
+                                ? 'text-[9px] sm:text-[10px]'
+                                : 'text-[10px] sm:text-[11px]'
+                            } ${
+                              bar.isFrozen
+                                ? 'text-brand-cyan font-bold'
+                                : isTooltipOpen || bar.isCurrent
+                                ? 'text-ink-gold font-bold'
+                                : hasSteps
+                                ? 'text-ink-body font-semibold'
+                                : 'text-ink-faint'
+                            }`}
+                          >
+                            {bar.isFrozen && !hasSteps ? '❄️' : topStepsLabel}
+                          </span>
+                        )}
+
+                        <div
+                          style={{
+                            height: `${heightPct}%`,
+                            backgroundColor: barFillColor,
+                            opacity: !hasSteps
+                              ? 0.42
+                              : bar.isCurrent || isTooltipOpen
+                              ? 1
+                              : bar.passed
+                              ? 0.94
+                              : 0.72,
+                          }}
+                          className={`w-full ${
+                            rootMode === 'month'
+                              ? 'max-w-[22px] rounded-t-md'
+                              : rootMode === 'year'
+                              ? 'max-w-[32px] rounded-t-md'
+                              : 'max-w-[44px] rounded-t-lg'
+                          } transition-all duration-200 ${
+                            isTooltipOpen
+                              ? 'ring-2 ring-brand-cyan scale-[1.03]'
+                              : bar.isCurrent
+                              ? 'ring-1 ring-ink-gold'
+                              : 'group-hover:opacity-100'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* X-Axis Labels Row (cleanly aligned right under each bar) */}

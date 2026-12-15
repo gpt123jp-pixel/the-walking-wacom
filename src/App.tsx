@@ -522,35 +522,8 @@ export default function App() {
     return unsubscribe;
   }, [authReady, localTime.dateKey, retryNonce, syncMembersFromCloudSnapshots]);
 
-  // Dedicated real-time subscription for Moments feed with independent pagination
-  useEffect(() => {
-    if (!authReady) return;
-    return subscribeMomentsRealtime({
-      momentsLimit,
-      onMoments: (cloudMoments) => {
-        setMoments(cloudMoments);
-      },
-      onError: (err, path) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        setSyncStatus('error');
-        setSyncError(`Firestore (${path}): ${msg}`);
-      },
-    });
-  }, [authReady, momentsLimit, retryNonce]);
-
-  // Real-time subscription to Special Events Arena (`specialEvents` collection)
-  useEffect(() => {
-    if (!authReady) return;
-    const unsubscribe = subscribeSpecialEvents(
-      (cloudEvents) => {
-        setSpecialEvents(cloudEvents);
-      },
-      () => {
-        // Non-fatal if collection is empty or offline
-      }
-    );
-    return unsubscribe;
-  }, [authReady, retryNonce]);
+  // Note: `moments` (photo payloads) and `specialEvents` subscriptions are attached
+  // only after `isOnboarded` resolves below so unauthenticated / login views incur 0 extra reads.
 
   // Real-time subscription to modular Team Battle state (`systemConfig/teamBattleState`)
   useEffect(() => {
@@ -598,14 +571,34 @@ export default function App() {
     }
   }, [authReady, initialCloudLoaded, teamBattleLifecycle, adminModalOpen, refreshBattleLogs]);
 
-  // Auto-seed ONLY the 3 missing Team Battle accounts (Charlie, Kent, Richard) + admin_sys once on startup
+  // Auto-seed ONLY the 3 missing Team Battle accounts (Charlie, Kent, Richard) + admin_sys once on startup.
+  // Fast in-memory check against live `members` skips the Firestore collection scan completely when already seeded!
   const rosterSeedAttemptedRef = useRef(false);
   useEffect(() => {
     if (!authReady || !initialCloudLoaded || syncStatus !== 'live') return;
     if (rosterSeedAttemptedRef.current) return;
     rosterSeedAttemptedRef.current = true;
+
+    const existingIds = new Set(members.map((m) => m.id.toLowerCase()));
+    const existingNames = new Set(
+      members.map((m) =>
+        m.name
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .trim()
+          .toLowerCase()
+          .split(' ')[0]
+      )
+    );
+    const allSeededPresent =
+      existingIds.has(ADMIN_SYS_ID) &&
+      ['charlie', 'kent', 'richard'].every(
+        (key) => existingIds.has(key) || existingIds.has(`tb_${key}`) || existingNames.has(key)
+      );
+    if (allSeededPresent) return;
+
     ensureTeamBattleRosterSeeded(localTime.dateKey).catch(() => {});
-  }, [authReady, initialCloudLoaded, syncStatus, localTime.dateKey]);
+  }, [authReady, initialCloudLoaded, syncStatus, members, localTime.dateKey]);
 
   // Auto-redirect away from Battle tab if Admin returns the app to classic Web 1.00
   useEffect(() => {
@@ -778,6 +771,36 @@ export default function App() {
   const isOnboarded = Boolean(
     loggedInMember && loggedInMember.name.trim().length >= 2 && loggedInMember.week1Capacity >= 1000
   );
+
+  // Dedicated real-time subscription for Moments feed (deferred until logged in to save reads & bandwidth on login gate)
+  useEffect(() => {
+    if (!authReady || !isOnboarded) return;
+    return subscribeMomentsRealtime({
+      momentsLimit,
+      onMoments: (cloudMoments) => {
+        setMoments(cloudMoments);
+      },
+      onError: (err, path) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSyncStatus('error');
+        setSyncError(`Firestore (${path}): ${msg}`);
+      },
+    });
+  }, [authReady, isOnboarded, momentsLimit, retryNonce]);
+
+  // Real-time subscription to Special Events Arena (`specialEvents` collection, deferred until logged in)
+  useEffect(() => {
+    if (!authReady || !isOnboarded) return;
+    const unsubscribe = subscribeSpecialEvents(
+      (cloudEvents) => {
+        setSpecialEvents(cloudEvents);
+      },
+      () => {
+        // Non-fatal if collection is empty or offline
+      }
+    );
+    return unsubscribe;
+  }, [authReady, isOnboarded, retryNonce]);
 
   // Strictly show 🛡️ Admin Panel only for canonical Root Admin Alex (evaluated on loggedInMember)
   const canAccessAdmin = Boolean(
@@ -996,29 +1019,31 @@ export default function App() {
     showToast('Đã lưu Mã PIN 4 số mới lên Cloud');
   };
 
-  const handleUpdateChartColor = async (hex: string) => {
-    if (!activeMember) return;
-    await updateUserChartColorInFirestore(activeMember.id, hex);
-    showToast('🎨 Đã cập nhật màu cột Wacom trên biểu đồ & ảnh Share');
-  };
+  const handleUpdateChartColor = useCallback(
+    async (hex: string) => {
+      if (!activeMember) return;
+      await updateUserChartColorInFirestore(activeMember.id, hex);
+      showToast('🎨 Đã cập nhật màu cột Wacom trên biểu đồ & ảnh Share');
+    },
+    [activeMember, showToast]
+  );
 
-  const handleToggleActivityReaction = async (
-    activityId: string,
-    emojiKey: ReactionEmojiKey,
-    alreadyReacted: boolean
-  ) => {
-    if (!activeMember) return;
-    try {
-      await toggleActivityReactionInFirestore({
-        activityId,
-        emojiKey,
-        userId: activeMember.id,
-        alreadyReacted,
-      });
-    } catch {
-      showToast('Không thể cập nhật biểu cảm lúc này');
-    }
-  };
+  const handleToggleActivityReaction = useCallback(
+    async (activityId: string, emojiKey: ReactionEmojiKey, alreadyReacted: boolean) => {
+      if (!activeMember) return;
+      try {
+        await toggleActivityReactionInFirestore({
+          activityId,
+          emojiKey,
+          userId: activeMember.id,
+          alreadyReacted,
+        });
+      } catch {
+        showToast('Không thể cập nhật biểu cảm lúc này');
+      }
+    },
+    [activeMember, showToast]
+  );
 
   const handleSaveSpecialEvent = async (event: SpecialEvent) => {
     await saveSpecialEventToFirestore(event);
@@ -1545,7 +1570,7 @@ export default function App() {
     }
   };
 
-  const handleToggleRsvp = (meetupId: string) => {
+  const handleToggleRsvp = useCallback((meetupId: string) => {
     setPrefs((prev) => {
       const exists = prev.rsvpMeetupIds.includes(meetupId);
       return {
@@ -1555,7 +1580,7 @@ export default function App() {
           : [...prev.rsvpMeetupIds, meetupId],
       };
     });
-  };
+  }, []);
 
   // Admin Console Handlers
   const handleAdminUpdateMember = async (
@@ -1842,6 +1867,25 @@ export default function App() {
     []
   );
   const handleLoadMoreMoments = useCallback(() => setMomentsLimit((n) => n + 30), []);
+
+  const feedTeamBattleProps = useMemo(
+    () => ({
+      lifecycle: teamBattleLifecycle,
+      config: teamBattleConfig,
+      battleLogs,
+      canSeeThroughFog,
+      currentHour: localTime.hour,
+      onOpenBattleTab: openBattleTab,
+    }),
+    [
+      teamBattleLifecycle,
+      teamBattleConfig,
+      battleLogs,
+      canSeeThroughFog,
+      localTime.hour,
+      openBattleTab,
+    ]
+  );
 
   const navItems = useMemo<
     Array<{
@@ -2257,14 +2301,7 @@ export default function App() {
                   onDeployShield={handleDeployShield}
                   onToggleReaction={handleToggleActivityReaction}
                   onShare={handleOneTapShare}
-                  teamBattle={{
-                    lifecycle: teamBattleLifecycle,
-                    config: teamBattleConfig,
-                    battleLogs,
-                    canSeeThroughFog,
-                    currentHour: localTime.hour,
-                    onOpenBattleTab: openBattleTab,
-                  }}
+                  teamBattle={feedTeamBattleProps}
                 />
               </Suspense>
             )}

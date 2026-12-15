@@ -40,7 +40,7 @@ interface MomentsTabProps {
   onShare: (payload: SharePayload) => void;
 }
 
-export const MomentsTab: React.FC<MomentsTabProps> = ({
+export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
   t,
   moments,
   members,
@@ -403,4 +403,4 @@ export const MomentsTab: React.FC<MomentsTabProps> = ({
       )}
     </div>
   );
-};
+});

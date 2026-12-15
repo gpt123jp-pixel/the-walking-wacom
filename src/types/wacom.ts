@@ -6,7 +6,7 @@ export type SquadId = 'cyan' | 'magenta' | 'green';
 
 export type SeasonId = 'season0' | 'season1' | 'season2';
 
-export type TabId = 'today' | 'progress' | 'feed' | 'moments';
+export type TabId = 'today' | 'progress' | 'battle' | 'feed' | 'moments';
 
 export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
 

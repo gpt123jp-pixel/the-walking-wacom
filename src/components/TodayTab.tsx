@@ -53,6 +53,9 @@ import {
 } from '../utils/scoring';
 import { MidnightCountdown } from './MidnightCountdown';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
+import { TeamBattleCountdownBanner } from '../features/teamBattle/TeamBattleCountdownBanner';
+import { getBattleBackfillRule } from '../features/teamBattle/rules';
+import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
 
 export interface StepSubmissionPayload {
   steps: number;
@@ -82,6 +85,9 @@ interface TodayTabProps {
   onOpenTierModal: () => void;
   onOpenFreezeModal: () => void;
   onShare: (payload: SharePayload) => void;
+  teamBattleLifecycle?: TeamBattleLifecycle;
+  teamBattleConfig?: TeamBattleStateConfig;
+  onOpenBattleTab?: () => void;
 }
 
 export const TodayTab: React.FC<TodayTabProps> = React.memo(({
@@ -100,10 +106,18 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   onOpenTierModal,
   onOpenFreezeModal,
   onShare,
+  teamBattleLifecycle = 'web_1_00',
+  teamBattleConfig,
+  onOpenBattleTab,
 }) => {
   const yesterdayDateKey = getPreviousDateKey(localTime.dateKey);
   const yesterdayDisplayDM = formatDateKeyDM(yesterdayDateKey);
   const [selectedLogDay, setSelectedLogDay] = useState<'today' | 'yesterday'>('today');
+
+  const isTeamBattleLive = teamBattleLifecycle === 'live';
+  const backfillRule = teamBattleConfig
+    ? getBattleBackfillRule(teamBattleLifecycle, teamBattleConfig, localTime.dateKey, localTime.hour)
+    : { allowYesterdayForEvent: true, isFinalEventDay: false, cutoffLabel: '', reason: '' };
 
   const [stepsInput, setStepsInput] = useState<string>(String(member.todaySteps || ''));
   const [proofPreview, setProofPreview] = useState<string | undefined>(member.todayProofImage);
@@ -134,6 +148,15 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
+  const justSubmittedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (justSubmittedTimerRef.current !== null) {
+        window.clearTimeout(justSubmittedTimerRef.current);
+      }
+    };
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingRawFileRef = useRef<File | null>(null);
   const pendingAiDataUrlRef = useRef<string | null>(null);
@@ -180,7 +203,15 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     localTime.dateKey,
   ]);
 
+  // Lock Yesterday tab on Final Day of Team Battle (26/12 or 20/01)
+  useEffect(() => {
+    if (backfillRule.isFinalEventDay && selectedLogDay === 'yesterday') {
+      setSelectedLogDay('today');
+    }
+  }, [backfillRule.isFinalEventDay, selectedLogDay]);
+
   const handleSelectLogDay = (day: 'today' | 'yesterday') => {
+    if (day === 'yesterday' && backfillRule.isFinalEventDay) return;
     if (day === selectedLogDay) return;
     setSelectedLogDay(day);
     // Only clear/restore cached today proof if user hasn't just scanned a fresh photo
@@ -312,8 +343,12 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
         onStatusChange: (msg) => setOcrStatusText(msg),
       });
       setOcrResult(verification);
-      // Auto-switch target day toggle when AI detects Today vs Yesterday on the photo
-      if (verification.dateStatus === 'MATCH' && verification.matchedDay === 'yesterday') {
+      // Auto-switch target day toggle when AI detects Today vs Yesterday on the photo (respect Final Day lock)
+      if (
+        verification.dateStatus === 'MATCH' &&
+        verification.matchedDay === 'yesterday' &&
+        !backfillRule.isFinalEventDay
+      ) {
         setSelectedLogDay('yesterday');
       } else if (verification.dateStatus === 'MATCH' && verification.matchedDay === 'today') {
         setSelectedLogDay('today');
@@ -424,7 +459,13 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
         setAnomalyConfirmed(false);
       }
       setJustSubmitted(true);
-      window.setTimeout(() => setJustSubmitted(false), 2400);
+      if (justSubmittedTimerRef.current !== null) {
+        window.clearTimeout(justSubmittedTimerRef.current);
+      }
+      justSubmittedTimerRef.current = window.setTimeout(() => {
+        setJustSubmitted(false);
+        justSubmittedTimerRef.current = null;
+      }, 2400);
     } finally {
       setIsSubmitting(false);
     }
@@ -492,6 +533,11 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
 
   return (
     <div className="space-y-6">
+      {/* Phase 1 Coming Soon Countdown Banner above familiar 2-column TodayTab layout */}
+      {teamBattleLifecycle === 'coming_soon' && onOpenBattleTab && (
+        <TeamBattleCountdownBanner onOpenBattleTab={onOpenBattleTab} />
+      )}
+
       {/* Top 2-column desktop / single-column mobile hero */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Focal Anchor Card: Today's Target + Live Progress */}
@@ -516,14 +562,21 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
-                    <button
-                      type="button"
-                      onClick={onOpenTierModal}
-                      style={{ color: tierCfg.accentColor }}
-                      className="font-medium hover:underline cursor-pointer"
-                    >
-                      {tierInfo.name} ({tierInfo.range})
-                    </button>
+                    {isTeamBattleLive ? (
+                      <span className="font-medium text-brand-amber inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Auto Step Base (Team Battle)</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenTierModal}
+                        style={{ color: tierCfg.accentColor }}
+                        className="font-medium hover:underline cursor-pointer"
+                      >
+                        {tierInfo.name} ({tierInfo.range})
+                      </button>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="italic text-ink-gold/90">{t.slogan}</span>
                     {joinedFormatted && (
@@ -608,21 +661,32 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                       (1 + {growthPctDisplay}%)
                     </span>
                     <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={onOpenTierModal}
-                      className="text-brand-cyan hover:underline cursor-pointer"
-                    >
-                      {tierInfo.name}
-                    </button>
+                    {isTeamBattleLive ? (
+                      <span className="text-brand-amber inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        <span>Khóa Hệ Tuần (Tự đồng bộ sáng Thứ Hai)</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenTierModal}
+                        className="text-brand-cyan hover:underline cursor-pointer"
+                      >
+                        {tierInfo.name}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div className="text-left sm:text-right text-xs text-ink-muted space-y-1 shrink-0">
                   <div className="font-mono text-brand-green font-semibold">
-                    {tierInfo.bonusLabel}
+                    {isTeamBattleLive ? '⚔️ Mùa giải Team Battle' : tierInfo.bonusLabel}
                   </div>
-                  <div>Mục tiêu cố định minh bạch theo Hệ tuần</div>
+                  <div>
+                    {isTeamBattleLive
+                      ? 'Step Base cập nhật tự động mỗi 00:00 Thứ Hai'
+                      : 'Mục tiêu cố định minh bạch theo Hệ tuần'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -769,23 +833,55 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                   type="button"
                   role="tab"
                   aria-selected={isYesterdayMode}
+                  disabled={backfillRule.isFinalEventDay}
                   onClick={() => handleSelectLogDay('yesterday')}
-                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    isYesterdayMode
-                      ? 'bg-brand-amber text-white dark:text-[#0F1115] shadow-sm'
-                      : 'text-ink-muted hover:text-ink hover:bg-surface-hover'
+                  title={
+                    backfillRule.isFinalEventDay
+                      ? backfillRule.reason
+                      : backfillRule.cutoffLabel || undefined
+                  }
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                    backfillRule.isFinalEventDay
+                      ? 'opacity-45 cursor-not-allowed text-ink-faint'
+                      : isYesterdayMode
+                      ? 'bg-brand-amber text-white dark:text-[#0F1115] shadow-sm cursor-pointer'
+                      : 'text-ink-muted hover:text-ink hover:bg-surface-hover cursor-pointer'
                   }`}
                 >
-                  <span>⏪ Hôm qua ({yesterdayDisplayDM})</span>
+                  {backfillRule.isFinalEventDay ? (
+                    <span>🔒 Đã khóa hôm qua</span>
+                  ) : (
+                    <span>⏪ Hôm qua ({yesterdayDisplayDM})</span>
+                  )}
                 </button>
               </div>
 
-              {/* Golden Hour vs Late Window Notice (or Yesterday Backfill Notice) */}
+              {/* Final Day hard lock banner during Team Battle */}
+              {backfillRule.isFinalEventDay && (
+                <div className="flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border bg-brand-magenta/10 border-brand-magenta/40 text-ink">
+                  <Lock className="w-4 h-4 mt-0.5 shrink-0 text-brand-magenta" />
+                  <span>
+                    <strong>{backfillRule.cutoffLabel}:</strong> {backfillRule.reason}
+                  </span>
+                </div>
+              )}
+
+              {/* Golden Hour vs Late Window Notice (or Yesterday Backfill Notice with 18:00 Team Battle cutoff) */}
               {isYesterdayMode ? (
                 <div className="flex items-start gap-2.5 text-xs leading-relaxed py-2.5 px-3 rounded-xl border bg-brand-amber/10 border-brand-amber/35 text-ink-gold">
                   <Clock className="w-4 h-4 mt-0.5 shrink-0 text-brand-amber" />
                   <span>
-                    Chế độ nộp bù <strong>Hôm qua ({yesterdayDisplayDM})</strong>: lưu thẳng vào nhật ký ngày {yesterdayDisplayDM}, tự động nối lại chuỗi Streak và hoàn <strong>+5 PTS</strong> nếu bị phạt nghỉ.
+                    {isTeamBattleLive && backfillRule.reason ? (
+                      <>
+                        <strong>{backfillRule.cutoffLabel}:</strong> {backfillRule.reason}
+                      </>
+                    ) : (
+                      <>
+                        Chế độ nộp bù <strong>Hôm qua ({yesterdayDisplayDM})</strong>: lưu thẳng vào
+                        nhật ký ngày {yesterdayDisplayDM}, tự động nối lại chuỗi Streak và hoàn{' '}
+                        <strong>+5 PTS</strong> nếu bị phạt nghỉ.
+                      </>
+                    )}
                   </span>
                 </div>
               ) : (

@@ -28,6 +28,7 @@ import {
 import { compressAvatarFile, TIER_CONFIGS, TIER_ORDER } from '../utils/scoring';
 import { PWAInstallButton } from './PWAInstallButton';
 import { MemberAvatar, WacomFiveConesLogo } from './WacomLogo';
+import { isPureSystemAdmin } from '../features/teamBattle/rules';
 
 interface OnboardingGateProps {
   t: Translations;
@@ -116,8 +117,20 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
   const filteredLoginMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
-    if (!q) return existingMembers;
-    return existingMembers.filter((m) => m.name.toLowerCase().includes(q));
+    const list = !q
+      ? existingMembers
+      : existingMembers.filter(
+          (m) =>
+            m.name.toLowerCase().includes(q) ||
+            (isPureSystemAdmin(m) && 'admin'.includes(q))
+        );
+    // Keep pure system Admin cleanly at the top when present
+    return [...list].sort((a, b) => {
+      const aSys = isPureSystemAdmin(a) ? 0 : 1;
+      const bSys = isPureSystemAdmin(b) ? 0 : 1;
+      if (aSys !== bSys) return aSys - bSys;
+      return a.name.localeCompare(b.name);
+    });
   }, [existingMembers, memberSearch]);
 
   const numericCapacity = Math.max(0, parseInt(capacityStr, 10) || 0);
@@ -496,9 +509,9 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-sm font-semibold text-ink truncate">
-                                    {m.name}
+                                    {isPureSystemAdmin(m) ? '🛡️ Admin (Hệ thống)' : m.name}
                                   </span>
-                                  {m.accessRole === 'admin' && (
+                                  {m.accessRole === 'admin' && !isPureSystemAdmin(m) && (
                                     <span className="text-[10px] font-mono text-brand-magenta font-bold">
                                       ADMIN
                                     </span>
@@ -510,8 +523,11 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                                   )}
                                 </div>
                                 <div className="text-[11px] font-mono text-ink-muted">
-                                  Base {m.week1Capacity.toLocaleString()} · {t.tiers[m.currentTier].name}
-                                  {m.pinHash ? ' · Đã có PIN' : ' · Chưa đặt PIN'}
+                                  {isPureSystemAdmin(m)
+                                    ? `Quản trị giải đấu · Không tham gia đội${m.pinHash ? ' · Đã có PIN' : ' · Đặt PIN lần đầu'}`
+                                    : `Base ${m.week1Capacity.toLocaleString()} · ${t.tiers[m.currentTier].name}${
+                                        m.pinHash ? ' · Đã có PIN' : ' · Chưa đặt PIN'
+                                      }`}
                                 </div>
                               </div>
                             </div>

@@ -56,8 +56,24 @@ import {
 import { MidnightCountdown } from './MidnightCountdown';
 import { SpecialEventArena } from './SpecialEventArena';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
+import { FeedBattleHighlights } from '../features/teamBattle/FeedBattleHighlights';
+import {
+  findMemberBattleTeam,
+  isPureSystemAdmin,
+  resolveActiveBattleStage,
+} from '../features/teamBattle/rules';
+import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
 
 type TeamChartTimeframe = 'day' | 'week' | 'month' | 'year';
+
+export interface FeedTeamBattleProps {
+  lifecycle: TeamBattleLifecycle;
+  config: TeamBattleStateConfig;
+  battleLogs: FirestoreDailyLogDoc[];
+  canSeeThroughFog: boolean;
+  currentHour: number;
+  onOpenBattleTab?: () => void;
+}
 
 interface FeedTabProps {
   t: Translations;
@@ -82,6 +98,7 @@ interface FeedTabProps {
     alreadyReacted: boolean
   ) => void;
   onShare: (payload: SharePayload) => void;
+  teamBattle?: FeedTeamBattleProps;
 }
 
 const REACTION_BUTTONS: ReadonlyArray<{ key: ReactionEmojiKey; emoji: string; label: string }> = [
@@ -93,7 +110,7 @@ const REACTION_BUTTONS: ReadonlyArray<{ key: ReactionEmojiKey; emoji: string; la
 export const FeedTab: React.FC<FeedTabProps> = ({
   t,
   language,
-  members,
+  members: rawMembers,
   activeMember,
   weather,
   todayDateKey,
@@ -109,7 +126,30 @@ export const FeedTab: React.FC<FeedTabProps> = ({
   onDeployShield,
   onToggleReaction,
   onShare,
+  teamBattle,
 }) => {
+  // Always exclude pure system admin (`admin_sys`) from player charts, awards, and leaderboards
+  const members = useMemo(
+    () => rawMembers.filter((m) => !isPureSystemAdmin(m)),
+    [rawMembers]
+  );
+
+  // Scope 23:59 Team Battle internal nightly snapshot cards strictly to viewer's own team (unless pure system Admin)
+  const viewerBattleTeamId = useMemo(() => {
+    if (!teamBattle) return null;
+    const stage = resolveActiveBattleStage(teamBattle.config, todayDateKey);
+    return findMemberBattleTeam(teamBattle.config, stage, members, activeMember.id)?.id ?? null;
+  }, [teamBattle, todayDateKey, members, activeMember.id]);
+
+  const visibleActivities = useMemo(() => {
+    return activities.filter((act) => {
+      if (!act.id.startsWith('tb_nightly_')) return true;
+      if (teamBattle?.canSeeThroughFog) return true;
+      if (!viewerBattleTeamId) return false;
+      return act.targetMemberId === viewerBattleTeamId || act.id.endsWith(`_${viewerBattleTeamId}`);
+    });
+  }, [activities, teamBattle?.canSeeThroughFog, viewerBattleTeamId]);
+
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | TierId | SquadId>('all');
   const [hoveredBarId, setHoveredBarId] = useState<string | null>(null);
   const [pinnedBarId, setPinnedBarId] = useState<string | null>(null);
@@ -553,6 +593,24 @@ export const FeedTab: React.FC<FeedTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Team Battle Feed Highlights: Coming Soon PR Awards / Live Top 2 Daily MVP + 23:59 Internal Chart + 06:00 AM Finale */}
+      {teamBattle && (
+        <FeedBattleHighlights
+          lifecycle={teamBattle.lifecycle}
+          config={teamBattle.config}
+          members={members}
+          activeMember={activeMember}
+          battleLogs={teamBattle.battleLogs}
+          activities={activities}
+          todayDateKey={todayDateKey}
+          currentHour={teamBattle.currentHour}
+          canSeeThroughFog={teamBattle.canSeeThroughFog}
+          theme={theme}
+          onShare={onShare}
+          onOpenBattleTab={teamBattle.onOpenBattleTab}
+        />
+      )}
+
       {/* Part 5: Special Event Arena (Automatically rendered on top whenever an Event is Active) */}
       <SpecialEventArena
         events={specialEvents}
@@ -1288,7 +1346,7 @@ export const FeedTab: React.FC<FeedTabProps> = ({
           </div>
 
           <div className="divide-y divide-line">
-            {activities.slice(0, 18).map((act) => {
+            {visibleActivities.slice(0, 18).map((act) => {
               // Part 7: Automated 21:00, 22:00 & 23:59 Daily Team Comparison Chart Snapshot Card
               if (act.type === 'daily_chart_snapshot') {
                 const slot = act.snapshotSlot || '2100';

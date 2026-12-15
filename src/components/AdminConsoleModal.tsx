@@ -19,6 +19,7 @@ import {
   Snowflake,
   Sparkles,
   Square,
+  Swords,
   Trash2,
   Unlock,
   UserCog,
@@ -33,7 +34,7 @@ import {
   MIN_BASE_STEPS,
 } from '../config/gameRules';
 import { Translations } from '../i18n/translations';
-import { isProtectedRootAlexMember } from '../lib/firestoreSync';
+import { FirestoreDailyLogDoc, isProtectedRootAlexMember } from '../lib/firestoreSync';
 import { AccessRole, FreezeRequest, Member, SpecialEvent, WeatherData } from '../types/wacom';
 import { hashPin, isValidPinFormat } from '../utils/deviceAuth';
 import {
@@ -48,6 +49,8 @@ import {
 } from '../utils/scoring';
 import { AdminSpecialEventsSection } from './AdminSpecialEventsSection';
 import { MemberAvatar } from './WacomLogo';
+import { AdminTeamBattlePanel } from '../features/teamBattle/AdminTeamBattlePanel';
+import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
 
 export interface AdminConsoleModalProps {
   t: Translations;
@@ -107,9 +110,14 @@ export interface AdminConsoleModalProps {
     bonusPts: number;
     eventName: string;
   }) => Promise<void>;
+  teamBattleConfig?: TeamBattleStateConfig;
+  teamBattleLifecycle?: TeamBattleLifecycle;
+  battleLogs?: FirestoreDailyLogDoc[];
+  onRefreshBattleLogs?: () => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
-type AdminSection = 'members' | 'freeze' | 'events' | 'season';
+type AdminSection = 'members' | 'battle' | 'freeze' | 'events' | 'season';
 
 interface ConfirmDialogState {
   title: string;
@@ -156,6 +164,11 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   onSaveSpecialEvent,
   onDeleteSpecialEvent,
   onAwardSpecialEventChampions,
+  teamBattleConfig,
+  teamBattleLifecycle,
+  battleLogs = [],
+  onRefreshBattleLogs,
+  onNotify,
 }) => {
   const [section, setSection] = useState<AdminSection>('members');
   const [searchQuery, setSearchQuery] = useState('');
@@ -574,6 +587,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               <span>Thành viên ({members.length})</span>
             </button>
 
+            {teamBattleConfig && teamBattleLifecycle && (
+              <button
+                type="button"
+                onClick={() => setSection('battle')}
+                className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  section === 'battle'
+                    ? 'bg-brand-amber text-[#14161A]'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Swords className="w-3.5 h-3.5 shrink-0" />
+                <span>⚔️ Team Battle</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setSection('freeze')}
@@ -978,6 +1006,20 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB 1B: SUPER ADMIN TEAM BATTLE CONSOLE */}
+          {section === 'battle' && teamBattleConfig && teamBattleLifecycle && (
+            <AdminTeamBattlePanel
+              config={teamBattleConfig}
+              lifecycle={teamBattleLifecycle}
+              members={members}
+              battleLogs={battleLogs}
+              todayDateKey={todayDateKey}
+              currentWeekKey={currentWeekKey}
+              onRefreshBattleLogs={onRefreshBattleLogs || (async () => {})}
+              onNotify={onNotify || (() => {})}
+            />
           )}
 
           {/* TAB 2: FREEZE MODE & SPECIAL LIMITS MANAGEMENT (Quyền 4) */}

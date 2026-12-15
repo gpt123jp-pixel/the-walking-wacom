@@ -721,7 +721,6 @@ export async function fetchMemberDailyLogsHistory(params: {
       const m = Number(log.logDate?.slice(5, 7)) || 1;
       const w = Number(log.isoWeek) || params.currentIsoWeek;
       const steps = Number(log.steps) || 0;
-      const target = Number(log.targetSteps) || params.baseSteps;
       const pts = Number(log.ptsEarned) || 0;
       const passed = (Number(log.pctAchieved) || 0) >= 100;
 

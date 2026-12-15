@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Shield,
   Sun,
+  Swords,
   Zap,
 } from 'lucide-react';
 import {
@@ -126,9 +127,30 @@ import {
   TIER_CONFIGS,
 } from './utils/scoring';
 
+import {
+  fetchBattleLogsForDateRange,
+  publishTeamBattleFinaleIfMissing,
+  publishTeamBattleNightlyReportIfMissing,
+  subscribeTeamBattleState,
+  syncMondayAutoStepBaseDuringEvent,
+} from './features/teamBattle/firestoreBattleSync';
+import {
+  ADMIN_SYS_ID,
+  computeBattleStandings,
+  createDefaultTeamBattleState,
+  getStageDateBounds,
+  isPureSystemAdmin,
+  resolveActiveBattleStage,
+  resolveTeamBattleLifecycle,
+} from './features/teamBattle/rules';
+import { TeamBattleStateConfig } from './features/teamBattle/types';
+
 // Lazy-loaded heavy tabs & modals to keep initial Web v1.00 bundle fast on mobile 4G
 const ProgressTab = lazy(() =>
   import('./components/ProgressTab').then((m) => ({ default: m.ProgressTab }))
+);
+const BattleTab = lazy(() =>
+  import('./features/teamBattle/BattleTab').then((m) => ({ default: m.BattleTab }))
 );
 const FeedTab = lazy(() => import('./components/FeedTab').then((m) => ({ default: m.FeedTab })));
 const MomentsTab = lazy(() =>
@@ -215,6 +237,11 @@ export default function App() {
   const [momentsLimit, setMomentsLimit] = useState<number>(30);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
   const [specialEvents, setSpecialEvents] = useState<SpecialEvent[]>([]);
+  const [teamBattleConfig, setTeamBattleConfig] = useState<TeamBattleStateConfig>(() =>
+    createDefaultTeamBattleState()
+  );
+  const [battleLogs, setBattleLogs] = useState<FirestoreDailyLogDoc[]>([]);
+  const [loadingBattleLogs, setLoadingBattleLogs] = useState(false);
 
   // Firebase Auth & Real-time Sync
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -250,11 +277,24 @@ export default function App() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+      toastTimerRef.current = null;
     }, 3600);
   }, []);
 
@@ -510,6 +550,59 @@ export default function App() {
     return unsubscribe;
   }, [authReady, retryNonce]);
 
+  // Real-time subscription to modular Team Battle state (`systemConfig/teamBattleState`)
+  useEffect(() => {
+    if (!authReady) return;
+    return subscribeTeamBattleState((cfg) => {
+      setTeamBattleConfig(cfg);
+    });
+  }, [authReady, retryNonce]);
+
+  const teamBattleLifecycle = useMemo(
+    () => resolveTeamBattleLifecycle(teamBattleConfig, localTime.dateKey),
+    [teamBattleConfig, localTime.dateKey]
+  );
+
+  const activeBattleStage = useMemo(
+    () => resolveActiveBattleStage(teamBattleConfig, localTime.dateKey),
+    [teamBattleConfig, localTime.dateKey]
+  );
+
+  // Exclude pure system Admin (`admin_sys`) from all player leaderboards, charts, and pass rates
+  const playableMembers = useMemo(
+    () => members.filter((m) => !isPureSystemAdmin(m)),
+    [members]
+  );
+
+  // Lazy-fetch Team Battle date-range logs from official `dailyLogs` (zero duplication)
+  const refreshBattleLogs = useCallback(async () => {
+    const start = teamBattleConfig.demoStartDate || '2026-12-17';
+    const end = teamBattleConfig.mainEndDate || '2027-01-20';
+    const effectiveStart = localTime.dateKey < start ? localTime.dateKey : start;
+    const effectiveEnd = localTime.dateKey > end ? localTime.dateKey : end;
+    setLoadingBattleLogs(true);
+    try {
+      const logs = await fetchBattleLogsForDateRange(effectiveStart, effectiveEnd);
+      setBattleLogs(logs);
+    } finally {
+      setLoadingBattleLogs(false);
+    }
+  }, [teamBattleConfig.demoStartDate, teamBattleConfig.mainEndDate, localTime.dateKey]);
+
+  useEffect(() => {
+    if (!authReady || !initialCloudLoaded) return;
+    if (teamBattleLifecycle === 'live' || adminModalOpen) {
+      refreshBattleLogs().catch(() => {});
+    }
+  }, [authReady, initialCloudLoaded, teamBattleLifecycle, adminModalOpen, refreshBattleLogs]);
+
+  // Auto-redirect away from Battle tab if Admin returns the app to classic Web 1.00
+  useEffect(() => {
+    if (teamBattleLifecycle === 'web_1_00' && prefs.activeTab === 'battle') {
+      setPrefs((prev) => ({ ...prev, activeTab: 'today' }));
+    }
+  }, [teamBattleLifecycle, prefs.activeTab]);
+
   // Idempotent Scheduled Team Chart Snapshots at 21:00, 22:00 & 23:59 (GMT+7)
   const snapshotAttemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -533,7 +626,7 @@ export default function App() {
       slot: activeSlot,
       dateKey: localTime.dateKey,
       displayDateDM: localTime.displayDateDM,
-      members,
+      members: playableMembers,
       weather,
     });
 
@@ -557,9 +650,110 @@ export default function App() {
     localTime.displayDateDM,
     localTime.hour,
     localTime.minute,
-    members,
+    playableMembers,
     activities,
     weather,
+  ]);
+
+  // Team Battle Automated Jobs during Live Event (strictly idempotent):
+  // 1) Monday 00:00 GMT+7 Auto Step Base sync (prevWeekAvg raw steps, min 1,000, 0% growth)
+  // 2) 23:59 Nightly per-team internal snapshot (scoped per teamId)
+  // 3) 06:00 AM Next-Day Season Finale broadcast (27/12 Demo & 21/01 Main)
+  const tbAutoTriggeredRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      !authReady ||
+      !initialCloudLoaded ||
+      syncStatus !== 'live' ||
+      teamBattleLifecycle !== 'live' ||
+      playableMembers.length === 0
+    ) {
+      return;
+    }
+
+    // 1. Monday 00:00 GMT+7 auto Step Base sync
+    if (
+      localTime.dayOfWeek === 1 &&
+      teamBattleConfig.lastMondayBaseSyncWeekKey !== localTime.weekKey
+    ) {
+      const key = `mon_${localTime.weekKey}`;
+      if (!tbAutoTriggeredRef.current.has(key)) {
+        tbAutoTriggeredRef.current.add(key);
+        syncMondayAutoStepBaseDuringEvent({
+          members: playableMembers,
+          todayDateKey: localTime.dateKey,
+          currentWeekKey: localTime.weekKey,
+          config: teamBattleConfig,
+        }).catch(() => {
+          tbAutoTriggeredRef.current.delete(key);
+        });
+      }
+    }
+
+    // 2. 23:59 Nightly per-team internal snapshot
+    if (localTime.hour === 23 && localTime.minute >= 59) {
+      const nightlyKey = `tb_2359_${localTime.dateKey}`;
+      if (!tbAutoTriggeredRef.current.has(nightlyKey)) {
+        tbAutoTriggeredRef.current.add(nightlyKey);
+        const computed = computeBattleStandings({
+          config: teamBattleConfig,
+          stage: activeBattleStage,
+          members: playableMembers,
+          logs: battleLogs,
+          selectedDateKey: localTime.dateKey,
+          todayDateKey: localTime.dateKey,
+        });
+        Promise.all(
+          computed.dayStandings.map((team) =>
+            publishTeamBattleNightlyReportIfMissing({
+              dateKey: localTime.dateKey,
+              displayDateDM: localTime.displayDateDM,
+              team,
+            })
+          )
+        ).catch(() => {
+          tbAutoTriggeredRef.current.delete(nightlyKey);
+        });
+      }
+    }
+
+    // 3. 06:00 AM Next-Day Finale Broadcast
+    const bounds = getStageDateBounds(teamBattleConfig, activeBattleStage);
+    const finaleDue =
+      localTime.dateKey > bounds.finaleDate ||
+      (localTime.dateKey === bounds.finaleDate && localTime.hour >= 6);
+    if (finaleDue) {
+      const finKey = `tb_fin_${activeBattleStage}_${bounds.endDate}`;
+      if (!tbAutoTriggeredRef.current.has(finKey)) {
+        tbAutoTriggeredRef.current.add(finKey);
+        const computed = computeBattleStandings({
+          config: teamBattleConfig,
+          stage: activeBattleStage,
+          members: playableMembers,
+          logs: battleLogs,
+          selectedDateKey: 'ALL',
+          todayDateKey: localTime.dateKey,
+        });
+        publishTeamBattleFinaleIfMissing(computed.seasonSummary).catch(() => {
+          tbAutoTriggeredRef.current.delete(finKey);
+        });
+      }
+    }
+  }, [
+    authReady,
+    initialCloudLoaded,
+    syncStatus,
+    teamBattleLifecycle,
+    teamBattleConfig,
+    activeBattleStage,
+    playableMembers,
+    battleLogs,
+    localTime.dateKey,
+    localTime.displayDateDM,
+    localTime.weekKey,
+    localTime.dayOfWeek,
+    localTime.hour,
+    localTime.minute,
   ]);
 
   const t = TRANSLATIONS[prefs.language];
@@ -607,6 +801,7 @@ export default function App() {
     if (!isOnboarded) return;
     const prefetchTabs = () => {
       import('./components/ProgressTab').catch(() => {});
+      import('./features/teamBattle/BattleTab').catch(() => {});
       import('./components/FeedTab').catch(() => {});
       import('./components/MomentsTab').catch(() => {});
     };
@@ -629,21 +824,27 @@ export default function App() {
     return members.find((m) => m.id === impersonatedMemberId) || null;
   }, [canAccessAdmin, impersonatedMemberId, loggedInMember, members]);
 
-  // Effective viewed/acting member across all 4 tabs & modals
+  // Pure system Admin (`admin_sys`) has X-Ray Fog vision; Alex defaults strictly to Fair Player View!
+  const canSeeThroughFog = Boolean(
+    loggedInMember?.id === ADMIN_SYS_ID && !impersonatedMember
+  );
+
+  // Effective viewed/acting member across all tabs & modals
   const activeMember: Member | null = impersonatedMember ?? loggedInMember;
 
   const showNewWeekBanner = Boolean(
     isOnboarded &&
       activeMember &&
       !impersonatedMember &&
+      teamBattleLifecycle !== 'live' &&
       prefs.acknowledgedWeekKey &&
       prefs.acknowledgedWeekKey !== localTime.weekKey
   );
 
-  // Team Bonus (>=80%) excludes members who are Frozen today!
+  // Team Bonus (>=80%) excludes pure system Admin & members who are Frozen today!
   const { teamPassedCount, teamTotalCount, teamFrozenCount, teamPassRate } = useMemo(() => {
-    const activeToday = members.filter((m) => !isMemberFrozenOnDate(m, localTime.dateKey));
-    const frozenCount = members.length - activeToday.length;
+    const activeToday = playableMembers.filter((m) => !isMemberFrozenOnDate(m, localTime.dateKey));
+    const frozenCount = playableMembers.length - activeToday.length;
     const passed = activeToday.filter((m) => isMemberPassedToday(m, weather)).length;
     const total = activeToday.length;
     return {
@@ -652,34 +853,35 @@ export default function App() {
       teamFrozenCount: frozenCount,
       teamPassRate: total > 0 ? passed / total : 0,
     };
-  }, [members, weather, localTime.dateKey]);
+  }, [playableMembers, weather, localTime.dateKey]);
 
   const activeMemberRank = useMemo(() => {
-    if (!activeMember || members.length === 0) return 1;
-    const sorted = [...members].sort(
-      (a, b) =>
-        getMemberTotalPts(b, weather, teamPassRate, localTime.dateKey) -
-        getMemberTotalPts(a, weather, teamPassRate, localTime.dateKey)
-    );
-    const idx = sorted.findIndex((m) => m.id === activeMember.id);
+    if (!activeMember || playableMembers.length === 0) return 1;
+    if (isPureSystemAdmin(activeMember)) return 0;
+    const scored = playableMembers.map((m) => ({
+      id: m.id,
+      pts: getMemberTotalPts(m, weather, teamPassRate, localTime.dateKey),
+    }));
+    scored.sort((a, b) => b.pts - a.pts);
+    const idx = scored.findIndex((item) => item.id === activeMember.id);
     return idx >= 0 ? idx + 1 : 1;
-  }, [activeMember, members, weather, teamPassRate, localTime.dateKey]);
+  }, [activeMember, playableMembers, weather, teamPassRate, localTime.dateKey]);
 
-  // Dynamic Season 2 Buddy Pairs
+  // Dynamic Season 2 Buddy Pairs (players only)
   const buddyPairs: BuddyPair[] = useMemo(() => {
     const pairs: BuddyPair[] = [];
-    for (let i = 0; i + 1 < members.length; i += 2) {
+    for (let i = 0; i + 1 < playableMembers.length; i += 2) {
       pairs.push({
-        id: `pair_${members[i].id}_${members[i + 1].id}`,
+        id: `pair_${playableMembers[i].id}_${playableMembers[i + 1].id}`,
         name: `Buddy Pair #${Math.floor(i / 2) + 1}`,
-        memberAId: members[i].id,
-        memberBId: members[i + 1].id,
+        memberAId: playableMembers[i].id,
+        memberBId: playableMembers[i + 1].id,
         shieldUsedCount: 0,
         accent: AVATAR_PALETTE[Math.floor(i / 2) % AVATAR_PALETTE.length],
       });
     }
     return pairs;
-  }, [members]);
+  }, [playableMembers]);
 
   // Handlers
   const handleCycleLanguage = () => {
@@ -906,6 +1108,9 @@ export default function App() {
         showToast(
           `⏪ Đã nộp bù ${dmLabel}: ${steps.toLocaleString()} bước (${percent}%)${deltaNote}${streakNote}${refundNote}`
         );
+        if (teamBattleLifecycle === 'live') {
+          refreshBattleLogs().catch(() => {});
+        }
       } catch (err) {
         showToast(
           err instanceof Error ? `Lỗi nộp bù Firestore: ${err.message}` : 'Lỗi đồng bộ nộp bù Cloud Firestore'
@@ -1061,6 +1266,9 @@ export default function App() {
         showToast(`PASS ${percent}% · ${breakdown.totalTodayPts} PTS hôm nay${deltaStr}`);
       } else {
         showToast(`Đã đồng bộ ${steps.toLocaleString()} ${t.weather.stepsUnit} lên Cloud`);
+      }
+      if (teamBattleLifecycle === 'live') {
+        refreshBattleLogs().catch(() => {});
       }
     } catch (err) {
       showToast(
@@ -1586,23 +1794,57 @@ export default function App() {
     [showToast, theme]
   );
 
-  const openTierModal = useCallback(() => setTierModalOpen(true), []);
+  const openTierModal = useCallback(() => {
+    if (teamBattleLifecycle === 'live') {
+      showToast(
+        '🔒 Trong mùa Team Battle, Step Base tự động cập nhật mỗi 00:00 Thứ Hai (khóa chỉnh Hệ tuần).'
+      );
+      return;
+    }
+    setTierModalOpen(true);
+  }, [teamBattleLifecycle, showToast]);
   const openFreezeModal = useCallback(() => setFreezeModalOpen(true), []);
+  const openBattleTab = useCallback(
+    () => setPrefs((prev) => ({ ...prev, activeTab: 'battle' })),
+    []
+  );
   const handleSelectSeason = useCallback(
     (season: SeasonId) => setPrefs((prev) => ({ ...prev, activeSeason: season })),
     []
   );
   const handleLoadMoreMoments = useCallback(() => setMomentsLimit((n) => n + 30), []);
 
-  const navItems = useMemo<Array<{ id: TabId; label: string; icon: React.ReactNode }>>(
-    () => [
+  const navItems = useMemo<
+    Array<{
+      id: TabId;
+      label: string;
+      icon: React.ReactNode;
+      badge?: 'SOON' | 'LIVE';
+    }>
+  >(() => {
+    const base: Array<{
+      id: TabId;
+      label: string;
+      icon: React.ReactNode;
+      badge?: 'SOON' | 'LIVE';
+    }> = [
       { id: 'today', label: t.tabs.today, icon: <Footprints className="w-5 h-5" /> },
       { id: 'progress', label: t.tabs.progress, icon: <BarChart3 className="w-5 h-5" /> },
+    ];
+    if (teamBattleLifecycle !== 'web_1_00') {
+      base.push({
+        id: 'battle',
+        label: 'Battle',
+        icon: <Swords className="w-5 h-5" />,
+        badge: teamBattleLifecycle === 'live' ? 'LIVE' : 'SOON',
+      });
+    }
+    base.push(
       { id: 'feed', label: t.tabs.feed, icon: <Newspaper className="w-5 h-5" /> },
-      { id: 'moments', label: t.tabs.moments, icon: <Camera className="w-5 h-5" /> },
-    ],
-    [t.tabs.today, t.tabs.progress, t.tabs.feed, t.tabs.moments]
-  );
+      { id: 'moments', label: t.tabs.moments, icon: <Camera className="w-5 h-5" /> }
+    );
+    return base;
+  }, [t.tabs.today, t.tabs.progress, t.tabs.feed, t.tabs.moments, teamBattleLifecycle]);
 
   return (
     <div className="min-h-dvh bg-surface-app text-ink flex flex-col overflow-x-hidden transition-colors duration-200">
@@ -1633,13 +1875,24 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
-                    className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
                       active
                         ? 'border-brand-cyan text-ink font-semibold'
                         : 'border-transparent hover:text-ink'
                     }`}
                   >
-                    {item.label}
+                    <span>{item.id === 'battle' ? '⚔️ Battle' : item.label}</span>
+                    {item.badge && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-extrabold tracking-wider leading-none ${
+                          item.badge === 'LIVE'
+                            ? 'bg-brand-magenta text-white animate-pulse'
+                            : 'bg-brand-amber text-[#14161A]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1721,12 +1974,20 @@ export default function App() {
                   <PWAInstallButton compact />
                 </div>
 
-                {/* Weekly Tier & Step Base (⚡) */}
+                {/* Weekly Tier & Step Base (⚡) — locked during Live Team Battle */}
                 <button
                   type="button"
-                  onClick={() => setTierModalOpen(true)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-brand-amber cursor-pointer shadow-xs dark:shadow-none"
-                  title={t.header.selectTier}
+                  onClick={openTierModal}
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-surface-card hover:bg-surface-hover border border-line cursor-pointer shadow-xs dark:shadow-none ${
+                    teamBattleLifecycle === 'live'
+                      ? 'text-ink-faint opacity-60'
+                      : 'text-brand-amber'
+                  }`}
+                  title={
+                    teamBattleLifecycle === 'live'
+                      ? 'Step Base tự động cập nhật mỗi sáng Thứ Hai trong mùa giải Team Battle'
+                      : t.header.selectTier
+                  }
                   aria-label={t.header.selectTier}
                 >
                   <Zap className="w-4 h-4" />
@@ -1892,7 +2153,7 @@ export default function App() {
                 t={t}
                 member={activeMember}
                 memberRank={activeMemberRank}
-                totalMembersCount={members.length}
+                totalMembersCount={playableMembers.length}
                 theme={theme}
                 weather={weather}
                 isoWeekLabel={localTime.isoWeekLabel}
@@ -1904,6 +2165,9 @@ export default function App() {
                 onOpenTierModal={openTierModal}
                 onOpenFreezeModal={openFreezeModal}
                 onShare={handleOneTapShare}
+                teamBattleLifecycle={teamBattleLifecycle}
+                teamBattleConfig={teamBattleConfig}
+                onOpenBattleTab={openBattleTab}
               />
             )}
 
@@ -1919,8 +2183,25 @@ export default function App() {
                   teamPassRate={teamPassRate}
                   theme={theme}
                   memberRank={activeMemberRank}
-                  totalMembers={members.length}
+                  totalMembers={playableMembers.length}
                   onUpdateChartColor={handleUpdateChartColor}
+                  onShare={handleOneTapShare}
+                />
+              </Suspense>
+            )}
+
+            {prefs.activeTab === 'battle' && teamBattleLifecycle !== 'web_1_00' && (
+              <Suspense fallback={<TabLoadingFallback />}>
+                <BattleTab
+                  lifecycle={teamBattleLifecycle}
+                  config={teamBattleConfig}
+                  members={playableMembers}
+                  activeMember={activeMember}
+                  canSeeThroughFog={canSeeThroughFog}
+                  battleLogs={battleLogs}
+                  loadingLogs={loadingBattleLogs}
+                  todayDateKey={localTime.dateKey}
+                  theme={theme}
                   onShare={handleOneTapShare}
                 />
               </Suspense>
@@ -1931,7 +2212,7 @@ export default function App() {
                 <FeedTab
                   t={t}
                   language={prefs.language}
-                  members={members}
+                  members={playableMembers}
                   activeMember={activeMember}
                   weather={weather}
                   todayDateKey={localTime.dateKey}
@@ -1947,6 +2228,14 @@ export default function App() {
                   onDeployShield={handleDeployShield}
                   onToggleReaction={handleToggleActivityReaction}
                   onShare={handleOneTapShare}
+                  teamBattle={{
+                    lifecycle: teamBattleLifecycle,
+                    config: teamBattleConfig,
+                    battleLogs,
+                    canSeeThroughFog,
+                    currentHour: localTime.hour,
+                    onOpenBattleTab: openBattleTab,
+                  }}
                 />
               </Suspense>
             )}
@@ -1980,13 +2269,17 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (5 tabs in Team Battle, 4 tabs in Web 1.00) */}
       {isOnboarded && (
         <nav
           aria-label="Primary"
           className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface-card/95 dark:bg-[#0F1115]/95 backdrop-blur-md border-t border-line pb-safe transition-colors duration-200"
         >
-          <div className="grid grid-cols-4 h-[58px]">
+          <div
+            className={`grid h-[60px] ${
+              navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
+          >
             {navItems.map((item) => {
               const active = prefs.activeTab === item.id;
               return (
@@ -1994,12 +2287,25 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setPrefs((prev) => ({ ...prev, activeTab: item.id }))}
-                  className={`flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer min-h-[44px] ${
                     active ? 'text-brand-cyan font-semibold' : 'text-ink-muted'
                   }`}
                 >
-                  {item.icon}
-                  <span className="text-[11px] font-medium leading-tight whitespace-nowrap">
+                  <div className="relative flex items-center justify-center">
+                    {item.icon}
+                    {item.badge && (
+                      <span
+                        className={`absolute -top-1.5 -right-4 px-1 py-[1px] rounded text-[8px] font-mono font-extrabold leading-none ${
+                          item.badge === 'LIVE'
+                            ? 'bg-brand-magenta text-white animate-pulse'
+                            : 'bg-brand-amber text-[#14161A]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] sm:text-[11px] font-medium leading-tight whitespace-nowrap truncate max-w-full px-0.5">
                     {item.label}
                   </span>
                 </button>
@@ -2101,6 +2407,11 @@ export default function App() {
             onSaveSpecialEvent={handleSaveSpecialEvent}
             onDeleteSpecialEvent={handleDeleteSpecialEvent}
             onAwardSpecialEventChampions={handleAwardSpecialEventChampions}
+            teamBattleConfig={teamBattleConfig}
+            teamBattleLifecycle={teamBattleLifecycle}
+            battleLogs={battleLogs}
+            onRefreshBattleLogs={refreshBattleLogs}
+            onNotify={showToast}
           />
         )}
 

@@ -1,0 +1,523 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Unsubscribe,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, logFirestoreError, OperationType } from '../../lib/firebase';
+import { FirestoreDailyLogDoc, FirestoreUserDoc } from '../../lib/firestoreSync';
+import { Member } from '../../types/wacom';
+import {
+  getDatesOfISOWeek,
+  getISOWeekInfo,
+  getISOWeeksInYear,
+  getPreviousDateKey,
+} from '../../utils/scoring';
+import {
+  ADMIN_SYS_ID,
+  createDefaultTeamBattleState,
+  findMemberByCanonicalName,
+  isPureSystemAdmin,
+  MISSING_3_ACCOUNTS,
+} from './rules';
+import { BattleSeasonSummary, BattleTeamStanding, TeamBattleStateConfig } from './types';
+
+const SYSTEM_CONFIG_COLLECTION = 'systemConfig';
+const TEAM_BATTLE_DOC_ID = 'teamBattleState';
+
+/**
+ * Subscribe in real time to `systemConfig/teamBattleState`.
+ * Falls back gracefully to default Coming Soon config if document doesn't exist yet (zero data loss).
+ */
+export function subscribeTeamBattleState(
+  onState: (config: TeamBattleStateConfig) => void
+): Unsubscribe {
+  if (!db) {
+    onState(createDefaultTeamBattleState());
+    return () => {};
+  }
+
+  const ref = doc(db, SYSTEM_CONFIG_COLLECTION, TEAM_BATTLE_DOC_ID);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      const defaults = createDefaultTeamBattleState();
+      if (!snap.exists()) {
+        onState(defaults);
+        return;
+      }
+      const data = snap.data() as Partial<TeamBattleStateConfig>;
+      onState({
+        ...defaults,
+        ...data,
+        demoTeams:
+          Array.isArray(data.demoTeams) && data.demoTeams.length > 0
+            ? data.demoTeams
+            : defaults.demoTeams,
+        mainTeams:
+          Array.isArray(data.mainTeams) && data.mainTeams.length > 0
+            ? data.mainTeams
+            : defaults.mainTeams,
+        multipliersByMemberId: data.multipliersByMemberId || {},
+        customUnlockDayNumbers: {
+          demo:
+            Array.isArray(data.customUnlockDayNumbers?.demo) &&
+            data.customUnlockDayNumbers.demo.length > 0
+              ? data.customUnlockDayNumbers.demo
+              : defaults.customUnlockDayNumbers.demo,
+          main:
+            Array.isArray(data.customUnlockDayNumbers?.main) &&
+            data.customUnlockDayNumbers.main.length > 0
+              ? data.customUnlockDayNumbers.main
+              : defaults.customUnlockDayNumbers.main,
+        },
+      });
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.GET, 'systemConfig/teamBattleState');
+      onState(createDefaultTeamBattleState());
+    }
+  );
+}
+
+/**
+ * Persist Team Battle configuration changes to `systemConfig/teamBattleState` (merge-only).
+ */
+export async function saveTeamBattleState(
+  patch: Partial<TeamBattleStateConfig>
+): Promise<void> {
+  if (!db) return;
+  try {
+    await setDoc(
+      doc(db, SYSTEM_CONFIG_COLLECTION, TEAM_BATTLE_DOC_ID),
+      {
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'systemConfig/teamBattleState');
+    throw err;
+  }
+}
+
+/**
+ * ADDITIVE-ONLY account verification & creation:
+ * 1) Ensures dedicated pure Admin account `users/admin_sys` exists (never overwrites if present).
+ * 2) Scans all existing 17 members (preserving Toàn / Toàn Ròm without duplicating).
+ * 3) Creates ONLY the missing ones among Charlie (Team 1), Kent (Team 4), Richard (Team 4).
+ */
+export async function ensureBattleAccountsAdditive(
+  existingMembers: Member[],
+  todayDateKey: string
+): Promise<{
+  createdAdminSys: boolean;
+  createdPlayers: string[];
+  skippedExisting: string[];
+}> {
+  if (!db) return { createdAdminSys: false, createdPlayers: [], skippedExisting: [] };
+
+  let createdAdminSys = false;
+  const createdPlayers: string[] = [];
+  const skippedExisting: string[] = [];
+
+  try {
+    const adminRef = doc(db, 'users', ADMIN_SYS_ID);
+    const adminSnap = await getDoc(adminRef);
+    if (!adminSnap.exists()) {
+      const adminDoc: FirestoreUserDoc = {
+        displayName: 'Admin',
+        avatarUrl: '',
+        role: 'admin',
+        jobTitle: 'System Admin · Team Battle',
+        baseSteps: 5000,
+        weeklyMode: 'standard',
+        tierGrowthPct: 0,
+        squadColor: 'Magenta',
+        chartColor: '#E10E75',
+        totalPts: 0,
+        monthlyPts: 0,
+        currentStreak: 0,
+        maxStreak: 0,
+        weekPassDays: 0,
+        consecutiveMissedDays: 0,
+        shieldsCount: 0,
+        bestSingleDayPct: 0,
+        momentsLikesReceived: 0,
+        unlockedBadgeIds: [],
+        joinedAtDate: todayDateKey,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(adminRef, adminDoc);
+      createdAdminSys = true;
+    }
+
+    for (const candidate of MISSING_3_ACCOUNTS) {
+      const existing = findMemberByCanonicalName(existingMembers, candidate.name);
+      if (existing) {
+        skippedExisting.push(candidate.name);
+        continue;
+      }
+      const newId = `tb_${candidate.name.toLowerCase()}`;
+      const playerRef = doc(db, 'users', newId);
+      const playerSnap = await getDoc(playerRef);
+      if (playerSnap.exists()) {
+        skippedExisting.push(candidate.name);
+        continue;
+      }
+
+      const squadColor: 'Cyan' | 'Magenta' | 'Green' =
+        candidate.squad === 'magenta'
+          ? 'Magenta'
+          : candidate.squad === 'green'
+          ? 'Green'
+          : 'Cyan';
+
+      const playerDoc: FirestoreUserDoc = {
+        displayName: candidate.name,
+        avatarUrl: '',
+        role: 'member',
+        jobTitle: 'Wacom Walker',
+        baseSteps: 5000,
+        weeklyMode: 'standard',
+        tierGrowthPct: 0,
+        squadColor,
+        chartColor: candidate.chartColor,
+        totalPts: 0,
+        monthlyPts: 0,
+        currentStreak: 0,
+        maxStreak: 0,
+        weekPassDays: 0,
+        consecutiveMissedDays: 0,
+        shieldsCount: 2,
+        bestSingleDayPct: 0,
+        momentsLikesReceived: 0,
+        unlockedBadgeIds: [],
+        joinedAtDate: todayDateKey,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(playerRef, playerDoc);
+      createdPlayers.push(candidate.name);
+    }
+
+    return { createdAdminSys, createdPlayers, skippedExisting };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'users/teamBattleProvision');
+    throw err;
+  }
+}
+
+/**
+ * Fetch all `dailyLogs` within a Team Battle date range (single source of truth = official `dailyLogs`).
+ */
+export async function fetchBattleLogsForDateRange(
+  startDate: string,
+  endDate: string
+): Promise<FirestoreDailyLogDoc[]> {
+  if (!db) return [];
+  try {
+    const q = query(
+      collection(db, 'dailyLogs'),
+      where('logDate', '>=', startDate),
+      where('logDate', '<=', endDate)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
+  } catch (err) {
+    logFirestoreError(err, OperationType.LIST, `dailyLogs[${startDate}..${endDate}]`);
+    return [];
+  }
+}
+
+/**
+ * Admin-only edit of rawSteps for any member on any battle date (`dailyLogs/${memberId}_${logDate}`).
+ */
+export async function adminUpdateMemberBattleDayRawSteps(params: {
+  member: Member;
+  logDate: string;
+  newRawSteps: number;
+}): Promise<void> {
+  if (!db) return;
+  const { member, logDate, newRawSteps } = params;
+  const safeSteps = Math.max(0, Math.min(200000, Math.round(newRawSteps)));
+  const [y, m, d] = logDate.split('-').map(Number);
+  const isoWeek = getISOWeekInfo(new Date(y, m - 1, d)).isoWeek;
+  const targetSteps = Math.max(1000, member.week1Capacity || 5000);
+  const pctAchieved = Math.round((safeSteps / targetSteps) * 100);
+  const logRef = doc(db, 'dailyLogs', `${member.id}_${logDate}`);
+
+  try {
+    await setDoc(
+      logRef,
+      {
+        userId: member.id,
+        userName: member.name,
+        logDate,
+        isoWeek,
+        monthKey: logDate.slice(0, 7),
+        steps: safeSteps,
+        targetSteps,
+        pctAchieved,
+        isDateVerified: true,
+        isManualEdited: true,
+        createdAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `dailyLogs/${member.id}_${logDate}`);
+    throw err;
+  }
+}
+
+/**
+ * Every Monday morning (00:00 GMT+7) during Live Team Battle:
+ * Automatically computes each member's average raw steps/day from the previous ISO week (min 1,000)
+ * and sets it as their new `baseSteps` (with `tierGrowthPct: 0`) so Tab Tiến Độ's target line
+ * reflects real weekly form. Strictly idempotent per ISO week via `lastMondayBaseSyncWeekKey`.
+ */
+export async function syncMondayAutoStepBaseDuringEvent(params: {
+  members: Member[];
+  todayDateKey: string;
+  currentWeekKey: string;
+  config: TeamBattleStateConfig;
+  forceRun?: boolean;
+}): Promise<{ updatedCount: number; skipped: boolean }> {
+  if (!db) return { updatedCount: 0, skipped: true };
+  const { members, todayDateKey, currentWeekKey, config, forceRun } = params;
+
+  if (!forceRun && config.lastMondayBaseSyncWeekKey === currentWeekKey) {
+    return { updatedCount: 0, skipped: true };
+  }
+
+  try {
+    const [y, m, d] = todayDateKey.split('-').map(Number);
+    const { isoWeek, isoYear } = getISOWeekInfo(new Date(y, m - 1, d));
+    const prevIsoYear = isoWeek > 1 ? isoYear : isoYear - 1;
+    const prevIsoWeek = isoWeek > 1 ? isoWeek - 1 : getISOWeeksInYear(prevIsoYear);
+    const prevWeekDays = getDatesOfISOWeek(prevIsoYear, prevIsoWeek);
+    const startDate = prevWeekDays[0]?.dateKey || getPreviousDateKey(todayDateKey);
+    const endDate = prevWeekDays[prevWeekDays.length - 1]?.dateKey || todayDateKey;
+
+    const logs = await fetchBattleLogsForDateRange(startDate, endDate);
+    const totalsByUser = new Map<string, { sum: number; activeDays: number }>();
+    for (const log of logs) {
+      if (!log.userId) continue;
+      const steps = Math.max(0, Number(log.steps) || 0);
+      if (steps <= 0) continue;
+      const prev = totalsByUser.get(log.userId) || { sum: 0, activeDays: 0 };
+      totalsByUser.set(log.userId, { sum: prev.sum + steps, activeDays: prev.activeDays + 1 });
+    }
+
+    const playable = members.filter((mem) => !isPureSystemAdmin(mem));
+    const batch = writeBatch(db);
+    let updatedCount = 0;
+
+    for (const mem of playable) {
+      const stat = totalsByUser.get(mem.id);
+      if (!stat || stat.sum <= 0) continue;
+      const avgRaw = Math.max(1000, Math.round(stat.sum / 7));
+      batch.set(
+        doc(db, 'users', mem.id),
+        {
+          baseSteps: avgRaw,
+          prevWeekAvgSteps: avgRaw,
+          tierGrowthPct: 0,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      updatedCount++;
+    }
+
+    batch.set(
+      doc(db, SYSTEM_CONFIG_COLLECTION, TEAM_BATTLE_DOC_ID),
+      {
+        lastMondayBaseSyncWeekKey: currentWeekKey,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    return { updatedCount, skipped: false };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'users/mondayAutoBaseSync');
+    throw err;
+  }
+}
+
+/**
+ * Idempotent 23:59 Nightly Internal Team Summary Card per team (`activityFeed/tb_nightly_{date}_{teamId}`).
+ */
+export async function publishTeamBattleNightlyReportIfMissing(params: {
+  dateKey: string;
+  displayDateDM: string;
+  team: BattleTeamStanding;
+}): Promise<boolean> {
+  if (!db) return false;
+  const docId = `tb_nightly_${params.dateKey}_${params.team.teamId}`;
+  const ref = doc(db, 'activityFeed', docId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) return false;
+
+    const topNames = params.team.membersDescending
+      .slice(0, 3)
+      .map((m) => `${m.name} (${m.effectiveSteps.toLocaleString()})`)
+      .join(', ');
+
+    await setDoc(ref, {
+      userId: ADMIN_SYS_ID,
+      userName: `Chốt Sổ 23:59 · ${params.team.teamName}`,
+      targetUserId: params.team.teamId, // Used to scope visibility strictly to team members & Admin
+      eventType: 'daily_chart_snapshot',
+      message: `📊 Tổng kết nội bộ ${params.team.teamName} (${params.displayDateDM}): ${params.team.dayEffectiveSteps.toLocaleString()} bước quy đổi · Dẫn đầu: ${topNames || 'Chưa có dữ liệu'}`,
+      snapshotSlot: '2359',
+      snapshotDate: params.dateKey,
+      steps: params.team.dayEffectiveSteps,
+      pts: params.team.dayRankPoints,
+      snapshotBars: params.team.membersDescending.map((m) => ({
+        memberId: m.memberId,
+        name: m.name,
+        avatarUrl: m.avatarUrl || '',
+        chartColor: m.segmentColor,
+        steps: m.effectiveSteps,
+        targetSteps: 15000,
+        pct: m.contributionPct,
+        passed: m.effectiveSteps > 0,
+        frozen: false,
+        pts: Math.round(m.multiplier * 10) / 10,
+      })),
+      passedCount: params.team.activeCount,
+      totalCount: params.team.memberCount,
+      teamBonusUnlocked: false,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
+    return false;
+  }
+}
+
+/**
+ * Idempotent 06:00 AM Next-Day Finale Broadcast (`activityFeed/tb_finale_{stage}`).
+ */
+export async function publishTeamBattleFinaleIfMissing(
+  summary: BattleSeasonSummary
+): Promise<boolean> {
+  if (!db) return false;
+  const docId = `tb_finale_${summary.stage}_${summary.endDate}`;
+  const ref = doc(db, 'activityFeed', docId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) return false;
+
+    const champ = summary.standings[0];
+    const bootStr = summary.goldenBoot
+      ? `👟 Giày Vàng: ${summary.goldenBoot.name} (${summary.goldenBoot.totalEffectiveSteps.toLocaleString()} bước)`
+      : '';
+    const backboneStr = summary.backboneAwards
+      .map((b) => `${b.emoji} ${b.title}: ${b.name} (${b.teamName} · ${b.totalEffectiveSteps.toLocaleString()})`)
+      .join(' | ');
+
+    await setDoc(ref, {
+      userId: ADMIN_SYS_ID,
+      userName: `🏆 Tổng Kết Chung Cuộc · ${summary.stageLabel}`,
+      eventType: 'cross_banter',
+      message: `🏆 Vô Địch: ${champ?.teamName || 'Team 1'} (${champ?.cumulativeRankPoints || 0}đ · ${(
+        champ?.cumulativeEffectiveSteps || 0
+      ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}`,
+      steps: champ?.cumulativeEffectiveSteps || 0,
+      pts: champ?.cumulativeRankPoints || 0,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
+    return false;
+  }
+}
+
+/**
+ * Return cleanly to Web 1.00 while guaranteeing 100% of personal rawSteps from Event `dailyLogs`
+ * are reflected on official member stats (Additive-Only, zero data deletion!).
+ */
+export async function returnToWeb100WithPersonalSync(params: {
+  members: Member[];
+  config: TeamBattleStateConfig;
+}): Promise<{ syncedMembers: number }> {
+  if (!db) return { syncedMembers: 0 };
+  const { members, config } = params;
+  try {
+    const eventLogs = await fetchBattleLogsForDateRange(
+      config.demoStartDate || '2026-12-17',
+      config.mainEndDate || '2027-01-20'
+    );
+
+    const bestPctByMember = new Map<string, number>();
+    const totalRawByMember = new Map<string, { sum: number; days: number }>();
+
+    for (const log of eventLogs) {
+      if (!log.userId) continue;
+      const steps = Math.max(0, Number(log.steps) || 0);
+      const pct = Math.max(0, Number(log.pctAchieved) || 0);
+      if (pct > (bestPctByMember.get(log.userId) ?? 0)) {
+        bestPctByMember.set(log.userId, pct);
+      }
+      if (steps > 0) {
+        const prev = totalRawByMember.get(log.userId) || { sum: 0, days: 0 };
+        totalRawByMember.set(log.userId, { sum: prev.sum + steps, days: prev.days + 1 });
+      }
+    }
+
+    const batch = writeBatch(db);
+    let syncedMembers = 0;
+
+    for (const m of members) {
+      if (isPureSystemAdmin(m)) continue;
+      const stat = totalRawByMember.get(m.id);
+      const bestPct = Math.max(m.bestSingleDayPct || 0, bestPctByMember.get(m.id) ?? 0);
+      if (stat && stat.days > 0) {
+        const avgSteps = Math.max(1000, Math.round(stat.sum / stat.days));
+        batch.set(
+          doc(db, 'users', m.id),
+          {
+            prevWeekAvgSteps: avgSteps,
+            bestSingleDayPct: bestPct,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        syncedMembers++;
+      }
+    }
+
+    batch.set(
+      doc(db, SYSTEM_CONFIG_COLLECTION, TEAM_BATTLE_DOC_ID),
+      {
+        mode: 'web_1_00',
+        lastReturnToWeb100SyncAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    return { syncedMembers };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'systemConfig/returnToWeb100');
+    throw err;
+  }
+}

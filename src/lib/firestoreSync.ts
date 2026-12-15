@@ -74,12 +74,14 @@ function sanitizeDateKey(val: unknown, fallback: string): string {
 }
 
 export interface FirestoreUserDoc {
+  id?: string;
+  name?: string;
   displayName: string;
   avatarUrl: string;
   role: AccessRole;
   jobTitle?: string;
   baseSteps: number;
-  weeklyMode: TierId;
+  weeklyMode: TierId | number;
   tierGrowthPct?: number;
   squadColor: 'Cyan' | 'Magenta' | 'Green';
   chartColor?: string;
@@ -95,6 +97,7 @@ export interface FirestoreUserDoc {
   momentsLikesReceived?: number;
   unlockedBadgeIds?: string[];
   joinedAt?: unknown;
+  createdAt?: unknown;
   joinedAtDate?: string; // YYYY-MM-DD in device GPS timezone
   // Multi-device Auth & 1-Device-1-Acc
   googleUid?: string;
@@ -111,6 +114,12 @@ export interface FirestoreUserDoc {
   weeklyEditWeekKey?: string;
   weeklyEditCount?: number;
   adminUnlockedWeekKey?: string;
+  // Team Battle seeded roster fields
+  teamId?: number;
+  gender?: 'M' | 'F';
+  maritalStatus?: 'single' | 'married';
+  teamMultiplier?: number;
+  isSeededEventAccount?: boolean;
   updatedAt?: unknown;
 }
 
@@ -122,6 +131,7 @@ export interface FirestoreDailyLogDoc {
   monthKey: string; // YYYY-MM
   steps: number;
   targetSteps: number;
+  dailyTarget?: number;
   pctAchieved: number;
   ptsEarned: number;
   submittedHour?: number;
@@ -134,6 +144,17 @@ export interface FirestoreDailyLogDoc {
   penaltyApplied?: boolean;
   penaltyRefunded?: boolean;
   createdAt?: unknown;
+}
+
+export interface FirestoreWeeklyConfigDoc {
+  weekId: string; // e.g., "2026-W50" or "W50"
+  isoYear?: number;
+  isoWeek?: number;
+  baseSteps: number;
+  weeklyMode?: number | TierId;
+  tierGrowthPct?: number;
+  dailyTarget?: number;
+  updatedAt?: unknown;
 }
 
 export interface FirestoreMomentDoc {
@@ -322,10 +343,13 @@ export function mapFirestoreUserToMember(
   todayLog?: FirestoreDailyLogDoc,
   existingLocal?: Member
 ): Member {
+  const rawWeeklyMode = userDoc.weeklyMode;
   const tier: TierId =
-    userDoc.weeklyMode && TIER_CONFIGS[userDoc.weeklyMode] ? userDoc.weeklyMode : 'standard';
+    typeof rawWeeklyMode === 'string' && rawWeeklyMode in TIER_CONFIGS
+      ? (rawWeeklyMode as TierId)
+      : 'standard';
   const baseSteps = Math.max(1000, Number(userDoc.baseSteps) || 5000);
-  const rawName = (userDoc.displayName || 'Wacom Walker').trim();
+  const rawName = (userDoc.displayName || userDoc.name || 'Wacom Walker').trim();
   // Normalize canonical root Admin display name to "Alex" if it was Alex Truong/Alex
   const isRootAlex = isAlexAdminName(rawName);
   const displayName = isRootAlex ? 'Alex' : rawName;
@@ -430,6 +454,17 @@ export function mapFirestoreUserToMember(
     weeklyEditWeekKey: userDoc.weeklyEditWeekKey || undefined,
     weeklyEditCount: Number(userDoc.weeklyEditCount) || 0,
     adminUnlockedWeekKey: userDoc.adminUnlockedWeekKey || undefined,
+    teamId: typeof userDoc.teamId === 'number' ? userDoc.teamId : undefined,
+    gender: userDoc.gender === 'M' || userDoc.gender === 'F' ? userDoc.gender : undefined,
+    maritalStatus:
+      userDoc.maritalStatus === 'single' || userDoc.maritalStatus === 'married'
+        ? userDoc.maritalStatus
+        : undefined,
+    teamMultiplier:
+      typeof userDoc.teamMultiplier === 'number' && Number.isFinite(userDoc.teamMultiplier)
+        ? userDoc.teamMultiplier
+        : undefined,
+    isSeededEventAccount: Boolean(userDoc.isSeededEventAccount),
   };
 }
 
@@ -672,9 +707,94 @@ export async function cleanupLegacyAlexNguyenInFirestore(): Promise<number> {
   }
 }
 
+const TIER_MODE_PCT_FALLBACK: Record<string, number> = {
+  maintenance: 0,
+  light: 5,
+  steady: 10,
+  intense: 20,
+  beast: 30,
+};
+
 /**
- * On-demand historical dailyLogs loader for a single member (called ONLY when opening ProgressTab or WeeklyTierModal).
- * Calculates real weeklyHistory, monthlyHistory, and prevWeekAvgSteps (excluding frozen dates).
+ * Resolve exact daily target (steps/day) from a stored weeklyConfig document:
+ * `Math.round(baseSteps * (1 + weeklyMode / 100))` (supports both percentage e.g. 10 and fraction e.g. 0.1).
+ */
+export function resolveDailyTargetFromWeeklyConfig(
+  cfg: FirestoreWeeklyConfigDoc | undefined
+): number | null {
+  if (!cfg) return null;
+  if (typeof cfg.dailyTarget === 'number' && Number.isFinite(cfg.dailyTarget) && cfg.dailyTarget > 0) {
+    return Math.round(cfg.dailyTarget);
+  }
+  const base = Number(cfg.baseSteps);
+  if (!Number.isFinite(base) || base <= 0) return null;
+
+  let pct = 0;
+  if (typeof cfg.tierGrowthPct === 'number' && Number.isFinite(cfg.tierGrowthPct)) {
+    pct = cfg.tierGrowthPct;
+  } else if (typeof cfg.weeklyMode === 'number' && Number.isFinite(cfg.weeklyMode)) {
+    pct =
+      Math.abs(cfg.weeklyMode) > 0 && Math.abs(cfg.weeklyMode) < 1
+        ? cfg.weeklyMode * 100
+        : cfg.weeklyMode;
+  } else if (typeof cfg.weeklyMode === 'string' && cfg.weeklyMode in TIER_MODE_PCT_FALLBACK) {
+    pct = TIER_MODE_PCT_FALLBACK[cfg.weeklyMode];
+  }
+
+  return Math.max(1, Math.round(base * (1 + pct / 100)));
+}
+
+/**
+ * Persist a member's weekly baseSteps + tierGrowthPct snapshot in `users/{userId}/weeklyConfigs/{weekId}`
+ * so historical weeks retain their exact target line even after the user changes tier/base in later weeks.
+ */
+export async function saveMemberWeeklyConfigToFirestore(params: {
+  userId: string;
+  isoYear: number;
+  isoWeek: number;
+  baseSteps: number;
+  tierGrowthPct: number;
+  dailyTarget?: number;
+}): Promise<void> {
+  if (!db) return;
+  const paddedWeek = String(params.isoWeek).padStart(2, '0');
+  const weekId = `${params.isoYear}-W${paddedWeek}`;
+  const path = `users/${params.userId}/weeklyConfigs/${weekId}`;
+  const safeBase = sanitizeBoundedInt(params.baseSteps, MIN_BASE_STEPS, MAX_BASE_STEPS, 5000);
+  const safePct = Number.isFinite(params.tierGrowthPct)
+    ? Math.max(-50, Math.min(200, params.tierGrowthPct))
+    : 0;
+  const computedDailyTarget =
+    typeof params.dailyTarget === 'number' &&
+    Number.isFinite(params.dailyTarget) &&
+    params.dailyTarget > 0
+      ? Math.round(params.dailyTarget)
+      : Math.max(1, Math.round(safeBase * (1 + safePct / 100)));
+
+  try {
+    await setDoc(
+      doc(db, 'users', params.userId, 'weeklyConfigs', weekId),
+      {
+        weekId,
+        isoYear: params.isoYear,
+        isoWeek: params.isoWeek,
+        baseSteps: safeBase,
+        weeklyMode: safePct,
+        tierGrowthPct: safePct,
+        dailyTarget: computedDailyTarget,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * On-demand historical dailyLogs + weeklyConfigs loader for a single member
+ * (called ONLY when opening ProgressTab or WeeklyTierModal).
+ * Calculates real weeklyHistory (with historical per-week targets), monthlyHistory, and prevWeekAvgSteps.
  */
 export async function fetchMemberDailyLogsHistory(params: {
   userId: string;
@@ -685,94 +805,191 @@ export async function fetchMemberDailyLogsHistory(params: {
   joinedAtDate?: string;
 }): Promise<{
   logs: FirestoreDailyLogDoc[];
+  weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc>;
   weeklyHistory: WeeklyHistoryEntry[];
   monthlyHistory: MonthlyHistoryEntry[];
   prevWeekAvgSteps: number | null;
 }> {
   if (!db) {
-    return { logs: [], weeklyHistory: [], monthlyHistory: [], prevWeekAvgSteps: null };
+    return {
+      logs: [],
+      weeklyConfigs: {},
+      weeklyHistory: [],
+      monthlyHistory: [],
+      prevWeekAvgSteps: null,
+    };
   }
   try {
-    const snap = await getDocs(
-      query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(400))
-    );
+    const [snap, weeklyConfigsSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'dailyLogs'), where('userId', '==', params.userId), limit(400))
+      ),
+      getDocs(collection(db, 'users', params.userId, 'weeklyConfigs')).catch(() => null),
+    ]);
+
+    const weeklyConfigs: Record<string, FirestoreWeeklyConfigDoc> = {};
+    if (weeklyConfigsSnap) {
+      for (const docSnap of weeklyConfigsSnap.docs) {
+        const raw = docSnap.data() as FirestoreWeeklyConfigDoc;
+        const cfg: FirestoreWeeklyConfigDoc = {
+          ...raw,
+          weekId: raw.weekId || docSnap.id,
+        };
+        weeklyConfigs[docSnap.id] = cfg;
+
+        let cfgYear = typeof cfg.isoYear === 'number' ? cfg.isoYear : undefined;
+        let cfgWeek = typeof cfg.isoWeek === 'number' ? cfg.isoWeek : undefined;
+        if (!cfgYear || !cfgWeek) {
+          const fullMatch = String(cfg.weekId || docSnap.id).match(/^(\d{4})-W(\d{1,2})$/i);
+          if (fullMatch) {
+            cfgYear = Number(fullMatch[1]);
+            cfgWeek = Number(fullMatch[2]);
+          } else {
+            const shortMatch = String(cfg.weekId || docSnap.id).match(/^W(\d{1,2})$/i);
+            if (shortMatch) {
+              cfgWeek = Number(shortMatch[1]);
+            }
+          }
+        }
+        if (cfgYear && cfgWeek) {
+          const padW = String(cfgWeek).padStart(2, '0');
+          weeklyConfigs[`${cfgYear}-W${cfgWeek}`] = cfg;
+          weeklyConfigs[`${cfgYear}-W${padW}`] = cfg;
+        } else if (cfgWeek) {
+          const padW = String(cfgWeek).padStart(2, '0');
+          weeklyConfigs[`W${cfgWeek}`] = cfg;
+          weeklyConfigs[`W${padW}`] = cfg;
+        }
+      }
+    }
+
     const logs = snap.docs
       .map((d) => d.data() as FirestoreDailyLogDoc)
       .filter((log) => !params.joinedAtDate || log.logDate >= params.joinedAtDate);
 
     const frozenSet = new Set(params.frozenDates || []);
 
-    // Group by ISO week
+    // Group by (isoYear, isoWeek) and (calendarYear, month)
     const weekMap = new Map<
-      number,
-      { steps: number; target: number; pts: number; passDays: number; year: number }
+      string,
+      {
+        isoWeek: number;
+        year: number;
+        steps: number;
+        recordedDailyTarget: number;
+        pts: number;
+        passDays: number;
+      }
     >();
     const monthMap = new Map<
-      number,
-      { steps: number; target: number; pts: number; year: number }
+      string,
+      {
+        month: number;
+        year: number;
+        steps: number;
+        targetSum: number;
+        loggedDays: number;
+        pts: number;
+      }
     >();
 
     // Previous ISO week average calculation (excluding frozen dates)
     const prevWeek = params.currentIsoWeek > 1 ? params.currentIsoWeek - 1 : 52;
+    const prevWeekYear =
+      params.currentIsoWeek > 1 ? params.currentIsoYear : params.currentIsoYear - 1;
     const prevWeekActiveLogs: number[] = [];
 
     for (const log of logs) {
       const y = Number(log.logDate?.slice(0, 4)) || params.currentIsoYear;
       const m = Number(log.logDate?.slice(5, 7)) || 1;
       const w = Number(log.isoWeek) || params.currentIsoWeek;
+      const logIsoYear = m === 12 && w === 1 ? y + 1 : m === 1 && w >= 52 ? y - 1 : y;
       const steps = Number(log.steps) || 0;
       const pts = Number(log.ptsEarned) || 0;
-      const passed = (Number(log.pctAchieved) || 0) >= 100;
+      const recordedTarget = Number(log.targetSteps || log.dailyTarget) || 0;
+      const effectiveTarget = recordedTarget > 0 ? recordedTarget : params.baseSteps;
+      const passed =
+        recordedTarget > 0 ? steps >= recordedTarget : (Number(log.pctAchieved) || 0) >= 100;
 
-      if (y === params.currentIsoYear) {
-        const wEntry = weekMap.get(w) || {
-          steps: 0,
-          target: params.baseSteps * 7,
-          pts: 0,
-          passDays: 0,
-          year: y,
-        };
-        wEntry.steps += steps;
-        wEntry.pts += pts;
-        if (passed) wEntry.passDays = Math.min(7, wEntry.passDays + 1);
-        weekMap.set(w, wEntry);
-
-        const mEntry = monthMap.get(m) || {
-          steps: 0,
-          target: params.baseSteps * 30,
-          pts: 0,
-          year: y,
-        };
-        mEntry.steps += steps;
-        mEntry.pts += pts;
-        monthMap.set(m, mEntry);
+      const wKey = `${logIsoYear}-W${w}`;
+      const wEntry = weekMap.get(wKey) || {
+        isoWeek: w,
+        year: logIsoYear,
+        steps: 0,
+        recordedDailyTarget: 0,
+        pts: 0,
+        passDays: 0,
+      };
+      wEntry.steps += steps;
+      wEntry.pts += pts;
+      if (recordedTarget > 0) {
+        wEntry.recordedDailyTarget = recordedTarget;
       }
+      if (passed) wEntry.passDays = Math.min(7, wEntry.passDays + 1);
+      weekMap.set(wKey, wEntry);
 
-      if (w === prevWeek && !frozenSet.has(log.logDate) && steps > 0) {
+      const mKey = `${y}-M${m}`;
+      const mEntry = monthMap.get(mKey) || {
+        month: m,
+        year: y,
+        steps: 0,
+        targetSum: 0,
+        loggedDays: 0,
+        pts: 0,
+      };
+      mEntry.steps += steps;
+      mEntry.pts += pts;
+      mEntry.targetSum += effectiveTarget;
+      mEntry.loggedDays += 1;
+      monthMap.set(mKey, mEntry);
+
+      if (logIsoYear === prevWeekYear && w === prevWeek && !frozenSet.has(log.logDate) && steps > 0) {
         prevWeekActiveLogs.push(steps);
       }
     }
 
-    const weeklyHistory: WeeklyHistoryEntry[] = Array.from(weekMap.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([isoWeek, v]) => ({
-        isoWeek,
-        year: v.year,
-        steps: v.steps,
-        target: v.target,
-        pts: v.pts,
-        passDays: v.passDays,
-      }));
+    const weeklyHistory: WeeklyHistoryEntry[] = Array.from(weekMap.values())
+      .sort((a, b) => (a.year !== b.year ? a.year - b.year : a.isoWeek - b.isoWeek))
+      .map((v) => {
+        const padW = String(v.isoWeek).padStart(2, '0');
+        const cfg =
+          weeklyConfigs[`${v.year}-W${padW}`] ||
+          weeklyConfigs[`${v.year}-W${v.isoWeek}`] ||
+          (v.year === params.currentIsoYear
+            ? weeklyConfigs[`W${padW}`] || weeklyConfigs[`W${v.isoWeek}`]
+            : undefined);
+        const cfgDaily = resolveDailyTargetFromWeeklyConfig(cfg);
+        const dailyTarget =
+          cfgDaily && cfgDaily > 0
+            ? cfgDaily
+            : v.recordedDailyTarget > 0
+            ? v.recordedDailyTarget
+            : params.baseSteps;
 
-    const monthlyHistory: MonthlyHistoryEntry[] = Array.from(monthMap.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([month, v]) => ({
-        month,
-        year: v.year,
-        steps: v.steps,
-        target: v.target,
-        pts: v.pts,
-      }));
+        return {
+          isoWeek: v.isoWeek,
+          year: v.year,
+          steps: v.steps,
+          target: dailyTarget * 7,
+          pts: v.pts,
+          passDays: v.passDays,
+        };
+      });
+
+    const monthlyHistory: MonthlyHistoryEntry[] = Array.from(monthMap.values())
+      .sort((a, b) => (a.year !== b.year ? a.year - b.year : a.month - b.month))
+      .map((v) => {
+        const daysInMonth = new Date(v.year, v.month, 0).getDate();
+        const avgDailyTarget =
+          v.loggedDays > 0 ? Math.round(v.targetSum / v.loggedDays) : params.baseSteps;
+        return {
+          month: v.month,
+          year: v.year,
+          steps: v.steps,
+          target: avgDailyTarget * daysInMonth,
+          pts: v.pts,
+        };
+      });
 
     const prevWeekAvgSteps =
       prevWeekActiveLogs.length > 0
@@ -784,10 +1001,16 @@ export async function fetchMemberDailyLogsHistory(params: {
           )
         : null;
 
-    return { logs, weeklyHistory, monthlyHistory, prevWeekAvgSteps };
+    return { logs, weeklyConfigs, weeklyHistory, monthlyHistory, prevWeekAvgSteps };
   } catch (err) {
     logFirestoreError(err, OperationType.LIST, `dailyLogs/${params.userId}`);
-    return { logs: [], weeklyHistory: [], monthlyHistory: [], prevWeekAvgSteps: null };
+    return {
+      logs: [],
+      weeklyConfigs: {},
+      weeklyHistory: [],
+      monthlyHistory: [],
+      prevWeekAvgSteps: null,
+    };
   }
 }
 

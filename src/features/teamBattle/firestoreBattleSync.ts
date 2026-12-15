@@ -23,7 +23,6 @@ import {
 import {
   ADMIN_SYS_ID,
   createDefaultTeamBattleState,
-  findMemberByCanonicalName,
   isPureSystemAdmin,
   MISSING_3_ACCOUNTS,
 } from './rules';
@@ -109,66 +108,118 @@ export async function saveTeamBattleState(
   }
 }
 
-/**
- * ADDITIVE-ONLY account verification & creation:
- * 1) Ensures dedicated pure Admin account `users/admin_sys` exists (never overwrites if present).
- * 2) Scans all existing 17 members (preserving Toàn / Toàn Ròm without duplicating).
- * 3) Creates ONLY the missing ones among Charlie (Team 1), Kent (Team 4), Richard (Team 4).
- */
-export async function ensureBattleAccountsAdditive(
-  existingMembers: Member[],
-  todayDateKey: string
-): Promise<{
+export interface RosterSeedResult {
   createdAdminSys: boolean;
   createdPlayers: string[];
   skippedExisting: string[];
-}> {
-  if (!db) return { createdAdminSys: false, createdPlayers: [], skippedExisting: [] };
+  totalUsersAfterSeed: number;
+}
+
+/**
+ * ADDITIVE-ONLY automatic & manual roster check (`ensureTeamBattleRosterSeeded`):
+ * 1) Queries the live `users` collection from Cloud Firestore and normalizes every doc's
+ *    `name` / `displayName` to diacritic-free lowercase to prevent duplicates.
+ * 2) Strictly preserves all 17 existing accounts (including Toàn / Toàn Ròm) — NEVER overwrites
+ *    totalPts, currentStreak, baseSteps, avatar, or PIN.
+ * 3) Creates via `setDoc` ONLY the missing accounts among Charlie (id: "charlie"),
+ *    Kent (id: "kent"), Richard (id: "richard"), plus dedicated Admin (id: "admin_sys", teamId: 0).
+ */
+export async function ensureTeamBattleRosterSeeded(
+  todayDateKey: string
+): Promise<RosterSeedResult> {
+  if (!db) {
+    return {
+      createdAdminSys: false,
+      createdPlayers: [],
+      skippedExisting: [],
+      totalUsersAfterSeed: 0,
+    };
+  }
 
   let createdAdminSys = false;
   const createdPlayers: string[] = [];
   const skippedExisting: string[] = [];
 
   try {
-    const adminRef = doc(db, 'users', ADMIN_SYS_ID);
-    const adminSnap = await getDoc(adminRef);
-    if (!adminSnap.exists()) {
-      const adminDoc: FirestoreUserDoc = {
-        displayName: 'Admin',
-        avatarUrl: '',
-        role: 'admin',
-        jobTitle: 'System Admin · Team Battle',
-        baseSteps: 5000,
-        weeklyMode: 'standard',
-        tierGrowthPct: 0,
-        squadColor: 'Magenta',
-        chartColor: '#E10E75',
-        totalPts: 0,
-        monthlyPts: 0,
-        currentStreak: 0,
-        maxStreak: 0,
-        weekPassDays: 0,
-        consecutiveMissedDays: 0,
-        shieldsCount: 0,
-        bestSingleDayPct: 0,
-        momentsLikesReceived: 0,
-        unlockedBadgeIds: [],
-        joinedAtDate: todayDateKey,
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      await setDoc(adminRef, adminDoc);
-      createdAdminSys = true;
+    const usersSnap = await getDocs(collection(db, 'users'));
+    const existingIds = new Set<string>();
+    const existingNormalizedNames = new Set<string>();
+
+    usersSnap.forEach((docSnap) => {
+      existingIds.add(docSnap.id.toLowerCase());
+      const data = docSnap.data() as Partial<FirestoreUserDoc>;
+      const candidates = [data.displayName, data.name].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      );
+      for (const raw of candidates) {
+        const norm = raw
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/g, 'd')
+          .replace(/Đ/g, 'D')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        if (norm) {
+          existingNormalizedNames.add(norm);
+          const firstToken = norm.split(' ')[0];
+          if (firstToken) existingNormalizedNames.add(firstToken);
+        }
+      }
+    });
+
+    // 1. Ensure dedicated system Admin account (`users/admin_sys`, role: "admin", teamId: 0)
+    if (!existingIds.has(ADMIN_SYS_ID)) {
+      const adminRef = doc(db, 'users', ADMIN_SYS_ID);
+      const adminSnap = await getDoc(adminRef);
+      if (!adminSnap.exists()) {
+        const adminDoc: FirestoreUserDoc = {
+          id: ADMIN_SYS_ID,
+          name: 'Admin',
+          displayName: 'Admin',
+          avatarUrl: '',
+          role: 'admin',
+          teamId: 0,
+          jobTitle: 'System Admin · Team Battle',
+          baseSteps: 5000,
+          weeklyMode: 0,
+          tierGrowthPct: 0,
+          squadColor: 'Magenta',
+          chartColor: '#E10E75',
+          totalPts: 0,
+          monthlyPts: 0,
+          currentStreak: 0,
+          maxStreak: 0,
+          weekPassDays: 0,
+          consecutiveMissedDays: 0,
+          shieldsCount: 0,
+          bestSingleDayPct: 0,
+          momentsLikesReceived: 0,
+          unlockedBadgeIds: [],
+          joinedAtDate: todayDateKey,
+          joinedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(adminRef, adminDoc);
+        createdAdminSys = true;
+      }
     }
 
+    // 2. Create ONLY missing accounts among Charlie (Team 1), Kent (Team 4), Richard (Team 4)
     for (const candidate of MISSING_3_ACCOUNTS) {
-      const existing = findMemberByCanonicalName(existingMembers, candidate.name);
-      if (existing) {
+      const normName = candidate.name.toLowerCase();
+      const legacyId = `tb_${normName}`;
+      if (
+        existingNormalizedNames.has(normName) ||
+        existingIds.has(candidate.id) ||
+        existingIds.has(legacyId)
+      ) {
         skippedExisting.push(candidate.name);
         continue;
       }
-      const newId = `tb_${candidate.name.toLowerCase()}`;
-      const playerRef = doc(db, 'users', newId);
+
+      const playerRef = doc(db, 'users', candidate.id);
       const playerSnap = await getDoc(playerRef);
       if (playerSnap.exists()) {
         skippedExisting.push(candidate.name);
@@ -183,12 +234,18 @@ export async function ensureBattleAccountsAdditive(
           : 'Cyan';
 
       const playerDoc: FirestoreUserDoc = {
-        displayName: candidate.name,
+        id: candidate.id,
+        name: candidate.name,
+        displayName: candidate.displayName,
+        teamId: candidate.teamNum,
+        gender: candidate.gender,
+        maritalStatus: candidate.maritalStatus,
+        teamMultiplier: candidate.teamMultiplier,
         avatarUrl: '',
         role: 'member',
         jobTitle: 'Wacom Walker',
         baseSteps: 5000,
-        weeklyMode: 'standard',
+        weeklyMode: 0,
         tierGrowthPct: 0,
         squadColor,
         chartColor: candidate.chartColor,
@@ -203,18 +260,33 @@ export async function ensureBattleAccountsAdditive(
         momentsLikesReceived: 0,
         unlockedBadgeIds: [],
         joinedAtDate: todayDateKey,
+        isSeededEventAccount: true,
         joinedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       await setDoc(playerRef, playerDoc);
       createdPlayers.push(candidate.name);
     }
 
-    return { createdAdminSys, createdPlayers, skippedExisting };
+    const totalUsersAfterSeed =
+      usersSnap.size + (createdAdminSys ? 1 : 0) + createdPlayers.length;
+
+    return { createdAdminSys, createdPlayers, skippedExisting, totalUsersAfterSeed };
   } catch (err) {
-    logFirestoreError(err, OperationType.WRITE, 'users/teamBattleProvision');
+    logFirestoreError(err, OperationType.WRITE, 'users/ensureTeamBattleRosterSeeded');
     throw err;
   }
+}
+
+/**
+ * Backward-compatible alias delegating to `ensureTeamBattleRosterSeeded`.
+ */
+export async function ensureBattleAccountsAdditive(
+  _existingMembers: Member[],
+  todayDateKey: string
+): Promise<RosterSeedResult> {
+  return ensureTeamBattleRosterSeeded(todayDateKey);
 }
 
 /**

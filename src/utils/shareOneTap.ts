@@ -4,8 +4,12 @@ import { Member, ScoreBreakdown, SharePayload, ThemeMode, WeatherData } from '..
 import { calculateTodayTarget, releaseCanvas } from './scoring';
 
 export interface OneTapShareResult {
-  mode: 'native_share' | 'desktop_fallback' | 'cancelled';
+  mode: 'native_share' | 'desktop_preview_modal' | 'desktop_fallback' | 'cancelled';
   message: string;
+  blob?: Blob;
+  previewDataUrl?: string;
+  copiedToClipboard?: boolean;
+  fileName?: string;
 }
 
 interface CardPalette {
@@ -1237,7 +1241,12 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return res.blob();
 }
 
-function triggerBlobDownload(blob: Blob, fileName: string) {
+export function isMobileShareDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+export function downloadPngBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -1248,74 +1257,164 @@ function triggerBlobDownload(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Failed to read PNG blob as data URL'));
+    };
+    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function copyPngBlobToClipboard(pngBlob: Blob): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.write !== 'function' ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    return false;
+  }
+  try {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'image/png': pngBlob,
+      }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sharePngViaSystemSheet(
+  pngBlob: Blob,
+  fileName: string
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function'
+  ) {
+    return 'unsupported';
+  }
+  const pngFile = new File([pngBlob], fileName, { type: 'image/png' });
+  if (typeof navigator.canShare === 'function') {
+    try {
+      if (!navigator.canShare({ files: [pngFile] })) {
+        return 'unsupported';
+      }
+    } catch {
+      return 'unsupported';
+    }
+  }
+  try {
+    // Strictly pass ONLY { files: [pngFile] } (no title/text) so Zalo & recent groups appear first
+    await navigator.share({
+      files: [pngFile],
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
+
 /**
- * Strictly Image-Only 1-Tap Share (.PNG only, zero text payload):
- * - On mobile / Web Share API Level 2: calls navigator.share({ files: [imageFile] }) ONLY.
- * - On desktop fallback: downloads .PNG and shows toast:
- *   "Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams"
+ * Smart Device-Aware Share Engine (`shareChartSnapshot`):
+ * - Mobile (iOS Safari / Android Chrome): calls `navigator.share({ files: [pngFile] })` strictly
+ *   with ONLY `files: [pngFile]` so OS prioritizes Zalo & recent Zalo group chats in row 1.
+ * - Desktop (Windows / macOS): auto-copies `.PNG` directly into Clipboard via
+ *   `navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])` and returns
+ *   `mode: 'desktop_preview_modal'` so the centered Share Preview Modal opens with Zalo Web,
+ *   Download .PNG, and System Share Sheet buttons.
  */
-export async function shareOneTapToZaloTeams(params: {
+export async function shareChartSnapshot(params: {
   payload: SharePayload;
   canvas?: HTMLCanvasElement;
   fileName?: string;
 }): Promise<OneTapShareResult> {
   const { payload, canvas, fileName = 'the-walking-wacom.png' } = params;
 
-  let blob: Blob;
+  let pngBlob: Blob;
+  let previewDataUrl: string;
+
   if (canvas) {
     try {
-      blob = await canvasToBlob(canvas);
+      previewDataUrl = canvas.toDataURL('image/png');
+      pngBlob = await canvasToBlob(canvas);
     } finally {
       releaseCanvas(canvas);
     }
+  } else if (payload.pngBlob) {
+    pngBlob = payload.pngBlob;
+    previewDataUrl = payload.imageDataUrl || (await blobToDataUrl(pngBlob));
   } else if (payload.imageDataUrl && payload.imageDataUrl.startsWith('data:image/png')) {
-    blob = await dataUrlToBlob(payload.imageDataUrl);
+    previewDataUrl = payload.imageDataUrl;
+    pngBlob = await dataUrlToBlob(payload.imageDataUrl);
   } else {
     const fallbackCanvas = await buildBrandedShareCanvas({
       payload,
       photoSrc: payload.imageDataUrl,
     });
     try {
-      blob = await canvasToBlob(fallbackCanvas);
+      previewDataUrl = fallbackCanvas.toDataURL('image/png');
+      pngBlob = await canvasToBlob(fallbackCanvas);
     } finally {
       releaseCanvas(fallbackCanvas);
     }
   }
 
-  const imageFile = new File([blob], fileName, { type: 'image/png' });
-
-  // Strictly share image file only (no text/title cluttering Zalo/Teams input)
-  if (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.canShare === 'function' &&
-    typeof navigator.share === 'function'
-  ) {
-    try {
-      if (navigator.canShare({ files: [imageFile] })) {
-        await navigator.share({
-          files: [imageFile],
-        });
-        return {
-          mode: 'native_share',
-          message: 'Đã mở chia sẻ ảnh thành tích .PNG!',
-        };
-      }
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        return {
-          mode: 'cancelled',
-          message: 'Đã hủy chia sẻ ảnh .PNG.',
-        };
-      }
-      // Fall through to desktop download fallback
+  // 1. Mobile (iOS / Android): Direct Web Share API with files-only payload for Zalo priority
+  if (isMobileShareDevice()) {
+    const shareOutcome = await sharePngViaSystemSheet(pngBlob, fileName);
+    if (shareOutcome === 'shared') {
+      return {
+        mode: 'native_share',
+        message: 'Đã mở chia sẻ ảnh .PNG — Chọn Zalo hoặc nhóm chat để gửi ngay!',
+        blob: pngBlob,
+        previewDataUrl,
+        fileName,
+      };
+    }
+    if (shareOutcome === 'cancelled') {
+      return {
+        mode: 'cancelled',
+        message: 'Đã hủy chia sẻ ảnh .PNG.',
+        blob: pngBlob,
+        previewDataUrl,
+        fileName,
+      };
     }
   }
 
-  triggerBlobDownload(blob, fileName);
+  // 2. Desktop (Windows / macOS) or mobile fallback: Auto-copy PNG to Clipboard + open Preview Modal
+  const copiedToClipboard = await copyPngBlobToClipboard(pngBlob);
   return {
-    mode: 'desktop_fallback',
-    message: 'Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams',
+    mode: 'desktop_preview_modal',
+    blob: pngBlob,
+    previewDataUrl,
+    copiedToClipboard,
+    fileName,
+    message: copiedToClipboard
+      ? '✅ Đã tự động Copy ảnh vào bộ nhớ tạm — Vào Zalo nhấn Ctrl + V để gửi ngay!'
+      : 'Đã xuất ảnh .PNG — Bấm Tải ảnh hoặc mở Zalo Web để chia sẻ!',
   };
+}
+
+/**
+ * Backward-compatible export delegating to `shareChartSnapshot`.
+ */
+export async function shareOneTapToZaloTeams(params: {
+  payload: SharePayload;
+  canvas?: HTMLCanvasElement;
+  fileName?: string;
+}): Promise<OneTapShareResult> {
+  return shareChartSnapshot(params);
 }
 
 /**

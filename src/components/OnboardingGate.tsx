@@ -28,7 +28,7 @@ import {
 import { compressAvatarFile, TIER_CONFIGS, TIER_ORDER } from '../utils/scoring';
 import { PWAInstallButton } from './PWAInstallButton';
 import { MemberAvatar, WacomFiveConesLogo } from './WacomLogo';
-import { isPureSystemAdmin } from '../features/teamBattle/rules';
+import { isNewSeededRosterMember, isPureSystemAdmin } from '../features/teamBattle/rules';
 
 interface OnboardingGateProps {
   t: Translations;
@@ -514,6 +514,11 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                                   {m.accessRole === 'admin' && !isPureSystemAdmin(m) && (
                                     <span className="text-[10px] font-mono text-brand-magenta font-bold">
                                       ADMIN
+                                    </span>
+                                  )}
+                                  {isNewSeededRosterMember(m) && (
+                                    <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green shrink-0">
+                                      Mới
                                     </span>
                                   )}
                                   {deviceOwnedMember?.id === m.id && (

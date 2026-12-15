@@ -52,6 +52,7 @@ import {
   publishMemberJoinEvent,
   resetGlobalSeasonInFirestore,
   resetSingleMemberInFirestore,
+  saveMemberWeeklyConfigToFirestore,
   saveSpecialEventToFirestore,
   saveUserProfileToFirestore,
   seedSampleTeamToFirestore,
@@ -128,6 +129,7 @@ import {
 } from './utils/scoring';
 
 import {
+  ensureTeamBattleRosterSeeded,
   fetchBattleLogsForDateRange,
   publishTeamBattleFinaleIfMissing,
   publishTeamBattleNightlyReportIfMissing,
@@ -595,6 +597,15 @@ export default function App() {
       refreshBattleLogs().catch(() => {});
     }
   }, [authReady, initialCloudLoaded, teamBattleLifecycle, adminModalOpen, refreshBattleLogs]);
+
+  // Auto-seed ONLY the 3 missing Team Battle accounts (Charlie, Kent, Richard) + admin_sys once on startup
+  const rosterSeedAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !initialCloudLoaded || syncStatus !== 'live') return;
+    if (rosterSeedAttemptedRef.current) return;
+    rosterSeedAttemptedRef.current = true;
+    ensureTeamBattleRosterSeeded(localTime.dateKey).catch(() => {});
+  }, [authReady, initialCloudLoaded, syncStatus, localTime.dateKey]);
 
   // Auto-redirect away from Battle tab if Admin returns the app to classic Web 1.00
   useEffect(() => {
@@ -1414,6 +1425,13 @@ export default function App() {
     };
     const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate, localTime.dateKey);
     await saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts);
+    saveMemberWeeklyConfigToFirestore({
+      userId: updatedMember.id,
+      isoYear: localTime.isoYear,
+      isoWeek: localTime.isoWeek,
+      baseSteps: updatedMember.week1Capacity,
+      tierGrowthPct: updatedMember.tierGrowthPct,
+    }).catch(() => {});
     setPrefs((prev) => ({ ...prev, acknowledgedWeekKey: localTime.weekKey }));
     showToast(
       `${localTime.isoWeekLabel}: Base ${updatedMember.week1Capacity.toLocaleString()} · ${
@@ -1775,17 +1793,28 @@ export default function App() {
     }
   };
 
-  // Strictly image-only 1-Tap Share (.PNG file only — zero text payload, lazy-loaded canvas engine)
+  // Smart Device-Aware Share (Mobile: files-only Zalo native sheet · Desktop: Auto-Copy Clipboard + Preview Modal)
   const handleOneTapShare = useCallback(
     async (payload: SharePayload) => {
       const enriched: SharePayload = { ...payload, theme: payload.theme ?? theme };
       try {
-        const { shareOneTapToZaloTeams } = await import('./utils/shareOneTap');
-        const result = await shareOneTapToZaloTeams({
+        const { shareChartSnapshot } = await import('./utils/shareOneTap');
+        const result = await shareChartSnapshot({
           payload: enriched,
           canvas: enriched.canvas,
           fileName: enriched.fileName,
         });
+        if (result.mode === 'desktop_preview_modal') {
+          setSharePayload({
+            ...enriched,
+            canvas: undefined,
+            imageDataUrl: result.previewDataUrl || enriched.imageDataUrl,
+            pngBlob: result.blob,
+            copiedToClipboard: result.copiedToClipboard,
+            fileName: result.fileName || enriched.fileName,
+          });
+          return;
+        }
         showToast(result.message);
       } catch {
         setSharePayload(enriched);

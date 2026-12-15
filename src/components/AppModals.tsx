@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  CheckCircle2,
   Clock,
+  Copy,
   Download,
+  ExternalLink,
   KeyRound,
   Lock,
   LogIn,
   LogOut,
+  MessageCircle,
   Share2,
   ShieldCheck,
   Snowflake,
@@ -1106,92 +1110,181 @@ export const WeeklyTierModal: React.FC<{
 };
 
 /**
- * 5. Strictly Image-Only Share Modal (.PNG Card Export & Native File Share)
+ * 5. Smart Zalo & System Share Preview Modal (.PNG Card Export, Auto-Clipboard & 3 Quick Actions)
  */
 export const ShareModal: React.FC<{
   t: Translations;
   payload: SharePayload;
   onClose: () => void;
 }> = ({ t, payload, onClose }) => {
-  const [oneTapFeedback, setOneTapFeedback] = useState<string | null>(null);
-  const [sharingOneTap, setSharingOneTap] = useState(false);
+  const [copiedToClipboard, setCopiedToClipboard] = useState<boolean>(
+    Boolean(payload.copiedToClipboard)
+  );
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<'copy' | 'system' | null>(null);
 
-  const handleOneTapShare = async () => {
-    setSharingOneTap(true);
+  useEffect(() => {
+    setCopiedToClipboard(Boolean(payload.copiedToClipboard));
+    setStatusFeedback(null);
+  }, [payload]);
+
+  const resolvePngBlob = async (): Promise<Blob | null> => {
+    if (payload.pngBlob) return payload.pngBlob;
+    if (payload.imageDataUrl) {
+      const res = await fetch(payload.imageDataUrl);
+      return res.blob();
+    }
+    return null;
+  };
+
+  const handleCopyAgain = async () => {
+    setBusyAction('copy');
     try {
-      const { shareOneTapToZaloTeams } = await import('../utils/shareOneTap');
-      const res = await shareOneTapToZaloTeams({
-        payload,
-        canvas: payload.canvas,
-        fileName: payload.fileName,
-      });
-      setOneTapFeedback(res.message);
+      const blob = await resolvePngBlob();
+      if (!blob) return;
+      const { copyPngBlobToClipboard } = await import('../utils/shareOneTap');
+      const ok = await copyPngBlobToClipboard(blob);
+      setCopiedToClipboard(ok);
+      setStatusFeedback(
+        ok
+          ? '✅ Đã Copy ảnh vào bộ nhớ tạm — Mở Zalo và nhấn Ctrl + V để dán ngay!'
+          : 'Trình duyệt không cấp quyền Clipboard. Bạn hãy dùng nút Tải ảnh (.PNG) nhé.'
+      );
     } finally {
-      setSharingOneTap(false);
+      setBusyAction(null);
     }
   };
 
-  const handleDownloadPng = () => {
+  const handleDownloadPng = async () => {
+    const fileName = payload.fileName || 'TheWalkingWacom_Card.png';
+    if (payload.pngBlob) {
+      const { downloadPngBlob } = await import('../utils/shareOneTap');
+      downloadPngBlob(payload.pngBlob, fileName);
+      setStatusFeedback('⬇️ Đã tải ảnh thành tích .PNG về máy!');
+      return;
+    }
     if (!payload.imageDataUrl) return;
     const link = document.createElement('a');
     link.href = payload.imageDataUrl;
-    link.download = payload.fileName || `TheWalkingWacom_Card.png`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    setOneTapFeedback('Đã xuất ảnh thành tích .PNG — Sẵn sàng dán vào Zalo/Teams');
+    setStatusFeedback('⬇️ Đã tải ảnh thành tích .PNG về máy!');
+  };
+
+  const handleSystemShare = async () => {
+    setBusyAction('system');
+    try {
+      const blob = await resolvePngBlob();
+      if (!blob) return;
+      const { sharePngViaSystemSheet } = await import('../utils/shareOneTap');
+      const outcome = await sharePngViaSystemSheet(
+        blob,
+        payload.fileName || 'TheWalkingWacom_Card.png'
+      );
+      if (outcome === 'shared') {
+        setStatusFeedback('📤 Đã mở Bảng Share Hệ Thống!');
+      } else if (outcome === 'cancelled') {
+        setStatusFeedback('Đã đóng Bảng Share Hệ Thống.');
+      } else {
+        setStatusFeedback(
+          'Trình duyệt máy tính này không hỗ trợ Bảng Share file. Hãy dán trực tiếp (Ctrl + V) vào Zalo hoặc Microsoft Teams!'
+        );
+      }
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   return (
     <ModalShell
       title={t.modals.shareModalTitle}
-      subtitle="Chia sẻ trực tiếp thẻ ảnh thành tích .PNG (không đính kèm chữ rời)"
+      subtitle="Chia sẻ nhanh ảnh .PNG sắc nét vào nhóm Zalo / Microsoft Teams"
       onClose={onClose}
     >
       <div className="space-y-4">
+        {/* Crisp .PNG Preview */}
         {payload.imageDataUrl && (
-          <div className="rounded-xl overflow-hidden border border-line bg-surface-sub">
+          <div className="rounded-xl overflow-hidden border border-line bg-surface-sub p-1.5">
             <img
               src={payload.imageDataUrl}
-              alt="Achievement Card Preview"
-              className="w-full max-h-64 object-contain"
+              alt="Xem trước ảnh chia sẻ .PNG"
+              className="w-full max-h-72 object-contain rounded-lg mx-auto"
             />
           </div>
         )}
 
-        <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-1.5 text-sm">
-          <div className="font-semibold text-ink-gold">{payload.title}</div>
-          {payload.highlight && <div className="font-mono text-brand-cyan">{payload.highlight}</div>}
-          <p className="text-xs text-ink-body leading-relaxed">{payload.summary}</p>
-        </div>
-
-        <button
-          type="button"
-          disabled={sharingOneTap}
-          onClick={handleOneTapShare}
-          className="w-full min-h-[48px] px-4 rounded-xl bg-brand-green hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <Share2 className="w-4 h-4" />
-          <span>
-            {sharingOneTap
-              ? 'Đang tạo ảnh .PNG...'
-              : 'Chia sẻ 1 chạm ảnh thành tích .PNG'}
-          </span>
-        </button>
-
-        {payload.imageDataUrl && (
-          <button
-            type="button"
-            onClick={handleDownloadPng}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-sm font-medium text-ink flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-brand-green" />
-            <span>{t.modals.downloadCardPng}</span>
-          </button>
+        {/* Green Clipboard Auto-Copy Confirmation Badge */}
+        {copiedToClipboard ? (
+          <div className="p-3 rounded-xl bg-brand-green/14 border border-brand-green/45 flex items-start gap-2.5 text-xs text-brand-green font-medium leading-relaxed">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              ✅ Đã tự động Copy ảnh vào bộ nhớ tạm — Chỉ cần vào nhóm Zalo bấm{' '}
+              <strong className="font-mono">Ctrl + V</strong> để gửi ngay!
+            </span>
+          </div>
+        ) : (
+          <div className="p-3 rounded-xl bg-surface-sub border border-line flex items-center justify-between gap-2.5 text-xs text-ink-body">
+            <span>Trình duyệt cần bạn bấm để Copy ảnh vào bộ nhớ tạm:</span>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleCopyAgain}
+              className="min-h-[34px] px-3 rounded-lg bg-brand-green text-white dark:text-[#0F1115] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy ảnh</span>
+            </button>
+          </div>
         )}
 
-        {oneTapFeedback && (
-          <p className="text-xs text-center text-brand-green font-medium">{oneTapFeedback}</p>
+        {/* 3 Quick Action Buttons */}
+        <div className="space-y-2.5">
+          {/* 1. Open Zalo Web / PC */}
+          <a
+            href="https://chat.zalo.me/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full min-h-[48px] px-4 rounded-xl bg-[#0068FF] hover:opacity-95 text-white font-bold text-sm flex items-center justify-center gap-2 transition-opacity"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span>💬 Mở Zalo Web / PC</span>
+            <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
+          </a>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {/* 2. Download .PNG */}
+            <button
+              type="button"
+              onClick={() => {
+                handleDownloadPng().catch(() => {});
+              }}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/45 text-brand-green font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>⬇️ Tải ảnh (.PNG)</span>
+            </button>
+
+            {/* 3. System Share Sheet (Teams / Outlook) */}
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => {
+                handleSystemShare().catch(() => {});
+              }}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-ink font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <Share2 className="w-4 h-4 text-brand-cyan shrink-0" />
+              <span>
+                {busyAction === 'system' ? 'Đang mở...' : '📤 Bảng Share Hệ Thống'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {statusFeedback && (
+          <p className="text-xs text-center text-brand-cyan font-medium">{statusFeedback}</p>
         )}
       </div>
     </ModalShell>

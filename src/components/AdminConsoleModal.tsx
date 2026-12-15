@@ -50,6 +50,8 @@ import {
 import { AdminSpecialEventsSection } from './AdminSpecialEventsSection';
 import { MemberAvatar } from './WacomLogo';
 import { AdminTeamBattlePanel } from '../features/teamBattle/AdminTeamBattlePanel';
+import { ensureTeamBattleRosterSeeded } from '../features/teamBattle/firestoreBattleSync';
+import { isNewSeededRosterMember } from '../features/teamBattle/rules';
 import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
 
 export interface AdminConsoleModalProps {
@@ -218,8 +220,32 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
   // Misc async states
   const [seedingCloud, setSeedingCloud] = useState(false);
+  const [seedingMissing3, setSeedingMissing3] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const handleSeedMissing3Accounts = async () => {
+    setSeedingMissing3(true);
+    try {
+      const res = await ensureTeamBattleRosterSeeded(todayDateKey);
+      const createdList: string[] = [];
+      if (res.createdAdminSys) createdList.push('Admin (admin_sys)');
+      if (res.createdPlayers.length > 0) createdList.push(...res.createdPlayers);
+      if (createdList.length > 0) {
+        onNotify?.(
+          `✅ Đã đồng bộ & tạo mới ${createdList.length} tài khoản trên Firestore: ${createdList.join(', ')} (Tổng ${res.totalUsersAfterSeed} acc, giữ nguyên 17 acc cũ).`
+        );
+      } else {
+        onNotify?.(
+          `✅ Cả 3 tài khoản Charlie, Kent, Richard và Admin (admin_sys) đều đã có sẵn trên Firestore (${res.totalUsersAfterSeed} acc)!`
+        );
+      }
+    } catch {
+      onNotify?.('Không thể đồng bộ 3 tài khoản mới lên Cloud Firestore. Vui lòng thử lại.');
+    } finally {
+      setSeedingMissing3(false);
+    }
+  };
 
   const monthKey = todayDateKey.slice(0, 7);
 
@@ -675,6 +701,22 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={seedingMissing3}
+                    onClick={() => {
+                      handleSeedMissing3Accounts().catch(() => {});
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/45 text-brand-green text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <UserPlus className="w-4 h-4 shrink-0" />
+                    <span>
+                      {seedingMissing3
+                        ? 'Đang đồng bộ 3 Acc...'
+                        : '➕ Đồng bộ & Tạo 3 Acc Mới (Charlie, Kent, Richard)'}
+                    </span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1720,6 +1762,11 @@ const SwipeableMemberRow: React.FC<{
                 <span className="text-sm font-semibold text-ink truncate">
                   {member.name}
                 </span>
+                {isNewSeededRosterMember(member) && (
+                  <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green">
+                    Mới
+                  </span>
+                )}
                 {roleLabel !== 'member' && (
                   <span className="text-[11px] font-mono font-semibold text-brand-magenta">
                     {roleLabel}

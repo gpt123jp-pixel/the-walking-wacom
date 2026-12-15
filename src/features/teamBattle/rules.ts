@@ -57,15 +57,65 @@ export const EXISTING_17_CANONICAL_NAMES = [
 
 /** Strictly the 3 missing accounts to provision additively (zero duplicates) */
 export const MISSING_3_ACCOUNTS: ReadonlyArray<{
+  id: string;
   name: string;
+  displayName: string;
   teamId: string;
+  teamNum: number;
+  gender: 'M' | 'F';
+  maritalStatus: 'single' | 'married';
+  teamMultiplier: number;
   squad: 'cyan' | 'magenta' | 'green';
   chartColor: string;
 }> = [
-  { name: 'Charlie', teamId: 'team_1', squad: 'cyan', chartColor: '#00ADE3' },
-  { name: 'Kent', teamId: 'team_4', squad: 'magenta', chartColor: '#7F479B' },
-  { name: 'Richard', teamId: 'team_4', squad: 'green', chartColor: '#F9D00E' },
+  {
+    id: 'charlie',
+    name: 'Charlie',
+    displayName: 'Charlie',
+    teamId: 'team_1',
+    teamNum: 1,
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'cyan',
+    chartColor: '#7F479B',
+  },
+  {
+    id: 'kent',
+    name: 'Kent',
+    displayName: 'Kent',
+    teamId: 'team_4',
+    teamNum: 4,
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'green',
+    chartColor: '#8FC341',
+  },
+  {
+    id: 'richard',
+    name: 'Richard',
+    displayName: 'Richard',
+    teamId: 'team_4',
+    teamNum: 4,
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'magenta',
+    chartColor: '#7F479B',
+  },
 ];
+
+const SEEDED_NEW_NAMES_SET = new Set(['charlie', 'kent', 'richard']);
+
+/** Identify the 3 newly seeded Team Battle accounts (Charlie, Kent, Richard) for "Mới" badge display */
+export function isNewSeededRosterMember(
+  member: Pick<Member, 'id' | 'name' | 'isSeededEventAccount'> | null | undefined
+): boolean {
+  if (!member) return false;
+  if (member.isSeededEventAccount) return true;
+  return SEEDED_NEW_NAMES_SET.has(normalizePlayerName(member.name));
+}
 
 /** Default gender/family multiplier lookup by normalized name */
 const MARRIED_FEMALE_NAMES = new Set(['wendy', 'lucy', 'tracy', 'hannah']);

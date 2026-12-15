@@ -162,6 +162,12 @@ export interface Member {
   weeklyEditWeekKey?: string; // YYYY-WXX
   weeklyEditCount?: number; // 0..2
   adminUnlockedWeekKey?: string; // allows extra edit if Admin Alex unlocked this week
+  // Team Battle seeded roster metadata
+  teamId?: number;
+  gender?: 'M' | 'F';
+  maritalStatus?: 'single' | 'married';
+  teamMultiplier?: number;
+  isSeededEventAccount?: boolean;
 }
 
 export interface WacomBadgeDef {
@@ -299,6 +305,8 @@ export interface SharePayload {
   highlight?: string;
   url?: string;
   imageDataUrl?: string;
+  pngBlob?: Blob;
+  copiedToClipboard?: boolean;
   canvas?: HTMLCanvasElement;
   fileName?: string;
   member?: Member;

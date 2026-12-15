@@ -18,7 +18,7 @@ import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
 import {
   adminUpdateMemberBattleDayRawSteps,
-  ensureBattleAccountsAdditive,
+  ensureTeamBattleRosterSeeded,
   publishTeamBattleFinaleIfMissing,
   returnToWeb100WithPersonalSync,
   saveTeamBattleState,
@@ -150,16 +150,20 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
 
   const handleProvisionMissingAccounts = () =>
     runAction('provision', async () => {
-      const res = await ensureBattleAccountsAdditive(members, todayDateKey);
+      const res = await ensureTeamBattleRosterSeeded(todayDateKey);
       const parts: string[] = [];
       if (res.createdAdminSys) parts.push('tài khoản Admin (admin_sys)');
       if (res.createdPlayers.length > 0) {
-        parts.push(`3/nhóm acc thiếu: ${res.createdPlayers.join(', ')}`);
+        parts.push(`tài khoản mới: ${res.createdPlayers.join(', ')}`);
       }
       if (parts.length === 0) {
-        onNotify('✅ Toàn bộ Admin (admin_sys) và 20 tài khoản thi đấu đều đã sẵn sàng trên Cloud!');
+        onNotify(
+          `✅ Toàn bộ Admin (admin_sys) và 20 tài khoản thi đấu (bao gồm Charlie, Kent, Richard) đều đã sẵn sàng trên Cloud!`
+        );
       } else {
-        onNotify(`✅ Đã khởi tạo bổ sung ${parts.join(' & ')} mà không đụng dữ liệu cũ!`);
+        onNotify(
+          `✅ Đã đồng bộ & tạo mới ${parts.join(' & ')} mà không ảnh hưởng 17 tài khoản cũ!`
+        );
       }
     });
 
@@ -447,10 +451,10 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
             <UserPlus className="w-4 h-4" />
             <span>
               {busyKey === 'provision'
-                ? 'Đang khởi tạo...'
+                ? 'Đang đồng bộ 3 Acc...'
                 : missingCount > 0
-                ? `➕ Bổ sung ${missingCount} Acc thiếu`
-                : '✅ Đã đủ Admin + 20 Acc'}
+                ? '➕ Đồng bộ & Tạo 3 Acc Mới (Charlie, Kent, Richard)'
+                : '✅ Đồng bộ lại 3 Acc Mới (Đã đủ Admin + 20 Acc)'}
             </span>
           </button>
         </div>
@@ -482,8 +486,11 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                   : 'bg-brand-amber/10 border-brand-amber/40'
               }`}
             >
-              <span className="font-semibold text-ink">
-                {acc.name}{' '}
+              <span className="font-semibold text-ink inline-flex items-center gap-1.5">
+                <span>{acc.name}</span>
+                <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green">
+                  Mới
+                </span>
                 <span className="text-ink-muted font-normal">
                   ({acc.teamId === 'team_1' ? 'Team 1' : 'Team 4'})
                 </span>

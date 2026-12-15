@@ -13,6 +13,8 @@ import { Translations } from '../i18n/translations';
 import {
   fetchMemberDailyLogsHistory,
   FirestoreDailyLogDoc,
+  FirestoreWeeklyConfigDoc,
+  resolveDailyTargetFromWeeklyConfig,
 } from '../lib/firestoreSync';
 import {
   Member,
@@ -29,6 +31,7 @@ import {
   getDatesOfISOWeek,
   getDatesOfMonth,
   getDaysSinceJoined,
+  getISOWeekInfo,
   getISOWeeksInMonth,
   getISOWeeksInYear,
   getMemberTotalPts,
@@ -95,6 +98,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   const [pinnedTooltipIndex, setPinnedTooltipIndex] = useState<number | null>(null);
 
   const [dailyLogs, setDailyLogs] = useState<FirestoreDailyLogDoc[]>([]);
+  const [weeklyConfigs, setWeeklyConfigs] = useState<Record<string, FirestoreWeeklyConfigDoc>>({});
   const [liveWeeklyHistory, setLiveWeeklyHistory] = useState<WeeklyHistoryEntry[] | null>(null);
   const [liveMonthlyHistory, setLiveMonthlyHistory] = useState<MonthlyHistoryEntry[] | null>(null);
 
@@ -144,8 +148,9 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       .then((res) => {
         if (cancelled) return;
         setDailyLogs(res.logs);
-        if (res.weeklyHistory.length > 0) setLiveWeeklyHistory(res.weeklyHistory);
-        if (res.monthlyHistory.length > 0) setLiveMonthlyHistory(res.monthlyHistory);
+        setWeeklyConfigs(res.weeklyConfigs);
+        setLiveWeeklyHistory(res.weeklyHistory.length > 0 ? res.weeklyHistory : null);
+        setLiveMonthlyHistory(res.monthlyHistory.length > 0 ? res.monthlyHistory : null);
       })
       .catch(() => {});
     return () => {
@@ -166,21 +171,30 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   const daysSinceJoined = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
   const baseDailyTarget = getMemberWeeklyBaseTarget(member);
 
-  // Map dailyLogs by YYYY-MM-DD, always overlaying today's live submission
+  // Map dailyLogs by YYYY-MM-DD, preserving exact recorded historical targetSteps/dailyTarget
   const dailyLogMap = useMemo(() => {
     const map = new Map<
       string,
-      { steps: number; target: number; pts: number; passed: boolean; isFrozen: boolean }
+      {
+        steps: number;
+        recordedTarget: number;
+        target: number;
+        pts: number;
+        passed: boolean;
+        isFrozen: boolean;
+      }
     >();
 
     for (const log of dailyLogs) {
       if (!log.logDate) continue;
       const steps = Number(log.steps) || 0;
-      const target = Number(log.targetSteps) || baseDailyTarget;
+      const recordedTarget = Number(log.targetSteps || log.dailyTarget) || 0;
+      const target = recordedTarget > 0 ? recordedTarget : baseDailyTarget;
       const pts = Number(log.ptsEarned) || 0;
       const isFrozen = isMemberFrozenOnDate(member, log.logDate);
       map.set(log.logDate, {
         steps,
+        recordedTarget,
         target,
         pts,
         passed: steps >= target && target > 0,
@@ -204,6 +218,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       const steps = Math.max(member.todaySteps, existingToday?.steps ?? 0);
       map.set(todayDateKey, {
         steps,
+        recordedTarget: baseDailyTarget,
         target: baseDailyTarget,
         pts: member.todaySteps > 0 ? todayBreakdown.totalTodayPts : existingToday?.pts ?? 0,
         passed: steps >= baseDailyTarget,
@@ -233,9 +248,71 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     return map;
   }, [effectiveMonthlyHistory]);
 
-  // Helper to aggregate exact daily logs for a list of dates
+  /**
+   * Resolve exact historical daily target (`weekDailyTarget`) for any ISO week (y, w):
+   * Priority 1: `users/{userId}/weeklyConfigs/{weekId}` (baseSteps * (1 + weeklyMode / 100))
+   * Priority 2: Recorded `log.targetSteps` / `log.dailyTarget` from `dailyLogs` within that week's 7 days (T2–CN)
+   * Priority 3: Fallback to current `baseDailyTarget` ONLY when that week has no historical record
+   */
+  const resolveWeekDailyTarget = useMemo(() => {
+    const cache = new Map<string, number>();
+    return (y: number, w: number): number => {
+      const cacheKey = `${y}-W${w}`;
+      const cached = cache.get(cacheKey);
+      if (cached !== undefined) return cached;
+
+      // Current ISO week always reflects the live active target unless overridden by explicit config
+      if (y === isoYear && w === isoWeek) {
+        cache.set(cacheKey, baseDailyTarget);
+        return baseDailyTarget;
+      }
+
+      // Priority 1: Stored weeklyConfigs/{weekId}
+      const paddedKey = `${y}-W${String(w).padStart(2, '0')}`;
+      const cfg =
+        weeklyConfigs[paddedKey] ||
+        weeklyConfigs[cacheKey] ||
+        (y === isoYear ? weeklyConfigs[`W${w}`] || weeklyConfigs[`W${String(w).padStart(2, '0')}`] : undefined);
+      const fromConfig = resolveDailyTargetFromWeeklyConfig(cfg);
+      if (fromConfig && fromConfig > 0) {
+        cache.set(cacheKey, fromConfig);
+        return fromConfig;
+      }
+
+      // Priority 2: Scan dailyLogs across the 7 days (T2–CN) of week (y, w)
+      const weekDates = getDatesOfISOWeek(y, w);
+      let latestRecordedTarget = 0;
+      for (const d of weekDates) {
+        const log = dailyLogMap.get(d.dateKey);
+        if (log && log.recordedTarget > 0) {
+          latestRecordedTarget = log.recordedTarget;
+        }
+      }
+      if (latestRecordedTarget > 0) {
+        cache.set(cacheKey, latestRecordedTarget);
+        return latestRecordedTarget;
+      }
+
+      // Priority 2b: Live weeklyHistory entry if populated from real historical logs
+      if (liveWeeklyHistory) {
+        const hist = weeklyHistoryMap.get(cacheKey);
+        if (hist && hist.target > 0) {
+          const histDaily = Math.round(hist.target / 7);
+          cache.set(cacheKey, histDaily);
+          return histDaily;
+        }
+      }
+
+      // Priority 3: Fallback to current member weekly target
+      cache.set(cacheKey, baseDailyTarget);
+      return baseDailyTarget;
+    };
+  }, [isoYear, isoWeek, baseDailyTarget, weeklyConfigs, dailyLogMap, liveWeeklyHistory, weeklyHistoryMap]);
+
+  // Helper to aggregate exact daily logs for a list of dates using per-day historical targets
   const aggregateDateKeys = (
     dateKeys: string[],
+    fallbackDailyTarget: number,
     fallbackSteps = 0,
     fallbackTarget = 0,
     fallbackPts = 0
@@ -250,14 +327,15 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     for (const dk of dateKeys) {
       const log = dailyLogMap.get(dk);
       if (log) {
+        const dayTarget = log.recordedTarget > 0 ? log.recordedTarget : fallbackDailyTarget;
         loggedCount += 1;
         steps += log.steps;
-        target += log.target;
+        target += dayTarget;
         pts += log.pts;
-        if (log.passed) passDays += 1;
+        if (log.steps >= dayTarget && dayTarget > 0) passDays += 1;
         if (log.isFrozen) frozenDays += 1;
       } else {
-        target += baseDailyTarget;
+        target += fallbackDailyTarget;
         if (isMemberFrozenOnDate(member, dk)) frozenDays += 1;
       }
     }
@@ -265,16 +343,19 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     if (loggedCount === 0 && fallbackSteps > 0) {
       return {
         steps: fallbackSteps,
-        target: fallbackTarget || dateKeys.length * baseDailyTarget,
+        target: fallbackTarget || dateKeys.length * fallbackDailyTarget,
         pts: fallbackPts,
-        passDays: Math.min(dateKeys.length, Math.round(fallbackSteps / Math.max(1, baseDailyTarget))),
+        passDays: Math.min(
+          dateKeys.length,
+          Math.round(fallbackSteps / Math.max(1, fallbackDailyTarget))
+        ),
         frozenDays,
       };
     }
 
     return {
       steps,
-      target: target || dateKeys.length * baseDailyTarget,
+      target: target || dateKeys.length * fallbackDailyTarget,
       pts,
       passDays,
       frozenDays,
@@ -333,18 +414,19 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     setViewYear((y) => y + delta);
   };
 
-  // Build bars and range title for the selected 1-tap timeframe (Ngày | Tuần | Tháng | Năm)
-  const { chartBars, rangeTitle, weekSpanLabel } = useMemo(() => {
+  // Build bars, range title, and exact historical referenceTarget for the selected 1-tap timeframe
+  const { chartBars, rangeTitle, weekSpanLabel, chartReferenceTarget } = useMemo(() => {
     const currentMonthNum = Number(todayDateKey.slice(5, 7)) || 1;
     const currentYearNum = Number(todayDateKey.slice(0, 4)) || isoYear;
 
-    const buildWeekDaysBars = (y: number, w: number): ChartBarItem[] => {
+    const buildWeekDaysBars = (y: number, w: number) => {
       const dates = getDatesOfISOWeek(y, w);
-      return dates.map((d) => {
+      const weekDailyTarget = resolveWeekDailyTarget(y, w);
+      const bars: ChartBarItem[] = dates.map((d) => {
         const log = dailyLogMap.get(d.dateKey);
         const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey);
         const steps = log?.steps ?? 0;
-        const target = log?.target ?? baseDailyTarget;
+        const target = log && log.recordedTarget > 0 ? log.recordedTarget : weekDailyTarget;
         const pts = log?.pts ?? 0;
         const passed = steps >= target && target > 0;
         return {
@@ -360,17 +442,21 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           passed,
         };
       });
+      return { bars, weekDailyTarget };
     };
 
     const buildMonthWeeksBars = (y: number, m: number) => {
       const weeks = getISOWeeksInMonth(y, m);
       const bars: ChartBarItem[] = weeks.map((wk) => {
         const fullWeekDates = getDatesOfISOWeek(wk.isoYear, wk.isoWeek).map((d) => d.dateKey);
+        const weekDailyTarget = resolveWeekDailyTarget(wk.isoYear, wk.isoWeek);
+        const weeklyTarget = weekDailyTarget * 7;
         const hist = weeklyHistoryMap.get(`${wk.isoYear}-W${wk.isoWeek}`);
         const agg = aggregateDateKeys(
           fullWeekDates,
+          weekDailyTarget,
           hist?.steps ?? 0,
-          hist?.target ?? baseDailyTarget * 7,
+          weeklyTarget,
           hist?.pts ?? 0
         );
         const isCurrent = wk.isoYear === isoYear && wk.isoWeek === isoWeek;
@@ -381,25 +467,31 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           fullLabel: `Tuần ${wk.label} (${formatISOWeekDateRange(wk.isoYear, wk.isoWeek)})`,
           sublabel: `${agg.passDays}/7 PASS`,
           steps,
-          target: agg.target,
+          target: weeklyTarget,
           pts: agg.pts,
           isCurrent,
           isFrozen: agg.frozenDays >= 7,
-          passed: steps >= agg.target && agg.target > 0,
+          passed: steps >= weeklyTarget && weeklyTarget > 0,
         };
       });
       const span =
         weeks.length > 0 ? `${weeks[0].label}–${weeks[weeks.length - 1].label}` : '';
-      return { bars, span };
+      const currentBar = bars.find((b) => b.isCurrent);
+      const activeOrLoggedBar =
+        currentBar || [...bars].reverse().find((b) => b.steps > 0) || bars[bars.length - 1];
+      return { bars, span, refTarget: activeOrLoggedBar?.target || baseDailyTarget * 7 };
     };
 
-    const buildMonthDaysBars = (y: number, m: number): ChartBarItem[] => {
+    const buildMonthDaysBars = (y: number, m: number) => {
       const days = getDatesOfMonth(y, m);
-      return days.map((d) => {
+      const bars: ChartBarItem[] = days.map((d) => {
+        const [dy, dm, dd] = d.dateKey.split('-').map(Number);
+        const dIso = getISOWeekInfo(new Date(dy, dm - 1, dd));
+        const weekDailyTarget = resolveWeekDailyTarget(dIso.isoYear, dIso.isoWeek);
         const log = dailyLogMap.get(d.dateKey);
         const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, d.dateKey);
         const steps = log?.steps ?? 0;
-        const target = log?.target ?? baseDailyTarget;
+        const target = log && log.recordedTarget > 0 ? log.recordedTarget : weekDailyTarget;
         const pts = log?.pts ?? 0;
         const passed = steps >= target && target > 0;
         return {
@@ -415,66 +507,107 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           passed,
         };
       });
+      const currentBar = bars.find((b) => b.isCurrent);
+      const latestLoggedBar = [...bars].reverse().find((b) => b.steps > 0);
+      const refTarget =
+        currentBar?.target || latestLoggedBar?.target || bars[bars.length - 1]?.target || baseDailyTarget;
+      return { bars, refTarget };
     };
 
-    const buildYearMonthsBars = (y: number): ChartBarItem[] => {
-      return Array.from({ length: 12 }, (_, i) => {
+    const buildYearMonthsBars = (y: number) => {
+      const bars: ChartBarItem[] = Array.from({ length: 12 }, (_, i) => {
         const m = i + 1;
-        const days = getDatesOfMonth(y, m).map((d) => d.dateKey);
+        const monthDays = getDatesOfMonth(y, m);
+        const days = monthDays.map((d) => d.dateKey);
+        // Compute exact monthly target by summing each day's historical week target
+        let monthTargetSum = 0;
+        let monthSteps = 0;
+        let monthPts = 0;
+        let monthPassDays = 0;
+        let loggedCount = 0;
+        for (const d of monthDays) {
+          const [dy, dm, dd] = d.dateKey.split('-').map(Number);
+          const dIso = getISOWeekInfo(new Date(dy, dm - 1, dd));
+          const weekDailyTarget = resolveWeekDailyTarget(dIso.isoYear, dIso.isoWeek);
+          const log = dailyLogMap.get(d.dateKey);
+          const dayTarget = log && log.recordedTarget > 0 ? log.recordedTarget : weekDailyTarget;
+          monthTargetSum += dayTarget;
+          if (log) {
+            loggedCount += 1;
+            monthSteps += log.steps;
+            monthPts += log.pts;
+            if (log.steps >= dayTarget && dayTarget > 0) monthPassDays += 1;
+          }
+        }
         const hist = monthlyHistoryMap.get(`${y}-M${m}`);
-        const agg = aggregateDateKeys(
-          days,
-          hist?.steps ?? 0,
-          hist?.target ?? baseDailyTarget * days.length,
-          hist?.pts ?? 0
-        );
         const isCurrent = y === currentYearNum && m === currentMonthNum;
-        const steps = isCurrent ? Math.max(agg.steps, member.todaySteps) : agg.steps;
+        const steps =
+          loggedCount > 0
+            ? isCurrent
+              ? Math.max(monthSteps, member.todaySteps)
+              : monthSteps
+            : isCurrent
+            ? Math.max(hist?.steps ?? 0, member.todaySteps)
+            : hist?.steps ?? 0;
+        const target = monthTargetSum || hist?.target || baseDailyTarget * days.length;
+        const pts = loggedCount > 0 ? monthPts : hist?.pts ?? 0;
         return {
           key: `${y}-M${m}`,
           label: `T${m}`,
           fullLabel: `Tháng ${m}/${y}`,
-          sublabel: `${agg.passDays}/${days.length} ngày PASS`,
+          sublabel: `${monthPassDays}/${days.length} ngày PASS`,
           steps,
-          target: agg.target,
-          pts: agg.pts,
+          target,
+          pts,
           isCurrent,
-          passed: steps >= agg.target && agg.target > 0,
+          passed: steps >= target && target > 0,
         };
       });
+      const currentBar = bars.find((b) => b.isCurrent);
+      const latestLoggedBar = [...bars].reverse().find((b) => b.steps > 0);
+      const refTarget =
+        currentBar?.target || latestLoggedBar?.target || bars[bars.length - 1]?.target || baseDailyTarget * 30;
+      return { bars, refTarget };
     };
 
     if (rootMode === 'day') {
+      const { bars, weekDailyTarget } = buildWeekDaysBars(viewYear, viewWeek);
       return {
-        chartBars: buildWeekDaysBars(viewYear, viewWeek),
+        chartBars: bars,
         rangeTitle: `Tuần W${viewWeek} (${formatISOWeekDateRange(viewYear, viewWeek)})`,
         weekSpanLabel: '',
+        chartReferenceTarget: weekDailyTarget,
       };
     }
 
     if (rootMode === 'week') {
-      const { bars, span } = buildMonthWeeksBars(viewYear, viewMonth);
+      const { bars, span, refTarget } = buildMonthWeeksBars(viewYear, viewMonth);
       return {
         chartBars: bars,
         rangeTitle: `Tháng ${viewMonth}/${viewYear}${span ? ` · ${span}` : ''}`,
         weekSpanLabel: span,
+        chartReferenceTarget: refTarget,
       };
     }
 
     if (rootMode === 'month') {
+      const { bars, refTarget } = buildMonthDaysBars(viewYear, viewMonth);
       return {
-        chartBars: buildMonthDaysBars(viewYear, viewMonth),
+        chartBars: bars,
         rangeTitle: `Tháng ${viewMonth}/${viewYear}`,
         weekSpanLabel: '',
+        chartReferenceTarget: refTarget,
       };
     }
 
     // Root mode === 'year': 12 Months (T1–T12) of viewYear, stepping by Year
     const totalW = getISOWeeksInYear(viewYear);
+    const { bars, refTarget } = buildYearMonthsBars(viewYear);
     return {
-      chartBars: buildYearMonthsBars(viewYear),
+      chartBars: bars,
       rangeTitle: `Năm ${viewYear} · W1–W${totalW}`,
       weekSpanLabel: '',
+      chartReferenceTarget: refTarget,
     };
   }, [
     rootMode,
@@ -484,6 +617,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     dailyLogMap,
     weeklyHistoryMap,
     monthlyHistoryMap,
+    resolveWeekDailyTarget,
     member,
     todayDateKey,
     isoWeek,
@@ -514,8 +648,12 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     return () => cancelAnimationFrame(rafId);
   }, [rootMode, viewMonth, viewYear, chartBars.length]);
 
-  const maxBarVal = Math.max(1, ...chartBars.map((b) => Math.max(b.steps, b.target)));
-  const currentOrLastBar = chartBars.find((b) => b.isCurrent) || chartBars[chartBars.length - 1];
+  const referenceTarget = chartReferenceTarget || baseDailyTarget;
+  const maxBarVal = Math.max(
+    1,
+    referenceTarget,
+    ...chartBars.map((b) => Math.max(b.steps, b.target))
+  );
   const tooltipBar =
     activeTooltipIdx !== null && chartBars[activeTooltipIdx]
       ? chartBars[activeTooltipIdx]
@@ -576,7 +714,6 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     year: 'Năm',
   };
 
-  const referenceTarget = currentOrLastBar?.target || chartBars[0]?.target || baseDailyTarget;
   const targetLinePct = Math.min(82, Math.max(10, Math.round((referenceTarget / maxBarVal) * 80)));
 
   const formatBarTopSteps = (steps: number): string => {

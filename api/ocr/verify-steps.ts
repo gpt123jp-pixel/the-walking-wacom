@@ -2,11 +2,13 @@ import { GoogleGenAI, Type } from '@google/genai';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const OCR_MODEL_CHAIN = [
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
 ] as const;
-const SERVER_RETRY_DELAYS_MS = [0, 1500, 3000] as const;
+const PER_CALL_TIMEOUT_MS = 7500;
+const TOTAL_REQUEST_BUDGET_MS = 9200;
+const MIN_REMAINING_BUDGET_MS = 1200;
 
 interface VercelLikeRequest {
   method?: string;
@@ -41,8 +43,22 @@ interface RawGeminiOcrPayload {
   confidence?: number;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('AI_REQUEST_TIMEOUT'));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 function getGeminiApiKeys(): string[] {
@@ -87,8 +103,13 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   });
 }
 
-function classifyGeminiError(err: unknown): 'rate_limit' | 'unavailable' | 'not_found' | 'auth' | 'other' {
+function classifyGeminiError(
+  err: unknown
+): 'rate_limit' | 'unavailable' | 'not_found' | 'auth' | 'timeout' | 'other' {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
+  if (msg.includes('TIMEOUT') || msg.includes('ABORT')) {
+    return 'timeout';
+  }
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('QUOTA')) {
     return 'rate_limit';
   }
@@ -238,43 +259,28 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const ydm = `${yDayStr}/${yMonthStr}`;
     const ymd = `${yMonthStr}/${yDayStr}`;
 
-    const systemInstruction = [
-      'You are a precision Visual OCR & Anti-Cheat Verifier for "The Walking Wacom", a corporate step challenge app.',
-      'Your #1 rule: NEVER merge or concatenate digits from separate UI elements (such as combining date digits "Thứ 4 9" + digital clock "19:14" into a fake number like 49149).',
-      'First classify whether the image is a physical smartwatch/fitness-band photo ("watch_photo") or a mobile fitness app screenshot ("app_screenshot").',
-      'Then visually isolate the exact single daily step count number and verify the visible date against BOTH today AND yesterday (1-day backfill is allowed).',
-      'Return ONLY valid JSON matching the required schema.',
-    ].join('\n');
+    const systemInstruction =
+      'Fast precision OCR for "The Walking Wacom" step challenge. Never merge clock or date digits into steps. Classify watch_photo vs app_screenshot, extract the exact daily step count integer, and verify visible date against TODAY or YESTERDAY. Output ONLY valid JSON.';
 
     const prompt = [
-      `ALLOWED VALID LOCAL DATES (${timezone}, TP. Bắc Ninh GMT+7) — BOTH TODAY AND YESTERDAY ARE VALID (dateStatus="MATCH"):`,
-      `1) TODAY (matchedDay="today", targetLogDate="${todayDate}"):`,
-      `   - ISO: ${todayDate} | DD/MM/YYYY: ${dmy} | DD/MM: ${dm} | MM/DD: ${md} | D/M: ${todayDay}/${todayMonth} | M/D: ${todayMonth}/${todayDay}`,
-      `   - Labels: "Hôm nay", "Today", "今日", "今天", "${todayDay} thg ${todayMonth}", "${viWeekdayFull} ${todayDay}", "${viWeekdayShort} ${todayDay}", "${viWeekdayAlt}", "${dm} ${viWeekdayShort}", "${md} ${enWeekday}", "${enWeekday} ${todayDay}", "${enMonth} ${todayDay}", "${todayDay} ${enMonth}", "${todayDay}日 ${jaWeekday}", "${todayMonth}月${todayDay}日", "${zhWeekday} ${todayDay}"`,
-      `2) YESTERDAY — 1-DAY BACKFILL ALLOWED (matchedDay="yesterday", targetLogDate="${yesterdayDate}"):`,
-      `   - ISO: ${yesterdayDate} | DD/MM/YYYY: ${ydmy} | DD/MM: ${ydm} | MM/DD: ${ymd} | D/M: ${yDay}/${yMonth} | M/D: ${yMonth}/${yDay}`,
-      `   - Labels: "Hôm qua", "Yesterday", "昨日", "昨天", "${yDay} thg ${yMonth}", "${yViWeekdayFull} ${yDay}", "${yViWeekdayShort} ${yDay}", "${yViWeekdayAlt}", "${ydm} ${yViWeekdayShort}", "${ymd} ${yEnWeekday}", "${yEnWeekday} ${yDay}", "${yEnMonth} ${yDay}", "${yDay} ${yEnMonth}", "${yDay}日 ${yJaWeekday}", "${yMonth}月${yDay}日", "${yZhWeekday} ${yDay}"`,
+      `VALID DATES (${timezone}) — BOTH MATCH:`,
+      `TODAY ("today"): ${todayDate} | ${dmy} | ${dm} | ${md} | ${todayDay}/${todayMonth} | ${todayMonth}/${todayDay} | Hôm nay | Today | 今日 | 今天 | ${todayDay} thg ${todayMonth} | ${viWeekdayFull} ${todayDay} | ${viWeekdayShort} ${todayDay} | ${viWeekdayAlt} | ${enWeekday} ${todayDay} | ${enMonth} ${todayDay} | ${todayDay}日 ${jaWeekday} | ${zhWeekday} ${todayDay}`,
+      `YESTERDAY ("yesterday"): ${yesterdayDate} | ${ydmy} | ${ydm} | ${ymd} | ${yDay}/${yMonth} | ${yMonth}/${yDay} | Hôm qua | Yesterday | 昨日 | 昨天 | ${yDay} thg ${yMonth} | ${yViWeekdayFull} ${yDay} | ${yViWeekdayShort} ${yDay} | ${yViWeekdayAlt} | ${yEnWeekday} ${yDay} | ${yEnMonth} ${yDay} | ${yDay}日 ${yJaWeekday} | ${yZhWeekday} ${yDay}`,
       '',
-      'CASE 1 — PHYSICAL SMARTWATCH / FITNESS BAND PHOTO (deviceType="watch_photo"):',
-      '- Isolate watch dial only (including round/square dials on colorful, blue/purple/magenta galaxy, gradient, or custom photo wallpapers). Ignore wrist, skin, background.',
-      '- Record clock time in "detectedClockTime" (horizontal "06:48", "19:14", "19 14 00" or 2-line stacked Mi Band clock "20"/"47") and NEVER use or merge its digits into "steps".',
-      '- Date text ("12/10" [MM/DD = 10/12], "10/12", "Thứ 4 9", "T4 9", "12/09 WED", "Dec 10") is strictly for "detectedDateText"/"dateStatus"/"matchedDay". NEVER merge date + clock digits into steps.',
-      '- Carefully scan the entire dial (especially bottom arc / lower half) for the footprint (👣 — double footprints) or shoe (👟) icon and extract the exact integer immediately to its RIGHT or directly BELOW it, even when glued with no space/comma over a colorful background (e.g. "👣6517" -> 6517, "👣5,280" -> 5280, "👣3621" -> 3621).',
-      '- Strictly IGNORE Heart Rate (❤️88, 🤍88, 91 bpm), Battery/Goal % (🔋90%, 90%, 95%), VO2, temp, kcal, distance.',
+      'WATCH PHOTO (deviceType="watch_photo") — including Garmin/smartwatch with custom photo or galaxy wallpaper:',
+      '- Ignore giant digital clock at bottom/center (e.g. "21:04", "06:48", "19:14", stacked "20"/"47"); record in detectedClockTime ONLY, NEVER in steps.',
+      '- Put calendar date (e.g. "16/12", "12/10", "Thứ 4 9", "12/09 WED") in detectedDateText ONLY, NEVER merge date + clock into steps.',
+      '- Locate the white/light-blue footprint icon (👣) or shoe icon (👟) and extract ONLY the integer directly BELOW or NEXT to it (e.g. "👣 5571" -> 5571, "👣6517" -> 6517, "👣5,280" -> 5280).',
+      '- Ignore HR (❤️/bpm), battery/goal %, VO2, temp, kcal, distance.',
       '',
-      'CASE 2 — MOBILE FITNESS APP SCREENSHOT (deviceType="app_screenshot"):',
-      '- Accept standalone integers 100..100,000 (with "." or "," thousand separators like 6.517, 5.891, 3,621, 12.450) even without adjacent "bước"/"steps".',
-      '- Stacked 2-number ring (Garmin Connect: 6.517 above 4.700, or 5.891 above 4.560): ALWAYS pick TOP bright number (6517/5891) as "steps", put 4700/4560 in "appGoalSteps", and put "138% mục tiêu" as 138 in "goalPercent".',
-      '- Fraction (5.662/10.000): ALWAYS pick numerator BEFORE "/" (5662). Ignore goal/remaining.',
-      '- Apple Health: pick primary number under "TỔNG"/"TOTAL" (3.387). Ignore "Điểm nổi bật"/"Highlights" averages (2.038) and sub-sessions.',
-      '- Strictly ignore km, m, kcal, Calo ("1.232" above "Calo"), phút, %, bpm, chart Y-axis ticks (6k, 4,5k, 3k).',
+      'APP SCREENSHOT (deviceType="app_screenshot") — Garmin Connect, Samsung/Apple/Huawei Health, Mi Fitness, Zepp:',
+      '- Standalone 100..100000 integers (with "." or "," separators) are valid even without "bước"/"steps".',
+      '- 2-number stacked ring (e.g. 6.517 above 4.700): TOP bright number -> steps, bottom smaller goal -> appGoalSteps, "% mục tiêu" -> goalPercent.',
+      '- Fraction (5.662/10.000): numerator BEFORE "/" -> steps, denominator -> appGoalSteps.',
+      '- Apple Health: number under "TỔNG"/"TOTAL" -> steps; ignore "Điểm nổi bật"/"Highlights" averages & sub-sessions.',
+      '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k).',
       '',
-      'CASE 3 — DATE VERIFICATION (TODAY & YESTERDAY BOTH ACCEPTED):',
-      '- NEVER misread "3.16 km" or "4,0 km" as a calendar date.',
-      '- Matches TODAY ("Hôm nay"/"Today"/"今日"/"今天" or today date) -> dateStatus="MATCH", matchedDay="today".',
-      '- Matches YESTERDAY ("Hôm qua"/"Yesterday"/"昨日"/"昨天" or yesterday date) -> dateStatus="MATCH", matchedDay="yesterday".',
-      '- Older than yesterday (2+ days ago) or future date -> dateStatus="MISMATCH", matchedDay="other".',
-      '- No date/weekday indicator visible -> dateStatus="UNREADABLE", matchedDay="unknown".',
+      'DATE: Never read "3.16 km" as date. TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
     ].join('\n');
 
     const responseSchema = {
@@ -310,78 +316,79 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       ],
     };
 
-    // Fisher-Yates random shuffle per request so traffic balances 1/3 evenly across all keys even on Vercel cold starts
+    // Fisher-Yates random shuffle per request so traffic balances evenly across all keys even on Vercel cold starts
     const orderedKeys = fisherYatesShuffle(apiKeys);
+    const keyCount = orderedKeys.length;
+    const rawAttemptPlan: Array<{ model: (typeof OCR_MODEL_CHAIN)[number]; keyIdx: number }> = [
+      { model: OCR_MODEL_CHAIN[0], keyIdx: 0 },
+      { model: OCR_MODEL_CHAIN[1], keyIdx: 1 % keyCount },
+      { model: OCR_MODEL_CHAIN[0], keyIdx: 2 % keyCount },
+      { model: OCR_MODEL_CHAIN[2], keyIdx: 0 },
+    ];
+    const seenAttempts = new Set<string>();
+    const attemptPlan = rawAttemptPlan.filter((item) => {
+      const sig = `${item.model}:${item.keyIdx}`;
+      if (seenAttempts.has(sig)) return false;
+      seenAttempts.add(sig);
+      return true;
+    });
 
+    const startedAt = Date.now();
     const invalidKeyIndexes = new Set<number>();
     const unavailableModels = new Set<string>();
     let rawText = '';
     let lastError: unknown = null;
 
-    for (let round = 0; round < SERVER_RETRY_DELAYS_MS.length && !rawText; round += 1) {
-      const delayMs = SERVER_RETRY_DELAYS_MS[round];
-      if (delayMs > 0) {
-        await sleep(delayMs);
-      }
+    for (const attempt of attemptPlan) {
+      if (unavailableModels.has(attempt.model) || invalidKeyIndexes.has(attempt.keyIdx)) continue;
+      const remainingMs = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
+      if (remainingMs < MIN_REMAINING_BUDGET_MS) break;
 
-      let sawRetryableThrottle = false;
+      const callTimeoutMs = Math.min(PER_CALL_TIMEOUT_MS, remainingMs);
+      const ai = createGeminiClient(orderedKeys[attempt.keyIdx]);
 
-      for (const model of OCR_MODEL_CHAIN) {
-        if (unavailableModels.has(model)) continue;
-
-        for (let kIdx = 0; kIdx < orderedKeys.length; kIdx += 1) {
-          if (invalidKeyIndexes.has(kIdx)) continue;
-          const ai = createGeminiClient(orderedKeys[kIdx]);
-
-          try {
-            const response = await ai.models.generateContent({
-              model,
-              contents: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-                      data: base64Data,
-                    },
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: attempt.model,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                    data: base64Data,
                   },
-                  { text: prompt },
-                ],
-              },
-              config: {
-                systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema,
-              },
-            });
+                },
+                { text: prompt },
+              ],
+            },
+            config: {
+              systemInstruction,
+              temperature: 0,
+              maxOutputTokens: 150,
+              ...(attempt.model.startsWith('gemini-2.5-')
+                ? { thinkingConfig: { thinkingBudget: 0 } }
+                : {}),
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          }),
+          callTimeoutMs
+        );
 
-            const candidateText = (response.text ?? '').trim();
-            if (candidateText) {
-              rawText = candidateText;
-              break;
-            }
-          } catch (err) {
-            lastError = err;
-            const kind = classifyGeminiError(err);
-            if (kind === 'not_found') {
-              unavailableModels.add(model);
-              break;
-            }
-            if (kind === 'auth') {
-              invalidKeyIndexes.add(kIdx);
-              continue;
-            }
-            if (kind === 'rate_limit' || kind === 'unavailable') {
-              sawRetryableThrottle = true;
-              continue;
-            }
-          }
+        const candidateText = (response.text ?? '').trim();
+        if (candidateText) {
+          rawText = candidateText;
+          break;
         }
-
-        if (rawText) break;
-      }
-
-      if (!rawText && !sawRetryableThrottle) {
-        break;
+      } catch (err) {
+        lastError = err;
+        const kind = classifyGeminiError(err);
+        if (kind === 'not_found') {
+          unavailableModels.add(attempt.model);
+        } else if (kind === 'auth') {
+          invalidKeyIndexes.add(attempt.keyIdx);
+        }
       }
     }
 
@@ -540,6 +547,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const msg = err instanceof Error ? err.message : 'OCR verification failed';
     console.error('[Vercel OCR API] Error:', msg);
     const upper = msg.toUpperCase();
+    if (upper.includes('TIMEOUT') || upper.includes('ABORT')) {
+      res.status(504).json({ error: 'AI phản hồi quá lâu (Timeout)', code: 'TIMEOUT' });
+      return;
+    }
     if (upper.includes('429') || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
       res.status(429).json({ error: 'Quá tải lượt gọi Gemini API', code: 'RATE_LIMITED' });
       return;

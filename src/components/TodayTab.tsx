@@ -329,7 +329,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     if (isScanningAiRef.current) return;
     isScanningAiRef.current = true;
     setIsScanningOcr(true);
-    setOcrStatusText('Đang gửi ảnh JPEG 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...');
+    setOcrStatusText('Đang nén 768px & quét siêu tốc với Gemini AI Vision...');
     setOcrResult(null);
     setOcrDetectedSteps(null);
     setOcrFailedUnreadable(false);
@@ -377,7 +377,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     }
   };
 
-  // STEP 1: Resize via <canvas> to 1024px JPEG 0.82 (~120KB) for fast 4G upload & crisp AI Vision OCR
+  // STEP 1: Resize via <canvas> to maxDimension 768px JPEG 0.78 (~75-100KB) for ultra-fast 4G/5G & Zalo upload
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || isScanningAiRef.current || isCompressing) return;
@@ -979,7 +979,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>
                           {ocrStatusText ||
-                            'Đang gửi ảnh JPEG 1024px cho Gemini AI Vision kiểm chứng số bước & ngày...'}
+                            'Đang nén 768px & quét siêu tốc với Gemini AI Vision...'}
                         </span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
@@ -1004,6 +1004,12 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                           >
                             <span>🔄 Thử quét AI lại</span>
                           </button>
+                        )}
+                        {typeof navigator !== 'undefined' && navigator.userAgent.includes('Zalo') && (
+                          <p className="text-[11px] text-ink-body leading-relaxed pt-1 border-t border-brand-amber/25">
+                            💡 Mẹo: Bấm dấu <strong>•••</strong> góc trên bên phải → chọn{' '}
+                            <strong>Mở bằng Safari / Chrome</strong> để tải ảnh lên nhanh gấp 3 lần.
+                          </p>
                         )}
                       </div>
                     ) : ocrFailedUnreadable || (ocrResult && (!ocrResult.steps || ocrResult.steps <= 0)) ? (

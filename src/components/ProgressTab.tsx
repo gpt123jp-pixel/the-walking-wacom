@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
+  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Image as ImageIcon,
   Lock,
+  RotateCcw,
   Share2,
+  X,
 } from 'lucide-react';
 import { getMemberChartColor } from '../config/gameRules';
 import { WACOM_BADGES } from '../data/seedData';
@@ -68,11 +72,46 @@ interface ChartBarItem {
   target: number;
   pts: number;
   isCurrent: boolean;
+  isSelected?: boolean;
   isFrozen?: boolean;
   passed: boolean;
 }
 
 const ROOT_MODES: RootChartMode[] = ['day', 'week', 'month', 'year'];
+
+const VIETNAMESE_WEEKDAYS = [
+  'Chủ nhật',
+  'Thứ 2',
+  'Thứ 3',
+  'Thứ 4',
+  'Thứ 5',
+  'Thứ 6',
+  'Thứ 7',
+];
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatDateDDMMYYYY(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-');
+  if (!y || !m || !d) return dateKey;
+  return `${d}/${m}/${y}`;
+}
+
+function formatSelectedDateVietnamese(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const weekday = VIETNAMESE_WEEKDAYS[dt.getUTCDay()] || '';
+  return `${weekday}, ${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+}
 
 /**
  * Pick the representative daily target from positive recorded targets within a week's 7 days (T2–CN).
@@ -134,9 +173,11 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
 }) => {
   const currentMonthFromToday = Number(todayDateKey.slice(5, 7)) || 12;
   const [rootMode, setRootMode] = useState<RootChartMode>('day');
+  const [selectedDate, setSelectedDate] = useState<string>(todayDateKey);
   const [viewWeek, setViewWeek] = useState<number>(isoWeek);
   const [viewMonth, setViewMonth] = useState<number>(currentMonthFromToday);
   const [viewYear, setViewYear] = useState<number>(isoYear);
+  const [evidenceModalOpen, setEvidenceModalOpen] = useState<boolean>(false);
 
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [pinnedTooltipIndex, setPinnedTooltipIndex] = useState<number | null>(null);
@@ -149,27 +190,33 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   // Horizontal scroll container + current bar ref for smooth auto-scroll in Tháng (1-31) / Năm (T1-T12)
   const chartScrollRef = useRef<HTMLDivElement | null>(null);
   const currentBarRef = useRef<HTMLButtonElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
   // Horizontal drag/swipe on the 4-mode segmented control
   const switcherSwipeRef = useRef<{ startX: number | null }>({ startX: null });
 
   const activeTooltipIdx = pinnedTooltipIndex ?? hoveredIndex;
   const userBarColor = getMemberChartColor(member);
 
-  // Keep viewWeek / viewMonth / viewYear synced when switching members or after midnight rollover
+  // Keep selectedDate / viewWeek / viewMonth / viewYear synced when switching members or after midnight rollover
   useEffect(() => {
+    setSelectedDate(todayDateKey);
     setViewWeek(isoWeek);
     setViewMonth(currentMonthFromToday);
     setViewYear(isoYear);
     setPinnedTooltipIndex(null);
     setHoveredIndex(null);
-  }, [member.id, isoWeek, isoYear, currentMonthFromToday]);
+    setEvidenceModalOpen(false);
+  }, [member.id, todayDateKey, isoWeek, isoYear, currentMonthFromToday]);
 
-  // Close floating tooltip when tapping/clicking anywhere outside a chart bar
+  // Close floating tooltip when tapping/clicking anywhere outside a chart bar or date picker
   useEffect(() => {
     if (pinnedTooltipIndex === null) return;
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!target?.closest('[data-progress-chart-bar]')) {
+      if (
+        !target?.closest('[data-progress-chart-bar]') &&
+        !target?.closest('[data-progress-date-picker]')
+      ) {
         setPinnedTooltipIndex(null);
         setHoveredIndex(null);
       }
@@ -215,7 +262,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   const daysSinceJoined = getDaysSinceJoined(member.joinedAtDate, todayDateKey);
   const baseDailyTarget = getMemberWeeklyBaseTarget(member);
 
-  // Map dailyLogs by YYYY-MM-DD, preserving exact recorded historical targetSteps/dailyTarget
+  // Map dailyLogs by YYYY-MM-DD, preserving exact recorded historical targetSteps/dailyTarget + evidence image
   const dailyLogMap = useMemo(() => {
     const map = new Map<
       string,
@@ -226,6 +273,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
         pts: number;
         passed: boolean;
         isFrozen: boolean;
+        proofImageUrl?: string;
       }
     >();
 
@@ -243,6 +291,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
         pts,
         passed: steps >= target && target > 0,
         isFrozen,
+        proofImageUrl: log.proofImageUrl || undefined,
       });
     }
 
@@ -267,6 +316,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
         pts: member.todaySteps > 0 ? todayBreakdown.totalTodayPts : existingToday?.pts ?? 0,
         passed: steps >= baseDailyTarget,
         isFrozen: todayFrozen,
+        proofImageUrl: existingToday?.proofImageUrl || member.todayProofImage || undefined,
       });
     }
 
@@ -430,6 +480,31 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     setHoveredIndex(null);
   };
 
+  // Select any past or current date: auto-jump to its ISO week/month/year, highlight its bar, and auto-open its tooltip
+  const handleSelectDate = (rawDateKey: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDateKey)) return;
+    const clamped = rawDateKey > todayDateKey ? todayDateKey : rawDateKey;
+    const [y, m, d] = clamped.split('-').map(Number);
+    if (!y || !m || !d) return;
+
+    const iso = getISOWeekInfo(new Date(y, m - 1, d));
+    const weekDates = getDatesOfISOWeek(iso.isoYear, iso.isoWeek);
+    const dayIdx = weekDates.findIndex((item) => item.dateKey === clamped);
+
+    setSelectedDate(clamped);
+    setRootMode('day');
+    setViewYear(iso.isoYear);
+    setViewWeek(iso.isoWeek);
+    setViewMonth(m);
+    setEvidenceModalOpen(false);
+    if (dayIdx >= 0) {
+      setPinnedTooltipIndex(dayIdx);
+      setHoveredIndex(dayIdx);
+    } else {
+      clearTooltipState();
+    }
+  };
+
   // Ngày mode: ‹ / › moves by ISO Week
   const handleStepWeek = (delta: -1 | 1) => {
     clearTooltipState();
@@ -521,6 +596,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           target,
           pts,
           isCurrent: d.dateKey === todayDateKey,
+          isSelected: d.dateKey === selectedDate,
           isFrozen,
           passed,
         };
@@ -586,6 +662,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           target,
           pts,
           isCurrent: d.dateKey === todayDateKey,
+          isSelected: d.dateKey === selectedDate,
           isFrozen,
           passed,
         };
@@ -703,10 +780,41 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     resolveWeekDailyTarget,
     member,
     todayDateKey,
+    selectedDate,
     isoWeek,
     isoYear,
     baseDailyTarget,
   ]);
+
+  // Selected Day Summary Card data (strictly resolved against the selected date's historical week target)
+  const selectedDaySummary = useMemo(() => {
+    const [sy, sm, sd] = selectedDate.split('-').map(Number);
+    const selIso =
+      sy && sm && sd
+        ? getISOWeekInfo(new Date(sy, sm - 1, sd))
+        : { isoYear, isoWeek, label: `W${isoWeek}` };
+    const weekDailyTarget = resolveWeekDailyTarget(selIso.isoYear, selIso.isoWeek);
+    const log = dailyLogMap.get(selectedDate);
+    const steps = log?.steps ?? 0;
+    const target = log && log.recordedTarget > 0 ? log.recordedTarget : weekDailyTarget;
+    const pct = target > 0 ? Math.round((steps / target) * 100) : 0;
+    const pts = log?.pts ?? 0;
+    const isFrozen = log?.isFrozen || isMemberFrozenOnDate(member, selectedDate);
+    const passed = !isFrozen && steps >= target && target > 0;
+    return {
+      dateKey: selectedDate,
+      dateLabel: formatSelectedDateVietnamese(selectedDate),
+      isoWeekLabel: `W${selIso.isoWeek}`,
+      isToday: selectedDate === todayDateKey,
+      steps,
+      target,
+      pct,
+      pts,
+      isFrozen,
+      passed,
+      proofImageUrl: log?.proofImageUrl,
+    };
+  }, [selectedDate, todayDateKey, isoYear, isoWeek, resolveWeekDailyTarget, dailyLogMap, member]);
 
   // Smooth horizontal auto-scroll to active day (in Tháng mode) or active month (in Năm mode)
   useEffect(() => {
@@ -931,105 +1039,182 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           </div>
         </div>
 
-        {/* Compact Line 2: Context-Aware Period Navigator(s) + Total Steps */}
+        {/* Compact Line 2: Context-Aware Period Navigator(s) + Quick Date Picker + Total Steps */}
         <div className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          {rootMode === 'week' ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Month Stepper */}
-              <div className="inline-flex items-center gap-0.5 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {rootMode === 'week' ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Month Stepper */}
+                <div className="inline-flex items-center gap-0.5 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStepMonth(-1)}
+                    className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                    aria-label="Tháng trước"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-1.5 font-semibold font-mono text-ink tabular-nums whitespace-nowrap">
+                    Tháng {viewMonth}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepMonth(1)}
+                    className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                    aria-label="Tháng sau"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Year Stepper */}
+                <div className="inline-flex items-center gap-0.5 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStepYear(-1)}
+                    className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                    aria-label="Năm trước"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-1.5 font-semibold font-mono text-ink tabular-nums whitespace-nowrap">
+                    {viewYear}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepYear(1)}
+                    className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                    aria-label="Năm sau"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {weekSpanLabel && (
+                  <span className="text-[11px] font-mono tabular-nums text-ink-muted px-1">
+                    ({weekSpanLabel})
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
                 <button
                   type="button"
-                  onClick={() => handleStepMonth(-1)}
+                  onClick={() => {
+                    if (rootMode === 'day') handleStepWeek(-1);
+                    else if (rootMode === 'month') handleStepMonth(-1);
+                    else handleStepYear(-1);
+                  }}
                   className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                  aria-label="Tháng trước"
+                  aria-label={
+                    rootMode === 'day'
+                      ? 'Tuần trước'
+                      : rootMode === 'month'
+                      ? 'Tháng trước'
+                      : 'Năm trước'
+                  }
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <span className="px-1.5 font-semibold font-mono text-ink tabular-nums whitespace-nowrap">
-                  Tháng {viewMonth}
+                <span className="px-1.5 sm:px-2 font-semibold font-mono text-ink tabular-nums">
+                  {rangeTitle}
                 </span>
                 <button
                   type="button"
-                  onClick={() => handleStepMonth(1)}
+                  onClick={() => {
+                    if (rootMode === 'day') handleStepWeek(1);
+                    else if (rootMode === 'month') handleStepMonth(1);
+                    else handleStepYear(1);
+                  }}
                   className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                  aria-label="Tháng sau"
+                  aria-label={
+                    rootMode === 'day'
+                      ? 'Tuần sau'
+                      : rootMode === 'month'
+                      ? 'Tháng sau'
+                      : 'Năm sau'
+                  }
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Interactive Day Stepper + Direct Date Picker + 1-Tap "Hôm nay" Jump */}
+            <div
+              data-progress-date-picker
+              className="inline-flex items-center gap-1 flex-wrap"
+            >
+              <div className="inline-flex items-center gap-0.5 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectDate(shiftDateKey(selectedDate, -1))}
+                  className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                  aria-label="Ngày trước"
+                  title="Ngày trước"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
+                <div
+                  onClick={() => {
+                    const inputEl = dateInputRef.current as
+                      | (HTMLInputElement & { showPicker?: () => void })
+                      | null;
+                    try {
+                      inputEl?.showPicker?.();
+                    } catch {
+                      inputEl?.focus();
+                    }
+                  }}
+                  className="relative inline-flex items-center gap-1.5 px-2 h-7 rounded-lg hover:bg-surface-hover cursor-pointer"
+                  title="Chọn ngày bất kỳ để xem thành tích"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-brand-cyan shrink-0 pointer-events-none" />
+                  <span className="font-mono font-semibold tabular-nums text-ink whitespace-nowrap pointer-events-none">
+                    {formatDateDDMMYYYY(selectedDate)}
+                  </span>
+                  <input
+                    ref={dateInputRef}
+                    type="date"
+                    max={todayDateKey}
+                    value={selectedDate}
+                    onChange={(e) => {
+                      if (e.target.value) handleSelectDate(e.target.value);
+                    }}
+                    aria-label="Chọn ngày xem báo cáo"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={selectedDate >= todayDateKey}
+                  onClick={() => handleSelectDate(shiftDateKey(selectedDate, 1))}
+                  className="w-7 h-7 rounded-lg hover:bg-surface-hover disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
+                  aria-label="Ngày sau"
+                  title={
+                    selectedDate >= todayDateKey
+                      ? 'Đang ở ngày hôm nay'
+                      : 'Ngày sau'
+                  }
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Year Stepper */}
-              <div className="inline-flex items-center gap-0.5 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
+              {selectedDate !== todayDateKey && (
                 <button
                   type="button"
-                  onClick={() => handleStepYear(-1)}
-                  className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                  aria-label="Năm trước"
+                  onClick={() => handleSelectDate(todayDateKey)}
+                  className="min-h-[32px] px-2.5 rounded-xl bg-gradient-to-r from-[#00ADE3] to-[#E10E75] hover:opacity-95 text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer shadow-xs whitespace-nowrap transition-opacity"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Hôm nay</span>
                 </button>
-                <span className="px-1.5 font-semibold font-mono text-ink tabular-nums whitespace-nowrap">
-                  {viewYear}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleStepYear(1)}
-                  className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                  aria-label="Năm sau"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {weekSpanLabel && (
-                <span className="text-[11px] font-mono tabular-nums text-ink-muted px-1">
-                  ({weekSpanLabel})
-                </span>
               )}
             </div>
-          ) : (
-            <div className="inline-flex items-center gap-1 bg-surface-sub border border-line rounded-xl px-1 py-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (rootMode === 'day') handleStepWeek(-1);
-                  else if (rootMode === 'month') handleStepMonth(-1);
-                  else handleStepYear(-1);
-                }}
-                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                aria-label={
-                  rootMode === 'day'
-                    ? 'Tuần trước'
-                    : rootMode === 'month'
-                    ? 'Tháng trước'
-                    : 'Năm trước'
-                }
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="px-1.5 sm:px-2 font-semibold font-mono text-ink tabular-nums">
-                {rangeTitle}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (rootMode === 'day') handleStepWeek(1);
-                  else if (rootMode === 'month') handleStepMonth(1);
-                  else handleStepYear(1);
-                }}
-                className="w-7 h-7 rounded-lg hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer"
-                aria-label={
-                  rootMode === 'day'
-                    ? 'Tuần sau'
-                    : rootMode === 'month'
-                    ? 'Tháng sau'
-                    : 'Năm sau'
-                }
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+          </div>
 
           <div className="font-mono tabular-nums text-ink-gold font-semibold">
             Tổng: {totalStepsInView.toLocaleString('vi-VN')} bước
@@ -1146,7 +1331,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                     return (
                       <button
                         key={bar.key}
-                        ref={bar.isCurrent ? currentBarRef : undefined}
+                        ref={bar.isSelected || bar.isCurrent ? currentBarRef : undefined}
                         type="button"
                         data-progress-chart-bar
                         onMouseEnter={() => {
@@ -1155,11 +1340,18 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                         onClick={() => {
                           setPinnedTooltipIndex((prev) => (prev === idx ? null : idx));
                           setHoveredIndex(idx);
+                          if (
+                            (rootMode === 'day' || rootMode === 'month') &&
+                            /^\d{4}-\d{2}-\d{2}$/.test(bar.key) &&
+                            bar.key <= todayDateKey
+                          ) {
+                            setSelectedDate(bar.key);
+                          }
                         }}
                         aria-label={`${bar.fullLabel}: ${bar.steps.toLocaleString('vi-VN')} bước`}
                         className={`relative flex-1 min-w-0 h-full flex items-end justify-center rounded-t-xl px-0.5 group cursor-pointer focus-visible:outline-none select-none z-10 transition-colors ${
-                          isTooltipOpen
-                            ? 'bg-brand-cyan/10 ring-1 ring-brand-cyan/45'
+                          isTooltipOpen || bar.isSelected
+                            ? 'bg-brand-cyan/12 ring-1 ring-brand-cyan/55'
                             : bar.isCurrent
                             ? 'bg-brand-amber/8'
                             : 'hover:bg-surface-hover/50'
@@ -1176,7 +1368,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                             } ${
                               bar.isFrozen
                                 ? 'text-brand-cyan font-bold'
-                                : isTooltipOpen || bar.isCurrent
+                                : isTooltipOpen || bar.isSelected || bar.isCurrent
                                 ? 'text-ink-gold font-bold'
                                 : hasSteps
                                 ? 'text-ink-body font-semibold'
@@ -1193,7 +1385,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                             backgroundColor: barFillColor,
                             opacity: !hasSteps
                               ? 0.42
-                              : bar.isCurrent || isTooltipOpen
+                              : bar.isSelected || bar.isCurrent || isTooltipOpen
                               ? 1
                               : bar.passed
                               ? 0.94
@@ -1206,8 +1398,8 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                               ? 'max-w-[32px] rounded-t-md'
                               : 'max-w-[44px] rounded-t-lg'
                           } transition-all duration-200 ${
-                            isTooltipOpen
-                              ? 'ring-2 ring-brand-cyan scale-[1.03]'
+                            isTooltipOpen || bar.isSelected
+                              ? 'ring-2 ring-brand-cyan shadow-[0_0_12px_rgba(0,173,227,0.45)] scale-[1.03]'
                               : bar.isCurrent
                               ? 'ring-1 ring-ink-gold'
                               : 'group-hover:opacity-100'
@@ -1235,7 +1427,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                     <div key={`${bar.key}-tick`} className="flex-1 min-w-0 text-center">
                       <span
                         className={`inline-block text-[10px] sm:text-[11px] font-mono tabular-nums pb-0.5 ${
-                          isTooltipOpen
+                          isTooltipOpen || bar.isSelected
                             ? 'text-brand-cyan font-bold border-b-2 border-brand-cyan'
                             : bar.isCurrent
                             ? 'text-ink-gold font-bold border-b-2 border-brand-amber'
@@ -1252,10 +1444,80 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           </div>
         </div>
 
-        <p className="mt-2 text-[11px] text-ink-muted">
+        {/* Selected Day Summary Card */}
+        <div
+          data-progress-date-picker
+          className="mt-4 p-3.5 sm:p-4 rounded-xl bg-surface-sub border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs sm:text-sm font-bold text-ink">
+                {selectedDaySummary.dateLabel}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                · Tuần {selectedDaySummary.isoWeekLabel}
+              </span>
+              {selectedDaySummary.isToday && (
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wide text-brand-cyan">
+                  • Hôm nay
+                </span>
+              )}
+              <span
+                className={`text-[11px] font-mono font-bold ${
+                  selectedDaySummary.isFrozen
+                    ? 'text-brand-cyan'
+                    : selectedDaySummary.passed
+                    ? 'text-brand-green'
+                    : 'text-ink-muted'
+                }`}
+              >
+                {selectedDaySummary.isFrozen
+                  ? '❄️ Đóng băng'
+                  : selectedDaySummary.passed
+                  ? '✅ PASS'
+                  : '⏳ Chưa đạt'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums">
+              <span className="text-ink-body">
+                <strong className="text-ink">
+                  {selectedDaySummary.steps.toLocaleString('vi-VN')}
+                </strong>{' '}
+                / {selectedDaySummary.target.toLocaleString('vi-VN')} bước
+              </span>
+              <span className="text-ink-muted">·</span>
+              <span
+                className={
+                  selectedDaySummary.passed ? 'text-brand-green font-bold' : 'text-ink-muted'
+                }
+              >
+                {selectedDaySummary.pct}% mục tiêu
+              </span>
+              <span className="text-ink-muted">·</span>
+              <span className="text-brand-amber font-bold">
+                {selectedDaySummary.pts >= 0 ? '+' : ''}
+                {selectedDaySummary.pts} PTS
+              </span>
+            </div>
+          </div>
+
+          {selectedDaySummary.proofImageUrl && (
+            <button
+              type="button"
+              onClick={() => setEvidenceModalOpen(true)}
+              className="min-h-[38px] px-3 rounded-xl bg-surface-card hover:bg-surface-hover border border-line-strong text-xs font-semibold text-ink flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-brand-cyan" />
+              <span>Xem ảnh Evidence</span>
+            </button>
+          )}
+        </div>
+
+        <p className="mt-2.5 text-[11px] text-ink-muted">
           {rootMode === 'month'
-            ? 'Vuốt ngang để xem đầy đủ các ngày trong tháng · Chạm hoặc rê chuột vào từng cột để xem số bước, mục tiêu & điểm PTS.'
-            : 'Chạm 1 lần hoặc rê chuột vào từng cột để xem số bước thực tế, mục tiêu, trạng thái PASS / ❄️ Đóng băng & điểm PTS.'}
+            ? 'Vuốt ngang để xem đầy đủ các ngày trong tháng · Chạm vào từng cột hoặc dùng bộ chọn ngày để xem chi tiết.'
+            : 'Chạm vào từng cột hoặc dùng bộ chọn 📅 ngày ở trên để xem lại thành tích, mục tiêu lịch sử & ảnh Evidence của bất kỳ ngày nào.'}
         </p>
       </section>
 
@@ -1338,6 +1600,50 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
           })}
         </div>
       </section>
+
+      {/* Submitted Evidence Photo Lightbox for Selected Date */}
+      {evidenceModalOpen && selectedDaySummary.proofImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Ảnh Evidence ${selectedDaySummary.dateLabel}`}
+          onClick={() => setEvidenceModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-surface-card border border-line-strong rounded-2xl overflow-hidden shadow-2xl"
+          >
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-ink truncate">
+                  Ảnh Evidence · {selectedDaySummary.dateLabel}
+                </div>
+                <div className="text-xs font-mono tabular-nums text-ink-muted">
+                  {selectedDaySummary.steps.toLocaleString('vi-VN')} /{' '}
+                  {selectedDaySummary.target.toLocaleString('vi-VN')} bước ({selectedDaySummary.pct}
+                  %)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEvidenceModalOpen(false)}
+                className="w-9 h-9 rounded-xl bg-surface-sub hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
+                aria-label="Đóng ảnh Evidence"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 bg-surface-sub flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={selectedDaySummary.proofImageUrl}
+                alt={`Evidence ${selectedDaySummary.dateLabel}`}
+                className="max-w-full max-h-[68vh] rounded-xl object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

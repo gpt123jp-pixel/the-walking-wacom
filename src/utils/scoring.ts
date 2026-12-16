@@ -882,9 +882,9 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Resize via <canvas> to maxWidth 1280px,
- * image/jpeg quality 0.82 (~180KB - 350KB) so watch-face digits/footprint icons stay razor-sharp
- * while staying far below Vercel's 4.5MB serverless request body limit.
+ * Step 1 (AI Vision OCR input): Resize via <canvas> to maxDimension = 768px,
+ * image/jpeg quality 0.78 (~75KB - 100KB) for ultra-fast 4G/5G & Zalo WebView uploads
+ * while keeping watch-face digits & footprint icons razor-sharp.
  */
 export function compressForAiVision(
   file: File
@@ -896,8 +896,9 @@ export function compressForAiVision(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const maxDimension = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
+        const longestSide = Math.max(img.width, img.height);
+        const scale = longestSide > maxDimension ? maxDimension / longestSide : 1;
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
 

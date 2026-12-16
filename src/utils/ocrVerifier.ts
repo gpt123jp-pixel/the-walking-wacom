@@ -1,5 +1,5 @@
 import { OcrDateStatus, OcrDeviceType, OcrVerificationResult } from '../types/wacom';
-import { cropCenterWatchFace, getPreviousDateKey, releaseCanvas } from './scoring';
+import { getPreviousDateKey, releaseCanvas } from './scoring';
 
 export const AI_DISCONNECTED_PREFIX = '⚠️ Mất kết nối AI';
 
@@ -115,7 +115,7 @@ async function callGeminiOcrOnce(params: {
   timezone: string;
 }): Promise<GeminiFetchResult> {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 9500);
   try {
     const res = await fetch('/api/ocr/verify-steps', {
       method: 'POST',
@@ -884,35 +884,18 @@ function parseGeminiOcrData(
   };
 }
 
-function getImageAspectRatio(imageDataUrl: string): Promise<number> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onerror = () => resolve(1);
-    img.onload = () => resolve(img.width > 0 ? img.height / img.width : 1);
-    img.src = imageDataUrl;
-  });
-}
-
-async function callGeminiWithSilentRetry(params: {
+async function callGeminiWithFastRetry(params: {
   imageDataUrl: string;
   todayDate: string;
   timezone: string;
 }): Promise<GeminiFetchResult> {
-  let attemptResult = await callGeminiOcrOnce(params);
-
-  // Silent client-side backoff retry:
-  // - On transient network / 502 / 504: up to 2 silent retries (1.5s -> 3s)
-  // - On 429 / 503 (server already ran multi-key + model fallback rounds): 1 brief retry after 1.5s
-  if (!attemptResult.ok && attemptResult.retryable) {
-    const retryDelays =
-      attemptResult.status === 429 || attemptResult.status === 503 ? [1500] : [1500, 3000];
-    for (const delayMs of retryDelays) {
-      await sleep(delayMs);
-      attemptResult = await callGeminiOcrOnce(params);
-      if (attemptResult.ok || !attemptResult.retryable) break;
-    }
+  const firstAttempt = await callGeminiOcrOnce(params);
+  if (firstAttempt.ok || !firstAttempt.retryable) {
+    return firstAttempt;
   }
-  return attemptResult;
+  // At most 1 quick retry after 350ms on transient gateway/network glitch
+  await sleep(350);
+  return callGeminiOcrOnce(params);
 }
 
 async function executeVerificationFlow(params: {
@@ -926,58 +909,17 @@ async function executeVerificationFlow(params: {
   let lastErrorDetail = 'Lỗi mạng: Thiết bị đang ngoại tuyến';
 
   if (isOnline) {
-    const attemptResult = await callGeminiWithSilentRetry(params);
+    // Strictly 1 scan pass per selected image (no slow automatic Pass-2 Center Crop cascade)
+    const attemptResult = await callGeminiWithFastRetry(params);
 
     if (attemptResult.ok && attemptResult.data) {
-      const firstResult = parseGeminiOcrData(attemptResult.data, params.todayDate);
-
-      // AUTO-ZOOM PASS 2 (Smartwatch Center 65% Crop):
-      // If Pass 1 returns steps: null on a smartwatch photo (or camera aspect ratio < 1.38),
-      // crop the centered 65% watch-dial area and rescan once so tiny footprint digits (e.g. 👣6517) are read accurately.
-      if (firstResult.steps === null) {
-        const aspectHOverW = await getImageAspectRatio(params.imageDataUrl);
-        const likelyWatchPhoto = firstResult.deviceType === 'watch_photo' || aspectHOverW < 1.38;
-
-        if (likelyWatchPhoto) {
-          params.onStatusChange?.(
-            'Đang tự động phóng to vùng mặt đồng hồ (65% trung tâm) để quét lại số bước...'
-          );
-          const zoomed = await cropCenterWatchFace(params.imageDataUrl, 0.65);
-          if (zoomed?.dataUrl) {
-            const zoomAttempt = await callGeminiWithSilentRetry({
-              imageDataUrl: zoomed.dataUrl,
-              todayDate: params.todayDate,
-              timezone: params.timezone,
-            });
-            if (zoomAttempt.ok && zoomAttempt.data) {
-              const zoomedResult = parseGeminiOcrData(zoomAttempt.data, params.todayDate);
-              if (zoomedResult.steps !== null && zoomedResult.steps > 0) {
-                const useZoomDate = zoomedResult.dateStatus !== 'UNREADABLE';
-                return {
-                  ...zoomedResult,
-                  deviceType: 'watch_photo',
-                  detectedDateText: useZoomDate
-                    ? zoomedResult.detectedDateText
-                    : firstResult.detectedDateText,
-                  dateStatus: useZoomDate ? zoomedResult.dateStatus : firstResult.dateStatus,
-                  targetLogDate: useZoomDate
-                    ? zoomedResult.targetLogDate
-                    : firstResult.targetLogDate,
-                  matchedDay: useZoomDate ? zoomedResult.matchedDay : firstResult.matchedDay,
-                };
-              }
-            }
-          }
-        }
-      }
-
-      return firstResult;
+      return parseGeminiOcrData(attemptResult.data, params.todayDate);
     }
 
     lastErrorDetail = attemptResult.errorDetail || 'Lỗi không xác định từ máy chủ AI';
   }
 
-  // Gemini API unavailable after multi-key/model fallback & retries:
+  // Gemini API unavailable after fast server failover:
   // - Case A: Phone fitness app screenshots -> smart local Tesseract OCR fallback
   // - Case B: Physical watch photos -> locked (aiUnavailable=true) with "🔄 Thử quét AI lại" button
   const { result: localAppResult, classifiedAs } = await runLocalAppScreenshotOcr({
@@ -1006,11 +948,9 @@ async function executeVerificationFlow(params: {
 
 /**
  * Primary Gemini Vision OCR via `/api/ocr/verify-steps`:
- * - Guarantees strictly 1 network request per image payload via in-flight deduplication.
- * - Auto-zooms the centered 65% watch-face region and rescans once if pass 1 returns steps: null.
- * - Server rotates backup API keys + lighter models + silent retries on 429/503.
- * - Client performs silent backoff retries and smartly falls back to local OCR for phone health
- *   app screenshots while locking physical watch photos to prevent clock/date digit merging.
+ * - Guarantees strictly 1 scan pass per selected image via in-flight deduplication (no slow Pass-2 crop loop).
+ * - Server rotates all 3 API keys with ultra-fast `gemini-2.5-flash-lite` -> `gemini-2.5-flash` (`thinkingBudget: 0`).
+ * - Falls back to local OCR for phone fitness app screenshots while locking watch photos to prevent clock/date merging.
  */
 export function verifyStepScreenshot(params: {
   imageDataUrl: string;

@@ -16,7 +16,8 @@ import {
 import { Translations } from '../i18n/translations';
 import { Member, MomentPost, SharePayload, ThemeMode, WeatherData } from '../types/wacom';
 import { compressProofOrMomentFile } from '../utils/scoring';
-import { MemberAvatar, ResilientImage } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
+import { ResilientImage } from './WacomLogo';
 
 interface MomentsTabProps {
   t: Translations;
@@ -207,6 +208,12 @@ export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
           onSubmit={handlePublish}
           className="bg-surface-card border border-brand-cyan/50 rounded-2xl p-5 space-y-4"
         >
+          <div className="flex items-center gap-2 min-w-0">
+            <UserAvatar user={activeMember} size="sm" showRing />
+            <span className="text-xs font-semibold text-ink truncate">
+              {activeMember.name}
+            </span>
+          </div>
           <input
             ref={fileRef}
             type="file"
@@ -330,7 +337,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
                 <div className="p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <MemberAvatar member={author} size={34} />
+                      <UserAvatar user={author} size="md" showRing />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-ink truncate">
                           {author.name}
@@ -352,17 +359,35 @@ export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
               </div>
 
               <div className="px-4 sm:px-5 py-3 border-t border-line flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => onToggleLike(post.id)}
-                  className={`min-h-[44px] px-3 -ml-2 rounded-xl flex items-center gap-2 text-sm font-medium transition-colors cursor-pointer ${
-                    liked ? 'text-brand-magenta' : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
-                  <span className="font-mono tabular-nums">{post.likedByIds.length}</span>
-                  <span className="text-xs">{t.moments.likesLabel}</span>
-                </button>
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(post.id)}
+                    className={`min-h-[44px] px-3 -ml-2 rounded-xl flex items-center gap-2 text-sm font-medium transition-colors cursor-pointer shrink-0 ${
+                      liked ? 'text-brand-magenta' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
+                    <span className="font-mono tabular-nums">{post.likedByIds.length}</span>
+                    <span className="text-xs">{t.moments.likesLabel}</span>
+                  </button>
+                  {post.likedByIds.length > 0 && (
+                    <div className="hidden sm:flex items-center -space-x-1.5">
+                      {post.likedByIds.slice(0, 3).map((uid) => {
+                        const liker = memberMap.get(uid);
+                        if (!liker) return null;
+                        return (
+                          <UserAvatar
+                            key={uid}
+                            user={liker}
+                            size="xs"
+                            className="ring-2 ring-surface-card"
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="button"

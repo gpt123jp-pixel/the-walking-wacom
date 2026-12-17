@@ -10,6 +10,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
+import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { ActivityEvent, Member, SharePayload, ThemeMode } from '../../types/wacom';
 import {
@@ -17,6 +18,7 @@ import {
   findMemberBattleTeam,
   formatCompactBattleSteps,
   getStageDateBounds,
+  isFogUnlockedForDate,
   resolveActiveBattleStage,
 } from './rules';
 import {
@@ -45,7 +47,7 @@ const formatDM = (dateKey: string) => {
   return parts.length === 3 ? `${parts[2]}/${parts[1]}` : dateKey;
 };
 
-export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
+export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.memo(({
   lifecycle,
   config,
   members,
@@ -63,6 +65,10 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
   const stageBounds = getStageDateBounds(config, activeStage);
 
   const [adminSelectedTeamId, setAdminSelectedTeamId] = useState<string>('');
+  const memberById = useMemo(
+    () => new Map(members.map((m) => [m.id, m])),
+    [members]
+  );
 
   const { dayStandings, dailyMvps, seasonSummary } = useMemo(() => {
     if (lifecycle !== 'live') {
@@ -85,6 +91,16 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
   const viewerTeam = useMemo(
     () => findMemberBattleTeam(config, activeStage, members, activeMember.id),
     [config, activeStage, members, activeMember.id]
+  );
+
+  const dailyTopTeam = useMemo(
+    () => dayStandings.find((t) => t.rank === 1 && t.dayEffectiveSteps > 0) || null,
+    [dayStandings]
+  );
+
+  const isFogToday = useMemo(
+    () => !isFogUnlockedForDate(config, activeStage, todayDateKey),
+    [config, activeStage, todayDateKey]
   );
 
   // Determine which team's 23:59 internal chart to display
@@ -153,52 +169,52 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-cyan/30 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-cyan uppercase tracking-wide">
               <Flame className="w-4 h-4 shrink-0" />
-              <span>Top 2 Daily MVP</span>
+              <span>Vinh Danh Mỗi Ngày</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              🥇 Top 1 &amp; 🥈 Top 2 Tích Cực Mỗi Ngày
+              🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Team
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Công khai 2 cá nhân có bước quy đổi cao nhất toàn công ty mỗi ngày — bất chấp Sương Mù Chiến Thuật.
+              Vinh danh 2 cá nhân có bước quy đổi cao nhất toàn giải và 🏆 Top 1 Thành Tích Team dẫn đầu điểm ngày (4đ).
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-amber/35 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-amber uppercase tracking-wide">
               <Trophy className="w-4 h-4 shrink-0" />
-              <span>Cúp Vô Địch &amp; 23:59</span>
+              <span>🏆 Wacom chân dẻo</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              🏆 Cúp Đồng Đội &amp; Chốt Sổ 23:59
+              Giải Vô Địch Đồng Đội
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Tích điểm hạng hàng ngày (Demo 4-3-2-1 · Main 4-2-1). Mỗi 23:59 tự xuất biểu đồ nội bộ riêng từng đội.
+              Đội có tổng điểm xếp hạng cao nhất cả mùa (bằng điểm xét tổng bước quy đổi). Mỗi 23:59 xuất biểu đồ nội bộ riêng từng đội.
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-green/35 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-green uppercase tracking-wide">
               <Crown className="w-4 h-4 shrink-0" />
-              <span>👟 Giày Vàng</span>
+              <span>👟 Chiếc giày vàng Wacom</span>
             </div>
             <div className="text-sm font-semibold text-ink">
               Golden Boot — Đội Vô Địch
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Vinh danh tay bước số 1 của Đội Vô Địch chung cuộc (tổng bước quy đổi cao nhất mùa giải).
+              Cá nhân có tổng bước quy đổi cả mùa lớn nhất thuộc Đội Vô Địch (Wacom chân dẻo) — áp dụng cho cả Demo &amp; Main Event.
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-magenta/35 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-magenta uppercase tracking-wide">
               <Award className="w-4 h-4 shrink-0" />
-              <span>🦴 Sống Lưng Vàng–Bạc–Đồng</span>
+              <span>🦴 Sống lưng Vàng–Bạc–Đồng Wacom</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              Top 1 Của Các Đội Hạng #2, #3, #4
+              Giải Cá Nhân Xuất Sắc
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Tri ân những thủ lĩnh gánh team cừ khôi nhất từ các đội về Nhì, Ba, Tư — xếp hạng Vàng / Bạc / Đồng!
+              Demo (4 đội): Top 1 mỗi đội Hạng 2, 3, 4 xếp Vàng–Bạc–Đồng. Main (3 đội): Top 3 toàn giải còn lại (trừ Chiếc giày vàng Wacom).
             </p>
           </div>
         </div>
@@ -237,13 +253,13 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
     onShare({
       title: `Tổng Kết Chung Cuộc · ${seasonSummary.stageLabel}`,
       highlight: champ
-        ? `🏆 Vô Địch: ${champ.teamName} (${champ.cumulativeRankPoints}đ · ${champ.cumulativeEffectiveSteps.toLocaleString(
+        ? `🏆 Wacom chân dẻo: ${champ.teamName} (${champ.cumulativeRankPoints}đ · ${champ.cumulativeEffectiveSteps.toLocaleString(
             'en-US'
           )} bước)`
         : 'Tổng kết mùa giải The Walking Wacom Team Battle',
       summary: `${
         seasonSummary.goldenBoot
-          ? `👟 Giày Vàng: ${seasonSummary.goldenBoot.name} · `
+          ? `👟 Chiếc giày vàng Wacom: ${seasonSummary.goldenBoot.name} · `
           : ''
       }The Walking Wacom Team Battle`,
       canvas,
@@ -284,17 +300,23 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {seasonSummary.standings.map((team, idx) => {
               const medal = idx === 0 ? '🏆' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : '4️⃣';
+              const isChampion = team.rank === 1 && team.cumulativeEffectiveSteps > 0;
               return (
                 <div
                   key={team.teamId}
-                  style={{ borderColor: idx === 0 ? team.teamColor : undefined }}
+                  style={{ borderColor: isChampion ? team.teamColor : undefined }}
                   className={`p-4 rounded-xl border ${
-                    idx === 0 ? 'bg-brand-amber/10' : 'bg-surface-sub border-line'
+                    isChampion ? 'bg-brand-amber/10' : 'bg-surface-sub border-line'
                   } space-y-1.5`}
                 >
+                  {isChampion && (
+                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-brand-amber">
+                      🏆 Wacom chân dẻo · Vô Địch
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span style={{ color: team.teamColor }} className="text-sm font-bold truncate">
-                      {medal} #{team.rank} {team.teamName}
+                      {team.rank > 0 ? `${medal} #${team.rank}` : '—'} {team.teamName}
                     </span>
                     <span className="text-xs font-mono font-bold text-ink-gold shrink-0">
                       {team.cumulativeRankPoints}đ
@@ -309,19 +331,33 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
             })}
           </div>
 
-          {/* Golden Boot + Backbone Gold / Silver / Bronze */}
+          {/* Chiếc giày vàng Wacom + Sống lưng Vàng – Bạc – Đồng Wacom */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {seasonSummary.goldenBoot && (
               <div className="p-4 rounded-xl bg-brand-amber/12 border border-brand-amber/45 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold uppercase tracking-wide text-brand-amber">
-                    👟 Danh Hiệu Giày Vàng (Golden Boot)
-                  </div>
-                  <div className="mt-1 text-base font-bold text-ink truncate">
-                    {seasonSummary.goldenBoot.name}
-                  </div>
-                  <div className="text-xs text-ink-muted">
-                    Đội Vô Địch · {seasonSummary.goldenBoot.teamName}
+                <div className="flex items-center gap-3 min-w-0">
+                  <UserAvatar
+                    user={
+                      memberById.get(seasonSummary.goldenBoot.memberId) ?? {
+                        id: seasonSummary.goldenBoot.memberId,
+                        name: seasonSummary.goldenBoot.name,
+                        teamColor: seasonSummary.goldenBoot.teamColor,
+                      }
+                    }
+                    size="md"
+                    showRing
+                    ringColor="#F9D00E"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold uppercase tracking-wide text-brand-amber">
+                      👟 Chiếc giày vàng Wacom (Golden Boot)
+                    </div>
+                    <div className="mt-0.5 text-base font-bold text-ink truncate">
+                      {seasonSummary.goldenBoot.name}
+                    </div>
+                    <div className="text-xs text-ink-muted truncate">
+                      Wacom chân dẻo · {seasonSummary.goldenBoot.teamName}
+                    </div>
                   </div>
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
@@ -334,8 +370,15 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
             )}
 
             <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-2">
-              <div className="text-xs font-bold uppercase tracking-wide text-brand-magenta">
-                🦴 Bộ 3 Danh Hiệu Sống Lưng Vàng – Bạc – Đồng
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wide text-brand-magenta">
+                  🦴 Sống lưng Vàng – Bạc – Đồng Wacom
+                </div>
+                <div className="text-[11px] text-ink-muted mt-0.5">
+                  {seasonSummary.stage === 'demo'
+                    ? 'GĐ Demo (4 đội): Top 1 mỗi đội Hạng 2, 3, 4 xếp hạng cá nhân'
+                    : 'GĐ Main Event (3 đội): Top 3 toàn giải còn lại (trừ Chiếc giày vàng Wacom)'}
+                </div>
               </div>
               <div className="space-y-1.5">
                 {seasonSummary.backboneAwards.map((award) => (
@@ -343,11 +386,24 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
                     key={award.awardKey}
                     className="flex items-center justify-between gap-2 text-xs"
                   >
-                    <span className="text-ink font-semibold truncate">
-                      {award.emoji} {award.title}:{' '}
-                      <strong style={{ color: award.teamColor }}>{award.name}</strong>{' '}
-                      <span className="text-ink-muted">({award.teamName})</span>
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <UserAvatar
+                        user={
+                          memberById.get(award.memberId) ?? {
+                            id: award.memberId,
+                            name: award.name,
+                            teamColor: award.teamColor,
+                          }
+                        }
+                        size="xs"
+                        ringColor={award.teamColor}
+                      />
+                      <span className="text-ink font-semibold truncate">
+                        {award.emoji} {award.title}:{' '}
+                        <strong style={{ color: award.teamColor }}>{award.name}</strong>{' '}
+                        <span className="text-ink-muted">({award.teamName})</span>
+                      </span>
+                    </div>
                     <span className="font-mono font-bold tabular-nums text-ink shrink-0">
                       {award.totalEffectiveSteps.toLocaleString('en-US')}
                     </span>
@@ -368,10 +424,10 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-wider text-brand-amber">
                   <Flame className="w-3.5 h-3.5" />
-                  <span>CÔNG KHAI TOÀN ĐẤU TRƯỜNG</span>
+                  <span>VINH DANH MỖI NGÀY · CÔNG KHAI</span>
                 </div>
                 <h2 className="mt-0.5 text-base font-bold text-ink">
-                  🔥 Top 2 MVP Tích Cực Hôm Nay ({formatDM(todayDateKey)})
+                  🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Team ({formatDM(todayDateKey)})
                 </h2>
               </div>
               {onOpenBattleTab && (
@@ -385,9 +441,41 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
               )}
             </div>
 
+            {/* 🏆 Top 1 Thành Tích Team (Leading daily rank points: 4đ) */}
+            {dailyTopTeam && (
+              <div className="p-3 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-lg shrink-0" aria-hidden="true">
+                    🏆
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-brand-cyan">
+                      Top 1 Thành Tích Team Hôm Nay
+                    </div>
+                    <div
+                      style={{ color: dailyTopTeam.teamColor }}
+                      className="text-sm font-bold truncate"
+                    >
+                      {dailyTopTeam.teamName}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums shrink-0">
+                  <div className="text-sm font-bold text-ink-gold">
+                    {dailyTopTeam.dayRankPoints}đ hạng
+                  </div>
+                  <div className="text-[10px] text-ink-muted">
+                    {isFogToday && !canSeeThroughFog && dailyTopTeam.teamId !== viewerTeam?.id
+                      ? '🔒 Ẩn bước QĐ'
+                      : `${dailyTopTeam.dayEffectiveSteps.toLocaleString('en-US')} bước QĐ`}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {dailyMvps.length === 0 ? (
               <div className="p-4 rounded-xl bg-surface-sub border border-line text-xs text-ink-muted text-center">
-                Chưa có ai nộp ảnh bước chân hôm nay. Hãy là người mở hàng Top 1 Daily MVP!
+                Chưa có ai nộp ảnh bước chân hôm nay. Hãy là người mở hàng 🔥 Top 2 MVP Ngày!
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -400,15 +488,28 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
                         : 'bg-surface-sub border-line'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <span className="text-xl shrink-0" aria-hidden="true">
                         {mvp.rank === 1 ? '🥇' : '🥈'}
                       </span>
+                      <UserAvatar
+                        user={
+                          memberById.get(mvp.memberId) ?? {
+                            id: mvp.memberId,
+                            name: mvp.name,
+                            avatarUrl: mvp.avatarUrl,
+                            teamColor: mvp.teamColor,
+                          }
+                        }
+                        size="md"
+                        showRing
+                        ringColor={mvp.rank === 1 ? '#F9D00E' : mvp.teamColor}
+                      />
                       <div className="min-w-0">
                         <div className="text-sm font-bold text-ink truncate">
                           Top {mvp.rank} MVP · {mvp.name}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-ink-muted">
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-ink-muted flex-wrap">
                           <span style={{ color: mvp.teamColor }} className="font-semibold">
                             {mvp.teamName}
                           </span>
@@ -433,7 +534,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
           </div>
 
           <p className="text-[11px] text-ink-muted">
-            Top 2 Daily MVP luôn mở công khai xuyên qua Sương Mù Chiến Thuật để vinh danh 2 chiến binh bùng nổ nhất ngày.
+            🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Thành Tích Team (4đ) luôn hiển thị công khai hàng ngày (giữ kín bước quy đổi đội đối thủ trong ngày Sương mù).
           </p>
         </section>
 
@@ -540,6 +641,20 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
                 <div className="mt-2 min-w-[320px] flex items-start gap-2.5 px-1">
                   {internalTeamStanding.membersDescending.map((m) => (
                     <div key={`${m.memberId}-n`} className="flex-1 min-w-[48px] text-center">
+                      <UserAvatar
+                        user={
+                          memberById.get(m.memberId) ?? {
+                            id: m.memberId,
+                            name: m.name,
+                            avatarUrl: m.avatarUrl,
+                            segmentColor: m.segmentColor,
+                          }
+                        }
+                        size="xs"
+                        showRing={m.memberId === activeMember.id}
+                        ringColor={m.segmentColor}
+                        className="mx-auto mb-1"
+                      />
                       <div className="text-[11px] font-semibold text-ink truncate">{m.name}</div>
                       <div className="text-[10px] font-mono text-ink-muted">
                         {m.contributionPct}%{m.multiplier > 1 ? ` · ×${m.multiplier}` : ''}
@@ -554,4 +669,4 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = ({
       </div>
     </div>
   );
-};
+});

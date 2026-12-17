@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Member, WacomBadgeDef } from '../types/wacom';
+import { UserAvatar } from './UserAvatar';
 
 interface WacomConeSpec {
   id: string;
@@ -176,42 +177,24 @@ export const WacomFiveConesLogo: React.FC<{ size?: number; className?: string }>
 };
 
 export const MemberAvatar: React.FC<{
-  member: Pick<Member, 'name' | 'avatarUrl' | 'avatarColor' | 'initials'>;
+  member: Pick<Member, 'name' | 'avatarUrl' | 'avatarColor' | 'initials'> & {
+    id?: string;
+    chartColor?: string;
+    teamId?: number;
+  };
   size?: number;
+  showRing?: boolean;
+  ringColor?: string;
   className?: string;
-}> = ({ member, size = 40, className = '' }) => {
-  const [imgError, setImgError] = useState(false);
-
-  if (member.avatarUrl && !imgError) {
-    return (
-      <img
-        src={member.avatarUrl}
-        alt={member.name}
-        referrerPolicy="no-referrer"
-        onError={() => setImgError(true)}
-        style={{ width: size, height: size }}
-        className={`rounded-full object-cover shrink-0 border border-line ${className}`}
-      />
-    );
-  }
-
-  return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        backgroundColor: `${member.avatarColor}22`,
-        borderColor: `${member.avatarColor}66`,
-        color: member.avatarColor,
-        fontSize: Math.max(11, Math.round(size * 0.36)),
-      }}
-      className={`rounded-full border flex items-center justify-center font-bold shrink-0 select-none ${className}`}
-      aria-label={member.name}
-    >
-      {member.initials}
-    </div>
-  );
-};
+}> = ({ member, size = 40, showRing = false, ringColor, className = '' }) => (
+  <UserAvatar
+    user={member}
+    size={size}
+    showRing={showRing}
+    ringColor={ringColor}
+    className={className}
+  />
+);
 
 export const ResilientImage: React.FC<{
   src: string;

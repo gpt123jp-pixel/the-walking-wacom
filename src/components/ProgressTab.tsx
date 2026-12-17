@@ -43,6 +43,7 @@ import {
   isMemberFrozenOnDate,
   isRookieGracePeriod,
 } from '../utils/scoring';
+import { UserAvatar } from './UserAvatar';
 import { WacomColorPicker } from './WacomColorPicker';
 import { WacomBadgeGlyph } from './WacomLogo';
 
@@ -225,15 +226,18 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [pinnedTooltipIndex]);
 
+  const frozenDatesKey = (member.frozenDates || []).join(',');
+
   // On-demand load of member's full historical dailyLogs (up to 400 days)
   useEffect(() => {
     let cancelled = false;
+    const frozenList = frozenDatesKey ? frozenDatesKey.split(',') : [];
     fetchMemberDailyLogsHistory({
       userId: member.id,
       baseSteps: member.week1Capacity,
       currentIsoWeek: isoWeek,
       currentIsoYear: isoYear,
-      frozenDates: member.frozenDates,
+      frozenDates: frozenList,
       joinedAtDate: member.joinedAtDate,
     })
       .then((res) => {
@@ -250,7 +254,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
   }, [
     member.id,
     member.week1Capacity,
-    member.frozenDates,
+    frozenDatesKey,
     member.joinedAtDate,
     member.todaySteps,
     isoWeek,
@@ -846,8 +850,16 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       ? chartBars[activeTooltipIdx]
       : null;
 
-  const totalStepsInView = chartBars.reduce((acc, b) => acc + b.steps, 0);
-  const nonZeroBars = chartBars.filter((b) => b.steps > 0).length;
+  const { totalStepsInView, nonZeroBars } = useMemo(() => {
+    let total = 0;
+    let active = 0;
+    for (const b of chartBars) {
+      total += b.steps;
+      if (b.steps > 0) active += 1;
+    }
+    return { totalStepsInView: total, nonZeroBars: active };
+  }, [chartBars]);
+
   const avgDailySteps = useMemo(() => {
     if (rootMode === 'day' || rootMode === 'month') {
       return Math.round(totalStepsInView / Math.max(1, nonZeroBars || 1));
@@ -858,7 +870,10 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
     return Math.round(totalStepsInView / activeDays);
   }, [rootMode, totalStepsInView, nonZeroBars, member.joinedAtDate, daysSinceJoined]);
 
-  const careerPts = getMemberTotalPts(member, weather, teamPassRate, todayDateKey);
+  const careerPts = useMemo(
+    () => getMemberTotalPts(member, weather, teamPassRate, todayDateKey),
+    [member, weather, teamPassRate, todayDateKey]
+  );
   const totalWeeksInViewYear = getISOWeeksInYear(viewYear);
 
   const handleShareChart = async () => {
@@ -962,24 +977,32 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
       <section className="bg-surface-card border border-line rounded-2xl p-4 sm:p-6">
         {/* Compact Line 1: Title + 5 Wacom Color Dots + 4-Mode Switcher + Share */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-line">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h2 className="text-base font-semibold text-ink">{t.progress.personalReport}</h2>
-              {onUpdateChartColor && (
-                <WacomColorPicker
-                  value={userBarColor}
-                  size="sm"
-                  onChange={(hex) => {
-                    onUpdateChartColor(hex).catch(() => {});
-                  }}
-                />
-              )}
+          <div className="flex items-start gap-2.5 min-w-0">
+            <UserAvatar user={member} size="md" showRing className="mt-0.5" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-semibold text-ink truncate">
+                  {t.progress.personalReport}
+                </h2>
+                <span className="text-xs font-semibold text-ink-muted truncate">
+                  · {member.name}
+                </span>
+                {onUpdateChartColor && (
+                  <WacomColorPicker
+                    value={userBarColor}
+                    size="sm"
+                    onChange={(hex) => {
+                      onUpdateChartColor(hex).catch(() => {});
+                    }}
+                  />
+                )}
+              </div>
+              <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
+                {t.progress.isoWeekLabel}: W{isoWeek}/{isoYear}
+                {joinedFormatted ? ` · Gia nhập: ${joinedFormatted}` : ''}
+                {inRookieGrace ? ` · 🌱 Tân binh (${daysSinceJoined}/3)` : ''}
+              </p>
             </div>
-            <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-              {t.progress.isoWeekLabel}: W{isoWeek}/{isoYear}
-              {joinedFormatted ? ` · Gia nhập: ${joinedFormatted}` : ''}
-              {inRookieGrace ? ` · 🌱 Tân binh (${daysSinceJoined}/3)` : ''}
-            </p>
           </div>
 
           <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap">
@@ -1242,9 +1265,12 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
                 return (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold font-mono text-ink-gold truncate">
-                        {tooltipBar.fullLabel}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <UserAvatar user={member} size="xs" />
+                        <span className="text-xs font-bold font-mono text-ink-gold truncate">
+                          {tooltipBar.fullLabel}
+                        </span>
+                      </div>
                       <span
                         className={`text-[10px] font-mono font-bold shrink-0 ${
                           tooltipBar.isFrozen
@@ -1451,6 +1477,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
         >
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
+              <UserAvatar user={member} size="sm" showRing />
               <span className="text-xs sm:text-sm font-bold text-ink">
                 {selectedDaySummary.dateLabel}
               </span>

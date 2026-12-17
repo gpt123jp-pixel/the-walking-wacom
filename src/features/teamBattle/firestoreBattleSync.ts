@@ -415,6 +415,7 @@ export async function syncMondayAutoStepBaseDuringEvent(params: {
     );
 
     await batch.commit();
+    invalidateFirestoreReadCaches();
     return { updatedCount, skipped: false };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, 'users/mondayAutoBaseSync');
@@ -490,8 +491,11 @@ export async function publishTeamBattleFinaleIfMissing(
     if (existing.exists()) return false;
 
     const champ = summary.standings[0];
+    if (!champ || champ.cumulativeEffectiveSteps <= 0) {
+      return false;
+    }
     const bootStr = summary.goldenBoot
-      ? `👟 Giày Vàng: ${summary.goldenBoot.name} (${summary.goldenBoot.totalEffectiveSteps.toLocaleString()} bước)`
+      ? `👟 Chiếc giày vàng Wacom: ${summary.goldenBoot.name} (${summary.goldenBoot.totalEffectiveSteps.toLocaleString()} bước)`
       : '';
     const backboneStr = summary.backboneAwards
       .map((b) => `${b.emoji} ${b.title}: ${b.name} (${b.teamName} · ${b.totalEffectiveSteps.toLocaleString()})`)
@@ -501,7 +505,7 @@ export async function publishTeamBattleFinaleIfMissing(
       userId: ADMIN_SYS_ID,
       userName: `🏆 Tổng Kết Chung Cuộc · ${summary.stageLabel}`,
       eventType: 'cross_banter',
-      message: `🏆 Vô Địch: ${champ?.teamName || 'Team 1'} (${champ?.cumulativeRankPoints || 0}đ · ${(
+      message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Team 1'} (${champ?.cumulativeRankPoints || 0}đ · ${(
         champ?.cumulativeEffectiveSteps || 0
       ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}`,
       steps: champ?.cumulativeEffectiveSteps || 0,
@@ -580,6 +584,7 @@ export async function returnToWeb100WithPersonalSync(params: {
     );
 
     await batch.commit();
+    invalidateFirestoreReadCaches();
     return { syncedMembers };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, 'systemConfig/returnToWeb100');

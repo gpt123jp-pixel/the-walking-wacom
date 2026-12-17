@@ -141,9 +141,14 @@ export async function buildTeamBattleChartCanvas(params: {
       ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('🔒 Ẩn', centerX, y + maskedH / 2 - 4);
+      const scopePts = scopeIsSeason ? team.cumulativeRankPoints : team.dayRankPoints;
       ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
       ctx.font = '500 14px "JetBrains Mono", monospace';
-      ctx.fillText(`${team.cumulativeRankPoints}đ xếp hạng`, centerX, y + maskedH / 2 + 22);
+      ctx.fillText(
+        scopePts > 0 ? `${scopePts}đ xếp hạng` : '0đ · Chờ cập nhật',
+        centerX,
+        y + maskedH / 2 + 22
+      );
     } else if (chartMode === 'stacked' && totalVal > 0) {
       const totalBarH = Math.max(24, Math.round((totalVal / maxSteps) * (plotH - 42)));
       let currentY = plotBottom;
@@ -200,13 +205,11 @@ export async function buildTeamBattleChartCanvas(params: {
     ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(team.teamName, centerX, plotBottom + 34);
 
+    const labelPts = scopeIsSeason ? team.cumulativeRankPoints : team.dayRankPoints;
+    const rankLabel = team.rank > 0 ? `#${team.rank}` : '—';
     ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
     ctx.font = '600 15px "JetBrains Mono", monospace';
-    ctx.fillText(
-      `#${team.rank} · ${team.cumulativeRankPoints}đ`,
-      centerX,
-      plotBottom + 58
-    );
+    ctx.fillText(`${rankLabel} · ${labelPts}đ`, centerX, plotBottom + 58);
   });
 
   // Footer
@@ -353,7 +356,12 @@ export async function buildSeasonFinaleCanvas(params: {
 
     ctx.fillStyle = team.teamColor;
     ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`${medal} #${team.rank} ${team.teamName}`, 92, y + 37);
+    const isChamp = team.rank === 1 && team.cumulativeEffectiveSteps > 0;
+    const rankTitle =
+      team.rank > 0
+        ? `${medal} #${team.rank} ${team.teamName}${isChamp ? ' · Wacom chân dẻo' : ''}`
+        : `— ${team.teamName}`;
+    ctx.fillText(rankTitle, 92, y + 37);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = isDark ? '#F2F4F8' : '#14161A';
@@ -368,21 +376,21 @@ export async function buildSeasonFinaleCanvas(params: {
   });
 
   y += 18;
-  // Golden Boot
+  // Chiếc giày vàng Wacom (Golden Boot)
   if (summary.goldenBoot) {
     ctx.fillStyle = isDark ? 'rgba(249,208,14,0.14)' : 'rgba(181,137,0,0.12)';
     drawRoundedRect(ctx, 68, y, W - 136, 68, 16);
     ctx.fill();
 
     ctx.fillStyle = isDark ? '#F9D00E' : '#8C6700';
-    ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+    ctx.font = '700 21px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(
-      `👟 GIÀY VÀNG: ${summary.goldenBoot.name} (${summary.goldenBoot.teamName})`,
+      `👟 CHIẾC GIÀY VÀNG WACOM: ${summary.goldenBoot.name} (${summary.goldenBoot.teamName})`,
       92,
       y + 42
     );
     ctx.textAlign = 'right';
-    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.font = '700 21px "JetBrains Mono", monospace';
     ctx.fillText(
       `${summary.goldenBoot.totalEffectiveSteps.toLocaleString('en-US')} bước`,
       W - 92,

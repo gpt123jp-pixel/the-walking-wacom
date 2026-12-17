@@ -23,7 +23,8 @@ import {
   useOnlineStatus,
 } from './components/PWAInstallButton';
 import { StepSubmissionPayload, TodayTab } from './components/TodayTab';
-import { MemberAvatar, WacomFiveConesLogo } from './components/WacomLogo';
+import { UserAvatar } from './components/UserAvatar';
+import { WacomFiveConesLogo } from './components/WacomLogo';
 import { TRANSLATIONS } from './i18n/translations';
 import {
   auth,
@@ -610,7 +611,7 @@ export default function App() {
   // Idempotent Scheduled Team Chart Snapshots at 21:00, 22:00 & 23:59 (GMT+7)
   const snapshotAttemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!authReady || !initialCloudLoaded || syncStatus !== 'live' || members.length === 0) {
+    if (!authReady || !initialCloudLoaded || syncStatus !== 'live' || playableMembers.length === 0) {
       return;
     }
     const activeSlot = getActiveChartSnapshotSlot(localTime.hour, localTime.minute);
@@ -1230,11 +1231,11 @@ export default function App() {
       return { rankMap, pctMap, top1Id };
     };
 
-    const prevRankSnap = buildDailyRankSnapshot(members);
-    const nextMembersSnapshot = members.map((m) => (m.id === updatedDraft.id ? updatedDraft : m));
+    const prevRankSnap = buildDailyRankSnapshot(playableMembers);
+    const nextMembersSnapshot = playableMembers.map((m) => (m.id === updatedDraft.id ? updatedDraft : m));
     const nextRankSnap = buildDailyRankSnapshot(nextMembersSnapshot);
     const frozenMemberIds = new Set(
-      members.filter((m) => isMemberFrozenOnDate(m, localTime.dateKey)).map((m) => m.id)
+      playableMembers.filter((m) => isMemberFrozenOnDate(m, localTime.dateKey)).map((m) => m.id)
     );
 
     try {
@@ -1728,6 +1729,9 @@ export default function App() {
           breakdown.totalTodayPts
         } PTS)`
       );
+      if (teamBattleLifecycle === 'live') {
+        refreshBattleLogs().catch(() => {});
+      }
     } catch (err) {
       showToast(
         err instanceof Error
@@ -1867,6 +1871,44 @@ export default function App() {
     []
   );
   const handleLoadMoreMoments = useCallback(() => setMomentsLimit((n) => n + 30), []);
+
+  // Referentially stable delegates for React.memo tab components (zero stale closures, zero wasted re-renders)
+  const latestTabHandlersRef = useRef({
+    handleSubmitSteps,
+    handleDeployShield,
+    handleCreateMoment,
+    handleToggleLike,
+  });
+  latestTabHandlersRef.current = {
+    handleSubmitSteps,
+    handleDeployShield,
+    handleCreateMoment,
+    handleToggleLike,
+  };
+
+  const stableSubmitSteps = useCallback(
+    (payload: StepSubmissionPayload) => latestTabHandlersRef.current.handleSubmitSteps(payload),
+    []
+  );
+  const stableDeployShield = useCallback(
+    (pairId: string, targetMemberId: string) =>
+      latestTabHandlersRef.current.handleDeployShield(pairId, targetMemberId),
+    []
+  );
+  const stableCreateMoment = useCallback(
+    (data: {
+      imageUrl: string;
+      imageSizeKB?: number;
+      caption: string;
+      location: string;
+      stepsTag: number;
+    }) => latestTabHandlersRef.current.handleCreateMoment(data),
+    []
+  );
+  const stableToggleLike = useCallback(
+    (momentId: string) => latestTabHandlersRef.current.handleToggleLike(momentId),
+    []
+  );
 
   const feedTeamBattleProps = useMemo(
     () => ({
@@ -2077,7 +2119,11 @@ export default function App() {
                   }`}
                   title="Hồ sơ cá nhân, đổi Avatar, liên kết Google & Đăng xuất"
                 >
-                  <MemberAvatar member={activeMember} size={26} />
+                  <UserAvatar
+                    user={activeMember}
+                    size="sm"
+                    showRing={Boolean(impersonatedMember)}
+                  />
                   <span className="text-xs font-semibold text-ink truncate">
                     {activeMember.name}
                   </span>
@@ -2109,7 +2155,12 @@ export default function App() {
         >
           <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
             <div className="font-semibold flex items-center gap-2 min-w-0">
-              <Shield className="w-4 h-4 shrink-0" />
+              <UserAvatar
+                user={impersonatedMember}
+                size="xs"
+                showRing
+                ringColor="#FFFFFF"
+              />
               <span className="truncate">
                 🛡️ Đang xem dưới quyền: <strong>{impersonatedMember.name}</strong> (Phiên Admin Alex vẫn đang hoạt động)
               </span>
@@ -2234,7 +2285,7 @@ export default function App() {
                 teamPassedCount={teamPassedCount}
                 teamTotalCount={teamTotalCount}
                 teamFrozenCount={teamFrozenCount}
-                onSubmitSteps={handleSubmitSteps}
+                onSubmitSteps={stableSubmitSteps}
                 onOpenTierModal={openTierModal}
                 onOpenFreezeModal={openFreezeModal}
                 onShare={handleOneTapShare}
@@ -2298,7 +2349,7 @@ export default function App() {
                   isoWeekLabel={localTime.isoWeekLabel}
                   theme={theme}
                   onSelectSeason={handleSelectSeason}
-                  onDeployShield={handleDeployShield}
+                  onDeployShield={stableDeployShield}
                   onToggleReaction={handleToggleActivityReaction}
                   onShare={handleOneTapShare}
                   teamBattle={feedTeamBattleProps}
@@ -2318,8 +2369,8 @@ export default function App() {
                   hasMoreMoments={moments.length >= momentsLimit}
                   theme={theme}
                   onLoadMoreMoments={handleLoadMoreMoments}
-                  onCreateMoment={handleCreateMoment}
-                  onToggleLike={handleToggleLike}
+                  onCreateMoment={stableCreateMoment}
+                  onToggleLike={stableToggleLike}
                   onToggleRsvp={handleToggleRsvp}
                   onShare={handleOneTapShare}
                 />

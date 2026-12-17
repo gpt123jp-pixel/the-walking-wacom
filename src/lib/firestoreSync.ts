@@ -1272,6 +1272,7 @@ export async function adminUpdateUserInFirestore(
       },
       { merge: true }
     );
+    invalidateFirestoreReadCaches(userId);
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, path);
     throw err;
@@ -1338,6 +1339,7 @@ export async function submitFreezeRequestInFirestore(params: {
         }): ${safeReason}`,
         createdAt: serverTimestamp(),
       } satisfies FirestoreActivityDoc);
+      invalidateFirestoreReadCaches(params.member.id);
       return { autoApproved: true, updatedFrozenDates: merged };
     } else {
       const reqItem: FreezeRequest = {

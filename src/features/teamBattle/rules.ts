@@ -583,15 +583,28 @@ export function computeBattleStandings(params: {
       return { teamId: t.id, teamEff };
     });
 
-    const hasAnyActivityOnDay = dayTotals.some((x) => x.teamEff > 0);
-    const sortedDay = [...dayTotals].sort((a, b) => b.teamEff - a.teamEff);
+    // Only teams with effectiveSteps > 0 earn daily rank points (0 steps = 0 points!)
+    // Tied teams with identical effectiveSteps > 0 share the same rank & points.
     const ptsForDate = new Map<string, number>();
+    dayTotals.forEach((x) => ptsForDate.set(x.teamId, 0));
 
-    sortedDay.forEach((row, idx) => {
-      // Only award daily rank points on days with recorded steps (avoid artificial 4-3-2-1 on empty future/test days)
-      const pts = hasAnyActivityOnDay ? rankPointsTable[Math.min(idx, rankPointsTable.length - 1)] ?? 1 : 0;
+    const activeDayTeams = dayTotals
+      .filter((x) => x.teamEff > 0)
+      .sort((a, b) => b.teamEff - a.teamEff);
+
+    let prevEff: number | null = null;
+    let tiedRankIdx = 0;
+    activeDayTeams.forEach((row, idx) => {
+      if (prevEff === null || row.teamEff < prevEff) {
+        tiedRankIdx = idx;
+        prevEff = row.teamEff;
+      }
+      const pts = rankPointsTable[Math.min(tiedRankIdx, rankPointsTable.length - 1)] ?? 1;
       ptsForDate.set(row.teamId, pts);
-      cumulativeRankPtsByTeam.set(row.teamId, (cumulativeRankPtsByTeam.get(row.teamId) ?? 0) + pts);
+      cumulativeRankPtsByTeam.set(
+        row.teamId,
+        (cumulativeRankPtsByTeam.get(row.teamId) ?? 0) + pts
+      );
     });
 
     dayRankPtsByDateAndTeam.set(dk, ptsForDate);
@@ -679,8 +692,38 @@ export function computeBattleStandings(params: {
           a.teamName.localeCompare(b.teamName)
     );
 
-    rawRows.forEach((r, idx) => {
-      r.rank = idx + 1;
+    // Assign competition ranks (1, 1, 3...) ONLY to teams with > 0 steps/points; 0-step teams stay unranked (rank = 0 -> "—")
+    let rankedCount = 0;
+    let currentRank = 0;
+    let prevPts: number | null = null;
+    let prevSteps: number | null = null;
+
+    rawRows.forEach((r) => {
+      const hasScore =
+        scopeDate === 'ALL'
+          ? r.cumulativeEffectiveSteps > 0 || r.cumulativeRankPoints > 0
+          : r.dayEffectiveSteps > 0;
+      if (!hasScore) {
+        r.rank = 0;
+        return;
+      }
+
+      rankedCount += 1;
+      const scorePts = scopeDate === 'ALL' ? r.cumulativeRankPoints : r.dayRankPoints;
+      const scoreSteps = scopeDate === 'ALL' ? r.cumulativeEffectiveSteps : r.dayEffectiveSteps;
+      const isTiedWithPrev =
+        prevPts !== null &&
+        prevSteps !== null &&
+        (scopeDate === 'ALL'
+          ? scorePts === prevPts && scoreSteps === prevSteps
+          : scoreSteps === prevSteps);
+
+      if (!isTiedWithPrev) {
+        currentRank = rankedCount;
+        prevPts = scorePts;
+        prevSteps = scoreSteps;
+      }
+      r.rank = currentRank;
     });
     return rawRows;
   };
@@ -736,14 +779,17 @@ export function computeBattleStandings(params: {
   }));
 
   // Season Finale Awards:
-  // 1) Golden Boot (👟 Giày Vàng): top effectiveSteps player on Champion Team (Rank 1)
+  // 1) Chiếc giày vàng Wacom (Golden Boot):
+  //    Same rule for BOTH Demo & Main Event: top cumulative effectiveSteps player on Champion Team (Wacom chân dẻo, Rank #1).
   let goldenBoot: BattleAwardWinner | null = null;
-  const championTeam = seasonStandings[0];
-  if (championTeam && championTeam.membersDescending[0]) {
+  const championTeam = seasonStandings.find(
+    (team) => team.rank === 1 && team.cumulativeEffectiveSteps > 0
+  );
+  if (championTeam && championTeam.membersDescending[0]?.effectiveSteps > 0) {
     const topChamp = championTeam.membersDescending[0];
     goldenBoot = {
       awardKey: 'golden_boot',
-      title: 'Giày Vàng (Golden Boot)',
+      title: 'Chiếc giày vàng Wacom',
       emoji: '👟',
       memberId: topChamp.memberId,
       name: topChamp.name,
@@ -759,19 +805,41 @@ export function computeBattleStandings(params: {
     };
   }
 
-  // 2) Gold / Silver / Bronze Backbone (🦴 Sống Lưng Vàng – Bạc – Đồng):
-  // Top scorer of each of Rank #2, #3, #4 teams, then sorted descending by individual total effectiveSteps!
-  const runnerUpTopScorers = seasonStandings
-    .slice(1, 4)
-    .map((team) => {
-      const top = team.membersDescending[0];
-      if (!top) return null;
-      return { team, top };
-    })
-    .filter((x): x is { team: BattleTeamStanding; top: BattleMemberScore } => Boolean(x));
+  // 2) Sống lưng Vàng – Bạc – Đồng Wacom:
+  //    - Demo (4 teams): Top 1 scorer from each of the 3 remaining teams (Rank #2, #3, #4),
+  //      then sorted descending by individual total effectiveSteps -> Vàng / Bạc / Đồng.
+  //    - Main Event (3 teams): ALL remaining members across the entire tournament (any team),
+  //      excluding ONLY the Golden Boot winner, sorted descending by individual total effectiveSteps -> Top 3 Vàng / Bạc / Đồng.
+  let backboneCandidates: Array<{ team: BattleTeamStanding; top: BattleMemberScore }> = [];
 
-  runnerUpTopScorers.sort(
-    (a, b) => b.top.effectiveSteps - a.top.effectiveSteps || b.top.rawSteps - a.top.rawSteps
+  if (stage === 'demo') {
+    backboneCandidates = seasonStandings
+      .filter((team) => team.teamId !== championTeam?.teamId && team.cumulativeEffectiveSteps > 0)
+      .slice(0, 3)
+      .map((team) => {
+        const top = team.membersDescending[0];
+        if (!top || top.effectiveSteps <= 0) return null;
+        return { team, top };
+      })
+      .filter((x): x is { team: BattleTeamStanding; top: BattleMemberScore } => Boolean(x));
+  } else {
+    // Main Event: pool all members from all teams excluding the Golden Boot winner
+    const pool: Array<{ team: BattleTeamStanding; top: BattleMemberScore }> = [];
+    for (const team of seasonStandings) {
+      for (const m of team.membersDescending) {
+        if (m.effectiveSteps <= 0) continue;
+        if (goldenBoot && m.memberId === goldenBoot.memberId) continue;
+        pool.push({ team, top: m });
+      }
+    }
+    backboneCandidates = pool;
+  }
+
+  backboneCandidates.sort(
+    (a, b) =>
+      b.top.effectiveSteps - a.top.effectiveSteps ||
+      b.top.rawSteps - a.top.rawSteps ||
+      a.top.name.localeCompare(b.top.name)
   );
 
   const backboneMeta: ReadonlyArray<{
@@ -779,30 +847,32 @@ export function computeBattleStandings(params: {
     title: string;
     emoji: string;
   }> = [
-    { key: 'backbone_gold', title: 'Sống Lưng Vàng', emoji: '🥇' },
-    { key: 'backbone_silver', title: 'Sống Lưng Bạc', emoji: '🥈' },
-    { key: 'backbone_bronze', title: 'Sống Lưng Đồng', emoji: '🥉' },
+    { key: 'backbone_gold', title: 'Sống lưng Vàng Wacom', emoji: '🥇' },
+    { key: 'backbone_silver', title: 'Sống lưng Bạc Wacom', emoji: '🥈' },
+    { key: 'backbone_bronze', title: 'Sống lưng Đồng Wacom', emoji: '🥉' },
   ];
 
-  const backboneAwards: BattleAwardWinner[] = runnerUpTopScorers.map((entry, idx) => {
-    const meta = backboneMeta[idx] || backboneMeta[2];
-    return {
-      awardKey: meta.key,
-      title: meta.title,
-      emoji: meta.emoji,
-      memberId: entry.top.memberId,
-      name: entry.top.name,
-      avatarUrl: entry.top.avatarUrl,
-      avatarColor: entry.top.avatarColor,
-      initials: entry.top.initials,
-      teamId: entry.team.teamId,
-      teamName: entry.team.teamName,
-      teamColor: entry.team.teamColor,
-      teamRank: entry.team.rank,
-      totalEffectiveSteps: entry.top.effectiveSteps,
-      totalRawSteps: entry.top.rawSteps,
-    };
-  });
+  const backboneAwards: BattleAwardWinner[] = backboneCandidates
+    .slice(0, 3)
+    .map((entry, idx) => {
+      const meta = backboneMeta[idx] || backboneMeta[2];
+      return {
+        awardKey: meta.key,
+        title: meta.title,
+        emoji: meta.emoji,
+        memberId: entry.top.memberId,
+        name: entry.top.name,
+        avatarUrl: entry.top.avatarUrl,
+        avatarColor: entry.top.avatarColor,
+        initials: entry.top.initials,
+        teamId: entry.team.teamId,
+        teamName: entry.team.teamName,
+        teamColor: entry.team.teamColor,
+        teamRank: entry.team.rank,
+        totalEffectiveSteps: entry.top.effectiveSteps,
+        totalRawSteps: entry.top.rawSteps,
+      };
+    });
 
   return {
     dayStandings,

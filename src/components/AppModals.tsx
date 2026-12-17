@@ -37,7 +37,7 @@ import {
 import { getMemberChartColor } from '../config/gameRules';
 import { PWAInstallButton } from './PWAInstallButton';
 import { WacomColorPicker } from './WacomColorPicker';
-import { MemberAvatar } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
 
 interface ModalShellProps {
   title: string;
@@ -181,7 +181,7 @@ export const ProfileModal: React.FC<{
         {/* Avatar & Basic Identity */}
         <div className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-surface-sub border border-line">
           <div className="flex items-center gap-3.5 min-w-0">
-            <MemberAvatar member={{ ...member, avatarUrl }} size={54} />
+            <UserAvatar user={{ ...member, avatarUrl }} size={54} showRing />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-base font-bold text-ink truncate">{member.name}</span>
@@ -796,6 +796,8 @@ export const WeeklyTierModal: React.FC<{
   const [errorMsg, setErrorMsg] = useState('');
   const avatarFileRef = useRef<HTMLInputElement>(null);
 
+  const frozenDatesKey = (member.frozenDates || []).join(',');
+
   // On-demand fetch of member's previous week average (excluding frozen days)
   useEffect(() => {
     let cancelled = false;
@@ -805,7 +807,7 @@ export const WeeklyTierModal: React.FC<{
       baseSteps: member.week1Capacity,
       currentIsoWeek: localTime.isoWeek,
       currentIsoYear: localTime.isoYear,
-      frozenDates: member.frozenDates,
+      frozenDates: frozenDatesKey ? frozenDatesKey.split(',') : [],
       joinedAtDate: member.joinedAtDate,
     })
       .then((res) => {
@@ -823,7 +825,7 @@ export const WeeklyTierModal: React.FC<{
   }, [
     member.id,
     member.week1Capacity,
-    member.frozenDates,
+    frozenDatesKey,
     member.joinedAtDate,
     localTime.isoWeek,
     localTime.isoYear,
@@ -962,7 +964,7 @@ export const WeeklyTierModal: React.FC<{
         {/* Avatar & Summary Row */}
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-line">
           <div className="flex items-center gap-3 min-w-0">
-            <MemberAvatar member={{ ...member, avatarUrl }} size={44} />
+            <UserAvatar user={{ ...member, avatarUrl }} size="lg" showRing />
             <div className="min-w-0">
               <div className="text-sm font-semibold text-ink truncate">{member.name}</div>
               <div className="text-xs text-ink-muted font-mono tabular-nums">

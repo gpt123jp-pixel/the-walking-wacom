@@ -14,6 +14,7 @@ import {
   Swords,
   UserPlus,
 } from 'lucide-react';
+import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
 import {
@@ -486,12 +487,21 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                   : 'bg-brand-amber/10 border-brand-amber/40'
               }`}
             >
-              <span className="font-semibold text-ink inline-flex items-center gap-1.5">
-                <span>{acc.name}</span>
-                <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green">
+              <span className="font-semibold text-ink inline-flex items-center gap-2 min-w-0">
+                <UserAvatar
+                  user={
+                    acc.matched ?? {
+                      name: acc.name,
+                      teamId: acc.teamId,
+                    }
+                  }
+                  size="sm"
+                />
+                <span className="truncate">{acc.name}</span>
+                <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green shrink-0">
                   Mới
                 </span>
-                <span className="text-ink-muted font-normal">
+                <span className="text-ink-muted font-normal shrink-0">
                   ({acc.teamId === 'team_1' ? 'Team 1' : 'Team 4'})
                 </span>
               </span>
@@ -747,11 +757,18 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                 key={m.id}
                 className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
               >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-ink truncate">{m.name}</div>
-                  <div className="text-[11px] font-mono text-ink-muted">
-                    Hôm nay: {m.todaySteps.toLocaleString('en-US')} bước gốc · Base:{' '}
-                    {m.week1Capacity.toLocaleString('en-US')}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <UserAvatar
+                    user={{ ...m, teamId: currentTeamId || undefined }}
+                    size="md"
+                    showRing={currentMult > 1}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-ink truncate">{m.name}</div>
+                    <div className="text-[11px] font-mono text-ink-muted truncate">
+                      Hôm nay: {m.todaySteps.toLocaleString('en-US')} bước gốc · Base:{' '}
+                      {m.week1Capacity.toLocaleString('en-US')}
+                    </div>
                   </div>
                 </div>
 

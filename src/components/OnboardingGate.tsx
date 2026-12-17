@@ -27,7 +27,8 @@ import {
 } from '../utils/deviceAuth';
 import { compressAvatarFile, TIER_CONFIGS, TIER_ORDER } from '../utils/scoring';
 import { PWAInstallButton } from './PWAInstallButton';
-import { MemberAvatar, WacomFiveConesLogo } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
+import { WacomFiveConesLogo } from './WacomLogo';
 import { isNewSeededRosterMember, isPureSystemAdmin } from '../features/teamBattle/rules';
 
 interface OnboardingGateProps {
@@ -505,7 +506,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                             }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <MemberAvatar member={m} size={34} />
+                              <UserAvatar user={m} size="md" showRing={selected} />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-sm font-semibold text-ink truncate">
@@ -550,9 +551,10 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
                     {selectedLoginMember && (
                       <div className="p-4 rounded-xl bg-surface-sub border border-line space-y-3">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold">
-                          <KeyRound className="w-4 h-4 text-brand-amber" />
-                          <span>
+                        <div className="flex items-center gap-2 text-xs font-semibold text-ink-gold min-w-0">
+                          <UserAvatar user={selectedLoginMember} size="sm" showRing />
+                          <KeyRound className="w-4 h-4 text-brand-amber shrink-0" />
+                          <span className="truncate">
                             {selectedLoginMember.pinHash
                               ? `Nhập Mã PIN 4 số của ${selectedLoginMember.name}`
                               : `Thiết lập Mã PIN 4 số lần đầu cho ${selectedLoginMember.name}`}

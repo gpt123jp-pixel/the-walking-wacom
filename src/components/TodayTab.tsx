@@ -52,7 +52,8 @@ import {
   TIER_CONFIGS,
 } from '../utils/scoring';
 import { MidnightCountdown } from './MidnightCountdown';
-import { MemberAvatar, ResilientImage } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
+import { ResilientImage } from './WacomLogo';
 import { TeamBattleCountdownBanner } from '../features/teamBattle/TeamBattleCountdownBanner';
 import { getBattleBackfillRule } from '../features/teamBattle/rules';
 import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
@@ -167,9 +168,20 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     setSelectedLogDay('today');
   }, [member.id]);
 
-  // Sync today's saved cloud proof/steps only when viewing "today"
+  const lastCloudSyncKeyRef = useRef<string>('');
+
+  // Sync today's saved cloud proof/steps only when viewing "today" AND either cloud data changed or no fresh scan is active
   useEffect(() => {
     if (selectedLogDay !== 'today') return;
+    const syncKey = `${member.id}|${member.todaySteps}|${member.todayProofImage ?? ''}|${
+      member.todayProofSizeKB ?? ''
+    }|${member.todayOcrDateStatus ?? ''}|${member.todayOcrDateText ?? ''}|${localTime.dateKey}`;
+    const cloudChanged = syncKey !== lastCloudSyncKeyRef.current;
+    // Never wipe a freshly scanned photo/OCR result when AI auto-switches selectedLogDay from 'yesterday' -> 'today'
+    if (!cloudChanged && (pendingRawFileRef.current || pendingAiDataUrlRef.current || ocrDetectedSteps !== null)) {
+      return;
+    }
+    lastCloudSyncKeyRef.current = syncKey;
     setStepsInput(String(member.todaySteps || ''));
     setProofPreview(member.todayProofImage);
     setProofSizeKB(member.todayProofSizeKB);
@@ -201,6 +213,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     member.todayOcrDateText,
     selectedLogDay,
     localTime.dateKey,
+    ocrDetectedSteps,
   ]);
 
   // Lock Yesterday tab on Final Day of Team Battle (26/12 or 20/01)
@@ -546,7 +559,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
             {/* Member & Slogan Quiet Metadata Row */}
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-line">
               <div className="flex items-start gap-3 min-w-0">
-                <MemberAvatar member={member} size={42} />
+                <UserAvatar user={member} size="lg" showRing />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h2 className="text-base font-semibold text-ink truncate">

@@ -14,7 +14,7 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
-import { MemberAvatar } from '../../components/WacomLogo';
+import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member, SharePayload, ThemeMode } from '../../types/wacom';
 import { formatDateKeyDM } from '../../utils/scoring';
@@ -75,6 +75,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
     const [hoveredSegment, setHoveredSegment] = useState<BattleMemberScore | null>(null);
 
     const activeTooltipSegment = hoveredSegment ?? selectedSegment;
+    const memberById = useMemo(
+      () => new Map(members.map((m) => [m.id, m])),
+      [members]
+    );
 
     const stageBounds = useMemo(
       () => getStageDateBounds(config, viewStage),
@@ -275,17 +279,18 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                             key={`${team.id}_${canonicalName}`}
                             className="py-2.5 flex items-center justify-between gap-3"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {matched ? (
-                                <MemberAvatar member={matched} size={32} />
-                              ) : (
-                                <div
-                                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
-                                  style={{ backgroundColor: team.color }}
-                                >
-                                  {canonicalName.slice(0, 2).toUpperCase()}
-                                </div>
-                              )}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <UserAvatar
+                                user={
+                                  matched ?? {
+                                    name: canonicalName,
+                                    teamColor: team.color,
+                                  }
+                                }
+                                size="md"
+                                showRing={isMe}
+                                ringColor={team.color}
+                              />
                               <div className="min-w-0">
                                 <div className="text-sm font-semibold text-ink truncate">
                                   {matched ? matched.name : canonicalName}
@@ -529,12 +534,21 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
           <div className="min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-sub border border-line flex flex-wrap items-center justify-between gap-2 text-xs">
             {activeTooltipSegment ? (
               <>
-                <div className="flex items-center gap-2 font-semibold text-ink">
-                  <span
-                    className="w-3 h-3 rounded-sm shrink-0"
-                    style={{ backgroundColor: activeTooltipSegment.segmentColor }}
+                <div className="flex items-center gap-2 font-semibold text-ink min-w-0">
+                  <UserAvatar
+                    user={
+                      memberById.get(activeTooltipSegment.memberId) ?? {
+                        id: activeTooltipSegment.memberId,
+                        name: activeTooltipSegment.name,
+                        avatarUrl: activeTooltipSegment.avatarUrl,
+                        segmentColor: activeTooltipSegment.segmentColor,
+                      }
+                    }
+                    size="sm"
+                    showRing
+                    ringColor={activeTooltipSegment.segmentColor}
                   />
-                  <span>
+                  <span className="truncate">
                     {activeTooltipSegment.name} ({activeTooltipSegment.teamName}):{' '}
                     <strong className="font-mono text-ink-gold">
                       {activeTooltipSegment.effectiveSteps.toLocaleString('en-US')} bước
@@ -591,7 +605,15 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         <Lock className="w-5 h-5 text-brand-amber mb-1" />
                         <span className="text-xs font-bold text-ink-gold">🔒 Ẩn</span>
                         <span className="text-[11px] font-mono text-ink-muted mt-0.5">
-                          {team.cumulativeRankPoints}đ hạng
+                          {(effectiveSelectedDate === 'ALL'
+                            ? team.cumulativeRankPoints
+                            : team.dayRankPoints) > 0
+                            ? `${
+                                effectiveSelectedDate === 'ALL'
+                                  ? team.cumulativeRankPoints
+                                  : team.dayRankPoints
+                              }đ hạng`
+                            : '0đ · Chờ cập nhật'}
                         </span>
                       </div>
                     ) : chartMode === 'stacked' && val > 0 ? (
@@ -658,6 +680,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
             >
               {activeStandings.map((team) => {
                 const isMyTeam = team.teamId === viewerTeam?.id;
+                const scopePts =
+                  effectiveSelectedDate === 'ALL'
+                    ? team.cumulativeRankPoints
+                    : team.dayRankPoints;
                 return (
                   <div key={team.teamId} className="text-center min-w-0">
                     <div
@@ -668,10 +694,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       {isMyTeam ? ' ★' : ''}
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-ink-muted">
-                      #{team.rank} · {team.cumulativeRankPoints}đ
-                      {effectiveSelectedDate !== 'ALL' && team.dayRankPoints > 0
-                        ? ` (+${team.dayRankPoints}đ)`
-                        : ''}
+                      {team.rank > 0 ? `#${team.rank}` : '—'} · {scopePts}đ
                     </div>
                   </div>
                 );
@@ -683,21 +706,42 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
         {/* Detailed Standings & Per-Team Breakdown */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 bg-surface-card border border-line rounded-2xl p-4 sm:p-5 space-y-3">
-            <h3 className="text-base font-bold text-ink flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-brand-amber" />
-              <span>Bảng Xếp Hạng Đội ({viewStage === 'demo' ? '4đ – 3đ – 2đ – 1đ' : '4đ – 2đ – 1đ'})</span>
-            </h3>
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-ink flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-brand-amber shrink-0" />
+                <span>
+                  Bảng Xếp Hạng Đội ({viewStage === 'demo' ? '4đ – 3đ – 2đ – 1đ' : '4đ – 2đ – 1đ'})
+                </span>
+              </h3>
+              <p className="text-xs text-ink-muted leading-relaxed">
+                Điểm xếp hạng ngày sẽ tự động cập nhật theo thời gian thực khi các đội có bước chân
+                (0 bước = 0 điểm) và chốt sổ chính thức sau 18:00 ngày kế tiếp.
+              </p>
+            </div>
             <div className="divide-y divide-line">
               {activeStandings.map((team) => {
                 const isHidden =
                   fogActive && !canSeeThroughFog && team.teamId !== viewerTeam?.id;
                 const isMyTeam = team.teamId === viewerTeam?.id;
+                const displaySteps =
+                  effectiveSelectedDate === 'ALL'
+                    ? team.cumulativeEffectiveSteps
+                    : team.dayEffectiveSteps;
+                const displayPoints =
+                  effectiveSelectedDate === 'ALL'
+                    ? team.cumulativeRankPoints
+                    : team.dayRankPoints;
+                const isWaitingForSteps = displaySteps === 0 && displayPoints === 0;
                 return (
                   <div key={team.teamId} className="py-3 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono font-bold text-sm text-ink-gold w-6 shrink-0">
-                          #{team.rank}
+                        <span
+                          className={`font-mono font-bold text-sm w-6 shrink-0 ${
+                            team.rank > 0 ? 'text-ink-gold' : 'text-ink-faint'
+                          }`}
+                        >
+                          {team.rank > 0 ? `#${team.rank}` : '—'}
                         </span>
                         <span
                           className="w-3 h-3 rounded-sm shrink-0"
@@ -713,16 +757,20 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         </span>
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <div className="text-sm font-bold text-ink">
-                          {team.cumulativeRankPoints} điểm
+                        <div className="text-sm font-bold text-ink flex items-center justify-end gap-1.5 flex-wrap">
+                          <span className={isWaitingForSteps ? 'text-ink-muted' : 'text-ink'}>
+                            {displayPoints} điểm
+                          </span>
+                          {isWaitingForSteps && (
+                            <span className="text-[11px] font-sans font-normal text-ink-muted">
+                              — Chờ cập nhật
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-ink-muted">
                           {isHidden
                             ? '🔒 Bước quy đổi đang ẩn'
-                            : `${(effectiveSelectedDate === 'ALL'
-                                ? team.cumulativeEffectiveSteps
-                                : team.dayEffectiveSteps
-                              ).toLocaleString('en-US')} bước`}
+                            : `${displaySteps.toLocaleString('en-US')} bước`}
                         </div>
                       </div>
                     </div>
@@ -735,10 +783,18 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                             key={m.memberId}
                             className="flex items-center justify-between gap-2 text-xs py-1"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                style={{ backgroundColor: m.segmentColor }}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <UserAvatar
+                                user={
+                                  memberById.get(m.memberId) ?? {
+                                    id: m.memberId,
+                                    name: m.name,
+                                    avatarUrl: m.avatarUrl,
+                                    segmentColor: m.segmentColor,
+                                  }
+                                }
+                                size="xs"
+                                ringColor={m.segmentColor}
                               />
                               <span className="text-ink-body font-medium truncate">{m.name}</span>
                               {m.multiplier > 1 && (
@@ -760,7 +816,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
             </div>
           </div>
 
-          {/* Season Awards Preview (Golden Boot & Gold/Silver/Bronze Backbone) */}
+          {/* Season Awards Preview (Wacom chân dẻo, Chiếc giày vàng Wacom, Sống lưng Vàng – Bạc – Đồng Wacom) */}
           <div className="lg:col-span-5 bg-surface-card border border-line rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-bold text-ink flex items-center gap-2">
@@ -777,24 +833,72 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                   <span>Ẩn tạm thời trong ngày Sương mù</span>
                 </div>
                 <p className="leading-relaxed">
-                  Ứng viên <strong>👟 Giày Vàng</strong> và bộ 3{' '}
-                  <strong>🦴 Sống Lưng Vàng – Bạc – Đồng</strong> sẽ hiển thị công khai vào các ngày mở khóa ({unlockDaysList.join(', ')}) và chốt chính thức lúc 06:00 AM sáng hôm sau khi kết thúc mùa giải.
+                  Ứng viên <strong>🏆 Wacom chân dẻo</strong>,{' '}
+                  <strong>👟 Chiếc giày vàng Wacom</strong> và bộ 3{' '}
+                  <strong>🦴 Sống lưng Vàng – Bạc – Đồng Wacom</strong> sẽ hiển thị công khai vào các ngày mở khóa ({unlockDaysList.join(', ')}) và chốt chính thức lúc 06:00 AM sáng hôm sau khi kết thúc mùa giải.
                 </p>
               </div>
             ) : (
               <div className="space-y-3">
-                {/* Golden Boot */}
+                {/* Champion Team: Wacom chân dẻo */}
+                {(() => {
+                  const championTeam = battleMetrics.seasonSummary.standings.find(
+                    (t) => t.rank === 1 && t.cumulativeEffectiveSteps > 0
+                  );
+                  return (
+                    <div className="p-3.5 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 space-y-1">
+                      <div className="text-xs font-semibold text-brand-cyan">
+                        🏆 Ứng viên Wacom chân dẻo (Vô Địch Đồng Đội)
+                      </div>
+                      {championTeam ? (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3 h-3 rounded-sm shrink-0"
+                              style={{ backgroundColor: championTeam.teamColor }}
+                            />
+                            <span className="text-sm font-bold text-ink truncate">
+                              {championTeam.teamName}
+                            </span>
+                          </div>
+                          <span className="font-mono font-bold text-xs text-ink-gold tabular-nums shrink-0">
+                            {championTeam.cumulativeRankPoints}đ ·{' '}
+                            {championTeam.cumulativeEffectiveSteps.toLocaleString('en-US')}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-ink-muted">Chưa có dữ liệu bước chân</div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Golden Boot: Chiếc giày vàng Wacom */}
                 <div className="p-3.5 rounded-xl bg-brand-amber/10 border border-brand-amber/35 space-y-1">
                   <div className="text-xs font-semibold text-brand-amber">
-                    👟 Ứng viên Giày Vàng (Đội Hạng 1)
+                    👟 Chiếc giày vàng Wacom (Golden Boot · Đội Vô Địch)
                   </div>
                   {battleMetrics.seasonSummary.goldenBoot ? (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-ink">
-                        {battleMetrics.seasonSummary.goldenBoot.name} (
-                        {battleMetrics.seasonSummary.goldenBoot.teamName})
-                      </span>
-                      <span className="font-mono font-bold text-sm text-ink-gold tabular-nums">
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <UserAvatar
+                          user={
+                            memberById.get(battleMetrics.seasonSummary.goldenBoot.memberId) ?? {
+                              id: battleMetrics.seasonSummary.goldenBoot.memberId,
+                              name: battleMetrics.seasonSummary.goldenBoot.name,
+                              teamColor: battleMetrics.seasonSummary.goldenBoot.teamColor,
+                            }
+                          }
+                          size="sm"
+                          showRing
+                          ringColor="#F9D00E"
+                        />
+                        <span className="text-sm font-bold text-ink truncate">
+                          {battleMetrics.seasonSummary.goldenBoot.name} (
+                          {battleMetrics.seasonSummary.goldenBoot.teamName})
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold text-sm text-ink-gold tabular-nums shrink-0">
                         {battleMetrics.seasonSummary.goldenBoot.totalEffectiveSteps.toLocaleString(
                           'en-US'
                         )}
@@ -805,10 +909,17 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                   )}
                 </div>
 
-                {/* Backbone Trio */}
+                {/* Backbone Trio: Sống lưng Vàng – Bạc – Đồng Wacom */}
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-ink-muted">
-                    🦴 Bộ 3 Sống Lưng Vàng – Bạc – Đồng (Top 1 mỗi đội Hạng 2, 3, 4)
+                  <div>
+                    <div className="text-xs font-semibold text-ink">
+                      🦴 Sống lưng Vàng – Bạc – Đồng Wacom
+                    </div>
+                    <div className="text-[11px] text-ink-muted">
+                      {viewStage === 'demo'
+                        ? 'Demo (4 đội): Top 1 mỗi đội Hạng #2, #3, #4 xếp hạng cá nhân'
+                        : 'Main Event (3 đội): Top 3 toàn giải còn lại (trừ Chiếc giày vàng Wacom)'}
+                    </div>
                   </div>
                   {battleMetrics.seasonSummary.backboneAwards.length === 0 ? (
                     <div className="text-xs text-ink-muted">Chưa có dữ liệu bước chân</div>
@@ -818,12 +929,25 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         key={award.awardKey}
                         className="p-3 rounded-xl bg-surface-sub border border-line flex items-center justify-between gap-2 text-xs"
                       >
-                        <div className="min-w-0">
-                          <div className="font-bold text-ink truncate">
-                            {award.emoji} {award.title}: {award.name}
-                          </div>
-                          <div className="text-ink-muted">
-                            {award.teamName} (Hạng #{award.teamRank})
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserAvatar
+                            user={
+                              memberById.get(award.memberId) ?? {
+                                id: award.memberId,
+                                name: award.name,
+                                teamColor: award.teamColor,
+                              }
+                            }
+                            size="sm"
+                            ringColor={award.teamColor}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-ink truncate">
+                              {award.emoji} {award.title}: {award.name}
+                            </div>
+                            <div className="text-ink-muted truncate">
+                              {award.teamName} (Hạng #{award.teamRank})
+                            </div>
                           </div>
                         </div>
                         <span className="font-mono font-bold text-ink tabular-nums shrink-0">

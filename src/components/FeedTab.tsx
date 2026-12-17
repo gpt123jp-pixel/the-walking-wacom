@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Flame,
   Heart,
+  Lock,
   Share2,
   Shield,
   ShieldCheck,
@@ -55,10 +56,12 @@ import {
 } from '../utils/scoring';
 import { MidnightCountdown } from './MidnightCountdown';
 import { SpecialEventArena } from './SpecialEventArena';
+import { UserAvatar } from './UserAvatar';
 import { MemberAvatar, ResilientImage } from './WacomLogo';
 import { FeedBattleHighlights } from '../features/teamBattle/FeedBattleHighlights';
 import {
   findMemberBattleTeam,
+  isFogUnlockedForDate,
   isPureSystemAdmin,
   resolveActiveBattleStage,
 } from '../features/teamBattle/rules';
@@ -134,21 +137,57 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     [rawMembers]
   );
 
-  // Scope 23:59 Team Battle internal nightly snapshot cards strictly to viewer's own team (unless pure system Admin)
-  const viewerBattleTeamId = useMemo(() => {
-    if (!teamBattle) return null;
-    const stage = resolveActiveBattleStage(teamBattle.config, todayDateKey);
-    return findMemberBattleTeam(teamBattle.config, stage, members, activeMember.id)?.id ?? null;
-  }, [teamBattle, todayDateKey, members, activeMember.id]);
+  // Team Battle Fog of War permissions:
+  // - Live Event + dedicated Admin (`canSeeThroughFog`): full X-Ray visibility + Admin badge
+  // - Live Event + regular players (including Alex): lock global group bar chart & scope 21:00/22:00/23:59 reports to own team (unless public unlock day)
+  // - Event ended or Web 1.00 / Coming Soon: automatically unlocked for everyone
+  const isBattleLive = teamBattle?.lifecycle === 'live';
+  const isAdminFogBypass = Boolean(teamBattle?.canSeeThroughFog);
+  const isGroupChartLockedByFog = Boolean(isBattleLive && !isAdminFogBypass);
 
+  const activeBattleStage = useMemo(
+    () => (teamBattle ? resolveActiveBattleStage(teamBattle.config, todayDateKey) : null),
+    [teamBattle, todayDateKey]
+  );
+
+  const viewerBattleTeam = useMemo(() => {
+    if (!teamBattle || !activeBattleStage) return null;
+    return findMemberBattleTeam(teamBattle.config, activeBattleStage, members, activeMember.id);
+  }, [teamBattle, activeBattleStage, members, activeMember.id]);
+
+  const viewerBattleTeamId = viewerBattleTeam?.id ?? null;
+
+  const viewerBattleTeamMemberIds = useMemo(() => {
+    if (!viewerBattleTeam) return null;
+    return new Set(viewerBattleTeam.resolvedMembers.map((m) => m.id));
+  }, [viewerBattleTeam]);
+
+  const viewerBattleTeamMemberNames = useMemo(() => {
+    if (!viewerBattleTeam) return null;
+    return new Set(viewerBattleTeam.resolvedMembers.map((m) => m.name.trim().toLowerCase()));
+  }, [viewerBattleTeam]);
+
+  // Scope 23:59 Team Battle internal nightly snapshot cards strictly to viewer's own team (unless pure system Admin or public unlock day)
   const visibleActivities = useMemo(() => {
     return activities.filter((act) => {
       if (!act.id.startsWith('tb_nightly_')) return true;
-      if (teamBattle?.canSeeThroughFog) return true;
+      if (!isBattleLive || isAdminFogBypass) return true;
+      if (teamBattle && activeBattleStage) {
+        const snapDate = act.snapshotDate || todayDateKey;
+        if (isFogUnlockedForDate(teamBattle.config, activeBattleStage, snapDate)) return true;
+      }
       if (!viewerBattleTeamId) return false;
       return act.targetMemberId === viewerBattleTeamId || act.id.endsWith(`_${viewerBattleTeamId}`);
     });
-  }, [activities, teamBattle?.canSeeThroughFog, viewerBattleTeamId]);
+  }, [
+    activities,
+    isBattleLive,
+    isAdminFogBypass,
+    teamBattle,
+    activeBattleStage,
+    todayDateKey,
+    viewerBattleTeamId,
+  ]);
 
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | TierId | SquadId>('all');
   const [hoveredBarId, setHoveredBarId] = useState<string | null>(null);
@@ -205,8 +244,9 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     };
   }, [teamTimeframe, viewWeek, viewMonth, viewYear, todayDateKey]);
 
-  // Lazy-load multi-day team logs when switching to Tuần / Tháng / Năm
+  // Lazy-load multi-day team logs when switching to Tuần / Tháng / Năm (skipped while Fog of War locks the chart)
   useEffect(() => {
+    if (isGroupChartLockedByFog) return;
     if (teamTimeframe === 'day') return;
     if (rangeLogsCache[activeRangeMeta.cacheKey]) return;
     let cancelled = false;
@@ -227,7 +267,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [teamTimeframe, activeRangeMeta, rangeLogsCache]);
+  }, [isGroupChartLockedByFog, teamTimeframe, activeRangeMeta, rangeLogsCache]);
 
   const handleStepTeamRange = (delta: -1 | 1) => {
     setPinnedBarId(null);
@@ -404,7 +444,9 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
   }, [members]);
 
   // Compute multi-timeframe team comparison dataset (Ngày / Tuần / Tháng / Năm)
+  // Short-circuits to empty array while Fog of War locks the group chart during Live Event
   const teamChartItems = useMemo(() => {
+    if (isGroupChartLockedByFog) return [];
     if (teamTimeframe === 'day') {
       return [...enrichedMembers]
         .sort((a, b) => {
@@ -513,6 +555,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     });
     return rows;
   }, [
+    isGroupChartLockedByFog,
     teamTimeframe,
     enrichedMembers,
     rankByMemberId,
@@ -523,12 +566,16 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     isoYear,
   ]);
 
-  const maxChartVal =
-    teamTimeframe === 'day'
-      ? Math.max(120, ...teamChartItems.map((e) => e.barValue))
-      : Math.max(1, ...teamChartItems.map((e) => e.barValue));
-  const effectiveMaxVal = Math.round(maxChartVal * 1.15);
-  const totalTeamStepsInRange = teamChartItems.reduce((sum, item) => sum + item.steps, 0);
+  const { effectiveMaxVal, totalTeamStepsInRange } = useMemo(() => {
+    const maxVal =
+      teamTimeframe === 'day'
+        ? Math.max(120, ...teamChartItems.map((e) => e.barValue))
+        : Math.max(1, ...teamChartItems.map((e) => e.barValue));
+    return {
+      effectiveMaxVal: Math.round(maxVal * 1.15),
+      totalTeamStepsInRange: teamChartItems.reduce((sum, item) => sum + item.steps, 0),
+    };
+  }, [teamTimeframe, teamChartItems]);
 
   const formatRelativeTime = (iso: string) => {
     const mins = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -622,25 +669,70 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
         onShare={onShare}
       />
 
-      {/* Part 3: Multi-Timeframe Team Comparison Bar Chart (Ngày | Tuần | Tháng | Năm) */}
-      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-line">
-          <div>
-            <h2 className="text-base font-semibold text-ink">{t.feed.teamOverview}</h2>
-            <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
-              {teamTimeframe === 'day' ? (
-                <>
-                  {t.feed.resetMidnightNote} · {t.weather.resetIn}{' '}
-                  <MidnightCountdown timezone={weather.timezone} />
-                </>
-              ) : (
-                <>
-                  So sánh toàn đội · {activeRangeMeta.title}
-                  {loadingRangeLogs ? ' · Đang tải...' : ''}
-                </>
-              )}
-            </p>
+      {/* Part 3: Multi-Timeframe Team Comparison Bar Chart (Locked by Fog of War for regular users during Live Event) */}
+      {isGroupChartLockedByFog ? (
+        <section className="relative overflow-hidden bg-surface-card border border-brand-amber/40 rounded-2xl p-5 sm:p-6">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-12 -right-12 w-48 h-48 rounded-full bg-brand-amber/10 blur-3xl"
+          />
+          <div className="relative flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="w-11 h-11 rounded-xl bg-brand-amber/15 border border-brand-amber/35 flex items-center justify-center text-brand-amber shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-2.5">
+              <h2 className="text-base sm:text-lg font-bold text-ink">
+                🔒 Biểu đồ tổng quan toàn hội đang tạm khóa trong Event
+              </h2>
+              <p className="text-xs sm:text-sm text-ink-body leading-relaxed">
+                Để đảm bảo luật Sương mù chiến thuật (Fog of War) công bằng cho giải đấu Team
+                Battle, bảng so sánh trực tiếp toàn bộ thành viên tạm thời ẩn với người chơi. Các
+                đội sẽ chỉ nhìn thấy dữ liệu đối thủ vào các ngày mở khóa công khai (chu kỳ 3
+                ngày/lần).
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-3">
+                {teamBattle?.onOpenBattleTab && (
+                  <button
+                    type="button"
+                    onClick={teamBattle.onOpenBattleTab}
+                    className="min-h-[42px] px-4 rounded-xl bg-brand-amber hover:brightness-105 text-[#14161A] font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
+                  >
+                    <span>⚔️ Xem đấu trường Team Battle</span>
+                  </button>
+                )}
+                <span className="text-[11px] font-mono text-ink-muted">
+                  Tự động mở lại ngay khi Event kết thúc!
+                </span>
+              </div>
+            </div>
           </div>
+        </section>
+      ) : (
+        <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-line">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-semibold text-ink">{t.feed.teamOverview}</h2>
+                {isBattleLive && isAdminFogBypass && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-brand-amber/15 border border-brand-amber/40 text-[11px] font-semibold text-brand-amber whitespace-nowrap">
+                    🛡️ Chế độ Admin (Xuyên Sương mù)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-ink-muted mt-0.5 font-mono tabular-nums">
+                {teamTimeframe === 'day' ? (
+                  <>
+                    {t.feed.resetMidnightNote} · {t.weather.resetIn}{' '}
+                    <MidnightCountdown timezone={weather.timezone} />
+                  </>
+                ) : (
+                  <>
+                    So sánh toàn đội · {activeRangeMeta.title}
+                    {loadingRangeLogs ? ' · Đang tải...' : ''}
+                  </>
+                )}
+              </p>
+            </div>
           <div className="flex items-center gap-2 flex-wrap">
             {/* 4-Timeframe Switcher */}
             <div className="inline-flex items-center p-1 rounded-xl bg-surface-sub border border-line">
@@ -818,9 +910,12 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                         className={`absolute bottom-[calc(100%+8px)] ${tooltipAlignClass} z-30 w-56 pointer-events-none rounded-xl bg-surface-card border border-line-strong shadow-xl px-3 py-2.5 text-left`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-ink truncate">
-                            {member.name}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <UserAvatar user={member} size="sm" showRing />
+                            <span className="text-xs font-bold text-ink truncate">
+                              {member.name}
+                            </span>
+                          </div>
                           <span className="text-[11px] font-mono font-bold text-brand-amber shrink-0">
                             Hạng #{item.rank}
                           </span>
@@ -908,8 +1003,13 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                 return (
                   <div
                     key={`${member.id}-label`}
-                    className="flex-1 min-w-[40px] flex flex-col items-center"
+                    className="flex-1 min-w-[40px] flex flex-col items-center gap-1"
                   >
+                    <UserAvatar
+                      user={member}
+                      size="xs"
+                      showRing={isMe || isSelected}
+                    />
                     <span
                       className={`text-[11px] truncate max-w-[46px] text-center pb-0.5 ${
                         isSelected
@@ -932,6 +1032,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
           Mỗi cột hiển thị đúng màu Wacom riêng của thành viên · Chạm hoặc rê chuột để xem số bước, số ngày PASS, PTS &amp; thứ hạng.
         </p>
       </section>
+      )}
 
       {/* 3-Season Roadmap Switcher + Interactive Season Module */}
       <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
@@ -1078,13 +1179,27 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                         <div style={{ color: pair.accent }} className="text-xs font-semibold">
                           {pair.name}
                         </div>
-                        <div className="mt-1 flex items-center gap-2 text-sm text-ink truncate">
-                          <span className={aPassed ? 'text-brand-green' : 'text-ink-body'}>
-                            {mA.name}
+                        <div className="mt-1 flex items-center gap-1.5 text-sm text-ink flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <UserAvatar user={mA} size="xs" />
+                            <span
+                              className={`truncate ${
+                                aPassed ? 'text-brand-green' : 'text-ink-body'
+                              }`}
+                            >
+                              {mA.name}
+                            </span>
                           </span>
                           <span className="text-ink-faint">&amp;</span>
-                          <span className={bPassed ? 'text-brand-green' : 'text-brand-magenta'}>
-                            {mB.name}
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <UserAvatar user={mB} size="xs" />
+                            <span
+                              className={`truncate ${
+                                bPassed ? 'text-brand-green' : 'text-brand-magenta'
+                              }`}
+                            >
+                              {mB.name}
+                            </span>
                           </span>
                         </div>
                         <div className="mt-0.5 text-xs text-ink-muted font-mono tabular-nums">
@@ -1372,17 +1487,60 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                         badgeClass: 'text-brand-cyan',
                       };
 
-                const headline =
-                  act.banterTexts?.[language] ||
-                  act.banterTexts?.VN ||
-                  act.message ||
-                  '';
-                const bars = act.snapshotBars || [];
-                const maxPct = Math.max(120, ...bars.map((b) => b.pct));
-                const passedCnt = act.passedCount ?? bars.filter((b) => b.passed).length;
-                const totalCnt = act.totalCount ?? bars.filter((b) => !b.frozen).length;
+                const isTeamBattleNightly = act.id.startsWith('tb_nightly_');
+                const snapshotDate = act.snapshotDate || todayDateKey;
+                const isSnapshotFogRevealed =
+                  !isBattleLive ||
+                  isAdminFogBypass ||
+                  Boolean(
+                    teamBattle &&
+                      activeBattleStage &&
+                      isFogUnlockedForDate(teamBattle.config, activeBattleStage, snapshotDate)
+                  );
+                const isSnapshotScopedToOwnTeam = Boolean(
+                  !isTeamBattleNightly && isBattleLive && !isSnapshotFogRevealed
+                );
+
+                const rawBars = act.snapshotBars || [];
+                const bars = isSnapshotScopedToOwnTeam
+                  ? viewerBattleTeamMemberIds
+                    ? rawBars.filter((b) => viewerBattleTeamMemberIds.has(b.memberId))
+                    : []
+                  : rawBars;
+
+                const maxPct = isTeamBattleNightly
+                  ? Math.max(40, ...bars.map((b) => b.pct))
+                  : Math.max(120, ...bars.map((b) => b.pct));
+                const passedCnt = isSnapshotScopedToOwnTeam
+                  ? bars.filter((b) => b.passed).length
+                  : act.passedCount ?? bars.filter((b) => b.passed).length;
+                const totalCnt = isSnapshotScopedToOwnTeam
+                  ? bars.filter((b) => !b.frozen).length
+                  : act.totalCount ?? bars.filter((b) => !b.frozen).length;
                 const passRatePct = totalCnt > 0 ? Math.round((passedCnt / totalCnt) * 100) : 0;
-                const missingNames = act.missingMemberNames || [];
+
+                const missingNames = isSnapshotScopedToOwnTeam
+                  ? viewerBattleTeamMemberNames
+                    ? (act.missingMemberNames || []).filter((name) =>
+                        viewerBattleTeamMemberNames.has(name.trim().toLowerCase())
+                      )
+                    : []
+                  : act.missingMemberNames || [];
+
+                const showTeamBonusBadge = Boolean(
+                  !isTeamBattleNightly && !isSnapshotScopedToOwnTeam && act.teamBonusUnlocked
+                );
+
+                const headline = isTeamBattleNightly
+                  ? act.message || ''
+                  : isSnapshotScopedToOwnTeam
+                  ? viewerBattleTeam
+                    ? `Chế độ Sương mù · Báo cáo nội bộ ${viewerBattleTeam.name}: ${passedCnt}/${totalCnt} thành viên PASS (${passRatePct}%). Dữ liệu đội đối thủ đang ẩn theo luật Fog of War.`
+                    : 'Chế độ Sương mù · Tài khoản chưa được xếp đội nên tạm ẩn biểu đồ tổng hợp trong thời gian Event.'
+                  : act.banterTexts?.[language] ||
+                    act.banterTexts?.VN ||
+                    act.message ||
+                    '';
 
                 const handleShareSnapshot = async () => {
                   const snapshotMembers = bars.map((b) => {
@@ -1405,6 +1563,10 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     };
                   });
                   const frozenCnt = bars.filter((b) => b.frozen).length;
+                  const scopeSuffix =
+                    (isSnapshotScopedToOwnTeam || isTeamBattleNightly) && viewerBattleTeam
+                      ? ` · ${viewerBattleTeam.name}`
+                      : '';
                   const { buildTeamOverviewCanvas } = await import('../utils/shareOneTap');
                   const canvas = await buildTeamOverviewCanvas({
                     members: snapshotMembers,
@@ -1415,22 +1577,26 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     frozenCount: frozenCnt,
                     passRate: totalCnt > 0 ? passedCnt / totalCnt : 0,
                     isoWeekLabel,
-                    dateKey: act.snapshotDate || todayDateKey,
+                    dateKey: snapshotDate,
                     temperature: weather.temperature,
-                    timeframeTitle: `${slotMeta.label} (${act.snapshotDate || todayDateKey})`,
-                    summaryBadgeText: act.teamBonusUnlocked
+                    timeframeTitle: `${slotMeta.label}${scopeSuffix} (${snapshotDate})`,
+                    summaryBadgeText: isTeamBattleNightly
+                      ? `⚔️ ${passedCnt}/${totalCnt} TV tham gia`
+                      : showTeamBonusBadge
                       ? `🎉 TEAM BONUS +3 PTS (${passRatePct}%)`
                       : `${passedCnt}/${totalCnt} PASS (${passRatePct}%)`,
                     theme,
                   });
                   onShare({
-                    title: `The Walking Wacom · ${slotMeta.label}`,
+                    title: `The Walking Wacom · ${slotMeta.label}${scopeSuffix}`,
                     highlight: headline,
-                    summary: `${passedCnt}/${totalCnt} PASS (${passRatePct}%) · "${t.slogan}"`,
+                    summary: isTeamBattleNightly
+                      ? `${passedCnt}/${totalCnt} TV tham gia · "${t.slogan}"`
+                      : `${passedCnt}/${totalCnt} PASS (${passRatePct}%) · "${t.slogan}"`,
                     canvas,
                     member: activeMember,
                     theme,
-                    fileName: `TheWalkingWacom_Snapshot_${act.snapshotDate || todayDateKey}_${slot}.png`,
+                    fileName: `TheWalkingWacom_Snapshot_${snapshotDate}_${slot}.png`,
                   });
                 };
 
@@ -1448,10 +1614,24 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                             >
                               {slotMeta.label}
                             </span>
+                            {(isSnapshotScopedToOwnTeam || isTeamBattleNightly) && (
+                              <span className="text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
+                                {isTeamBattleNightly
+                                  ? '⚔️ Nội bộ Team Battle'
+                                  : `🌫️ Nội bộ ${viewerBattleTeam ? viewerBattleTeam.name : 'Đội bạn'}`}
+                              </span>
+                            )}
+                            {isBattleLive && !isTeamBattleNightly && !isSnapshotScopedToOwnTeam && (
+                              <span className="text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
+                                {isAdminFogBypass ? '🛡️ Admin' : '🔓 Mở khóa công khai'}
+                              </span>
+                            )}
                             <span className="text-[11px] font-mono tabular-nums text-ink-muted">
-                              · {passedCnt}/{totalCnt} PASS ({passRatePct}%)
+                              {isTeamBattleNightly
+                                ? `· ${passedCnt}/${totalCnt} TV có bước`
+                                : `· ${passedCnt}/${totalCnt} PASS (${passRatePct}%)`}
                             </span>
-                            {act.teamBonusUnlocked && (
+                            {showTeamBonusBadge && (
                               <span className="text-[10px] font-mono font-bold text-brand-green">
                                 · +3 PTS Bonus
                               </span>
@@ -1462,15 +1642,17 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={handleShareSnapshot}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
-                          title={t.feed.shareZalo}
-                          aria-label={t.feed.shareZalo}
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                        </button>
+                        {bars.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleShareSnapshot}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
+                            title={t.feed.shareZalo}
+                            aria-label={t.feed.shareZalo}
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
 
                       {/* Embedded Compact Team Bar Chart */}
@@ -1480,15 +1662,17 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                             className="relative h-28 flex items-end gap-1.5 pt-4"
                             style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
                           >
-                            {/* 100% PASS dashed target line */}
-                            <div
-                              style={{ bottom: `${(100 / maxPct) * 100}%` }}
-                              className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end"
-                            >
-                              <span className="text-[9px] font-mono text-brand-amber -mt-3.5 bg-surface-card px-1">
-                                100%
-                              </span>
-                            </div>
+                            {/* 100% PASS dashed target line (only for Web 1.00 % target snapshots) */}
+                            {!isTeamBattleNightly && (
+                              <div
+                                style={{ bottom: `${(100 / maxPct) * 100}%` }}
+                                className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end"
+                              >
+                                <span className="text-[9px] font-mono text-brand-amber -mt-3.5 bg-surface-card px-1">
+                                  100%
+                                </span>
+                              </div>
+                            )}
 
                             {bars.map((bar) => {
                               const barH =
@@ -1532,17 +1716,27 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                             })}
                           </div>
 
-                          {/* Member first-name axis */}
+                          {/* Member avatar + first-name axis */}
                           <div
-                            className="mt-1.5 flex items-center gap-1.5"
+                            className="mt-1.5 flex items-start gap-1.5"
                             style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
                           >
                             {bars.map((bar) => (
                               <div
                                 key={`${bar.memberId}-lbl`}
-                                className="flex-1 min-w-[28px] text-center"
+                                className="flex-1 min-w-[28px] flex flex-col items-center gap-0.5 text-center"
                               >
-                                <span className="text-[10px] text-ink-muted truncate block">
+                                <UserAvatar
+                                  user={
+                                    memberMap.get(bar.memberId) ?? {
+                                      id: bar.memberId,
+                                      name: bar.name,
+                                      chartColor: bar.chartColor,
+                                    }
+                                  }
+                                  size="xs"
+                                />
+                                <span className="text-[10px] text-ink-muted truncate max-w-[36px] block">
                                   {bar.name.split(' ')[0]}
                                 </span>
                               </div>
@@ -1614,7 +1808,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     <div className="p-3.5 rounded-xl bg-brand-amber/10 border border-brand-amber/35 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <MemberAvatar member={actor} size={34} />
+                          <UserAvatar user={actor} size="md" showRing />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-brand-amber">
@@ -1700,7 +1894,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                 <div key={act.id} className="py-3.5 space-y-2.5">
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <MemberAvatar member={actor} size={34} />
+                      <UserAvatar user={actor} size="md" />
                       <div className="min-w-0 text-sm">
                         <span className="font-semibold text-ink">{actor.name}</span>{' '}
                         <span className="text-ink-body">

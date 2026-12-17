@@ -48,6 +48,7 @@ import {
   isRookieGracePeriod,
 } from '../utils/scoring';
 import { AdminSpecialEventsSection } from './AdminSpecialEventsSection';
+import { UserAvatar } from './UserAvatar';
 import { MemberAvatar } from './WacomLogo';
 import { AdminTeamBattlePanel } from '../features/teamBattle/AdminTeamBattlePanel';
 import { ensureTeamBattleRosterSeeded } from '../features/teamBattle/firestoreBattleSync';
@@ -768,9 +769,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               {stepEditTarget && stepEditPreview && (
                 <div className="p-4 rounded-2xl bg-surface-sub border border-brand-green/55 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-brand-green flex items-center gap-1.5">
-                      <Pencil className="w-4 h-4" />
-                      <span>
+                    <span className="text-xs font-semibold text-brand-green flex items-center gap-2 min-w-0">
+                      <UserAvatar user={stepEditTarget} size="sm" />
+                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
                         ✏️ Sửa nhanh số bước hôm nay · {stepEditTarget.name}
                       </span>
                     </span>
@@ -852,9 +854,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               {pinResetTarget && (
                 <div className="p-4 rounded-2xl bg-surface-sub border border-brand-amber/50 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-brand-amber flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4" />
-                      <span>Đặt lại Mã PIN 4 số cho {pinResetTarget.name}</span>
+                    <span className="text-xs font-semibold text-brand-amber flex items-center gap-2 min-w-0">
+                      <UserAvatar user={pinResetTarget} size="sm" />
+                      <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Đặt lại Mã PIN 4 số cho {pinResetTarget.name}</span>
                     </span>
                     <button
                       type="button"
@@ -904,9 +907,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               {editingMemberId && editingTargetMember && (
                 <div className="p-4 rounded-2xl bg-surface-sub border border-brand-cyan/50 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-brand-cyan flex items-center gap-1.5">
-                      <UserCog className="w-4 h-4" />
-                      <span>
+                    <span className="text-xs font-semibold text-brand-cyan flex items-center gap-2 min-w-0">
+                      <UserAvatar user={editingTargetMember} size="sm" showRing />
+                      <UserCog className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
                         Chỉnh sửa: {editingTargetMember.name}
                         {editingTargetIsRootAlex ? ' (🔒 Admin Gốc)' : ''}
                       </span>

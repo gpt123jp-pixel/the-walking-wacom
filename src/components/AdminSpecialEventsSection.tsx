@@ -25,7 +25,7 @@ import {
   WeatherData,
 } from '../types/wacom';
 import { computeEventTeamStandings } from './SpecialEventArena';
-import { MemberAvatar } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
 
 interface AdminSpecialEventsSectionProps {
   events: SpecialEvent[];
@@ -637,7 +637,7 @@ export const AdminSpecialEventsSection: React.FC<AdminSpecialEventsSectionProps>
                   className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-surface-card border border-line"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <MemberAvatar member={m} size={24} />
+                    <UserAvatar user={m} size={24} />
                     <span className="text-xs font-medium text-ink truncate">{m.name}</span>
                   </div>
                   <select

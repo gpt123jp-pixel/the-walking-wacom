@@ -49,7 +49,6 @@ import {
 } from '../utils/scoring';
 import { AdminSpecialEventsSection } from './AdminSpecialEventsSection';
 import { UserAvatar } from './UserAvatar';
-import { MemberAvatar } from './WacomLogo';
 import { AdminTeamBattlePanel } from '../features/teamBattle/AdminTeamBattlePanel';
 import { ensureTeamBattleRosterSeeded } from '../features/teamBattle/firestoreBattleSync';
 import { isNewSeededRosterMember } from '../features/teamBattle/rules';
@@ -1092,7 +1091,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         className="p-3.5 rounded-xl bg-surface-card border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <MemberAvatar member={member} size={34} />
+                          <UserAvatar user={member} size={34} />
                           <div className="min-w-0 text-xs">
                             <div className="font-semibold text-ink">{member.name}</div>
                             <div className="font-mono text-brand-cyan mt-0.5">
@@ -1205,7 +1204,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                         className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <MemberAvatar member={m} size={34} />
+                          <UserAvatar user={m} size={34} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="text-sm font-semibold text-ink truncate">
@@ -1760,7 +1759,7 @@ const SwipeableMemberRow: React.FC<{
             onClick={multiSelectMode ? onToggleSelect : onImpersonate}
             className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
           >
-            <MemberAvatar member={member} size={40} />
+            <UserAvatar user={member} size={40} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="text-sm font-semibold text-ink truncate">

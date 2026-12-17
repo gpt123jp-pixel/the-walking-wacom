@@ -17,7 +17,7 @@ import {
   calculateTodayTarget,
   formatEventCountdown,
 } from '../utils/scoring';
-import { MemberAvatar } from './WacomLogo';
+import { UserAvatar } from './UserAvatar';
 
 interface SpecialEventArenaProps {
   events: SpecialEvent[];
@@ -407,7 +407,7 @@ const SingleEventArenaCard: React.FC<{
                   <div className="flex items-center -space-x-1.5 overflow-hidden">
                     {team.members.slice(0, 8).map((m) => (
                       <div key={m.id} title={m.name} className="ring-2 ring-surface-sub rounded-full">
-                        <MemberAvatar member={m} size={22} />
+                        <UserAvatar user={m} size={22} />
                       </div>
                     ))}
                     {team.members.length > 8 && (
@@ -470,7 +470,7 @@ const SingleEventArenaCard: React.FC<{
                       className="flex items-center justify-between gap-2 text-xs"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <MemberAvatar member={ms.member} size={22} />
+                        <UserAvatar user={ms.member} size={22} />
                         <span className="text-ink-body truncate">{ms.member.name}</span>
                       </div>
                       <span className="font-mono text-[11px] text-ink-muted shrink-0">

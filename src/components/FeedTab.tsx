@@ -57,13 +57,13 @@ import {
 import { MidnightCountdown } from './MidnightCountdown';
 import { SpecialEventArena } from './SpecialEventArena';
 import { UserAvatar } from './UserAvatar';
-import { MemberAvatar, ResilientImage } from './WacomLogo';
+import { ResilientImage } from './WacomLogo';
 import { FeedBattleHighlights } from '../features/teamBattle/FeedBattleHighlights';
 import {
-  findMemberBattleTeam,
   isFogUnlockedForDate,
   isPureSystemAdmin,
   resolveActiveBattleStage,
+  resolveTeamsWithMembers,
 } from '../features/teamBattle/rules';
 import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
 
@@ -150,12 +150,44 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     [teamBattle, todayDateKey]
   );
 
+  const resolvedBattleTeams = useMemo(() => {
+    if (!teamBattle || !activeBattleStage) return [];
+    return resolveTeamsWithMembers(teamBattle.config, activeBattleStage, members);
+  }, [teamBattle, activeBattleStage, members]);
+
   const viewerBattleTeam = useMemo(() => {
-    if (!teamBattle || !activeBattleStage) return null;
-    return findMemberBattleTeam(teamBattle.config, activeBattleStage, members, activeMember.id);
-  }, [teamBattle, activeBattleStage, members, activeMember.id]);
+    if (resolvedBattleTeams.length === 0) return null;
+    return (
+      resolvedBattleTeams.find((t) =>
+        t.resolvedMembers.some((m) => m.id === activeMember.id)
+      ) ?? null
+    );
+  }, [resolvedBattleTeams, activeMember.id]);
 
   const viewerBattleTeamId = viewerBattleTeam?.id ?? null;
+
+  const isLeaderboardFogActive = useMemo(() => {
+    if (!isBattleLive || isAdminFogBypass || !teamBattle || !activeBattleStage) return false;
+    return !isFogUnlockedForDate(teamBattle.config, activeBattleStage, todayDateKey);
+  }, [isBattleLive, isAdminFogBypass, teamBattle, activeBattleStage, todayDateKey]);
+
+  const memberBattleTeamMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; name: string; color: string; orderIndex: number }
+    >();
+    resolvedBattleTeams.forEach((team, idx) => {
+      team.resolvedMembers.forEach((m) => {
+        map.set(m.id, {
+          id: team.id,
+          name: team.name,
+          color: team.color,
+          orderIndex: idx,
+        });
+      });
+    });
+    return map;
+  }, [resolvedBattleTeams]);
 
   const viewerBattleTeamMemberIds = useMemo(() => {
     if (!viewerBattleTeam) return null;
@@ -436,6 +468,81 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     });
     return filtered.sort((a, b) => b.totalPts - a.totalPts);
   }, [enrichedMembers, leaderboardFilter]);
+
+  // Fog-of-War Group-by-Team Leaderboard:
+  // Viewer's own team first (sorted by pts desc with full stats), then remaining teams in order
+  // (Team 1 -> Team 2 -> Team 3 -> Team 4) sorted alphabetically so opponent performance order never leaks.
+  const leaderboardTeamGroups = useMemo(() => {
+    if (!isLeaderboardFogActive) return [];
+
+    const buckets = new Map<
+      string,
+      {
+        teamId: string;
+        teamName: string;
+        teamColor: string;
+        orderIndex: number;
+        isOwnTeam: boolean;
+        items: typeof sortedLeaderboard;
+      }
+    >();
+
+    resolvedBattleTeams.forEach((team, idx) => {
+      buckets.set(team.id, {
+        teamId: team.id,
+        teamName: team.name,
+        teamColor: team.color,
+        orderIndex: idx,
+        isOwnTeam: team.id === viewerBattleTeamId,
+        items: [],
+      });
+    });
+
+    for (const entry of sortedLeaderboard) {
+      const assigned = memberBattleTeamMap.get(entry.member.id);
+      if (assigned && buckets.has(assigned.id)) {
+        buckets.get(assigned.id)!.items.push(entry);
+      } else {
+        const key = '__unassigned__';
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            teamId: key,
+            teamName: 'Chưa xếp đội',
+            teamColor: '#6B7280',
+            orderIndex: 99,
+            isOwnTeam: false,
+            items: [],
+          });
+        }
+        buckets.get(key)!.items.push(entry);
+      }
+    }
+
+    const groups = Array.from(buckets.values()).filter((g) => g.items.length > 0);
+    groups.sort((a, b) => {
+      if (a.isOwnTeam !== b.isOwnTeam) return a.isOwnTeam ? -1 : 1;
+      return a.orderIndex - b.orderIndex;
+    });
+
+    for (const g of groups) {
+      if (g.isOwnTeam) {
+        g.items.sort(
+          (a, b) => b.totalPts - a.totalPts || a.member.name.localeCompare(b.member.name, 'vi')
+        );
+      } else {
+        // Alphabetical order for opponent teams so ranking never leaks under Fog of War
+        g.items.sort((a, b) => a.member.name.localeCompare(b.member.name, 'vi'));
+      }
+    }
+
+    return groups;
+  }, [
+    isLeaderboardFogActive,
+    resolvedBattleTeams,
+    sortedLeaderboard,
+    viewerBattleTeamId,
+    memberBattleTeamMap,
+  ]);
 
   const memberMap = useMemo(() => {
     const map = new Map<string, Member>();
@@ -1331,9 +1438,16 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
         {/* Multi-Tier Leaderboard */}
         <section className="lg:col-span-7 bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
           <div className="flex flex-col gap-3 pb-4 border-b border-line">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-ink">{t.feed.leaderboardTitle}</h2>
-              <span className="text-xs font-mono tabular-nums text-ink-muted">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-ink">{t.feed.leaderboardTitle}</h2>
+                {isLeaderboardFogActive && (
+                  <p className="mt-0.5 text-[11px] font-mono text-brand-amber">
+                    🔒 Sương mù chiến thuật · Gom nhóm theo đội (chỉ hiển thị thành tích đội bạn)
+                  </p>
+                )}
+              </div>
+              <span className="text-xs font-mono tabular-nums text-ink-muted shrink-0">
                 {sortedLeaderboard.length} members
               </span>
             </div>
@@ -1363,94 +1477,291 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
             </div>
           </div>
 
-          <div className="divide-y divide-line">
-            {sortedLeaderboard.map(({ member, breakdown, totalPts, isFrozen }, idx) => {
-              const tierCfg = TIER_CONFIGS[member.currentTier];
-              const isMe = member.id === activeMember.id;
-              return (
+          {isLeaderboardFogActive ? (
+            <div className="mt-3 space-y-4">
+              {leaderboardTeamGroups.map((group) => (
                 <div
-                  key={member.id}
-                  className={`py-3 flex items-center justify-between gap-3 ${
-                    isMe ? 'bg-brand-cyan/8 -mx-2 px-2 rounded-xl' : ''
+                  key={group.teamId}
+                  className={`rounded-xl border overflow-hidden ${
+                    group.isOwnTeam
+                      ? 'border-brand-cyan/45 bg-brand-cyan/4'
+                      : 'border-line bg-surface-sub/40'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className={`w-6 text-center font-mono font-bold text-xs tabular-nums shrink-0 ${
-                        idx === 0
-                          ? 'text-brand-amber'
-                          : idx === 1
-                          ? 'text-ink-body'
-                          : idx === 2
-                          ? 'text-brand-cyan'
-                          : 'text-ink-faint'
-                      }`}
-                    >
-                      #{idx + 1}
-                    </span>
-                    <MemberAvatar member={member} size={36} />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-sm font-semibold text-ink truncate">
-                          {member.name}
+                  {/* Subtle Team Group Header */}
+                  <div className="px-3 py-2 bg-surface-sub/90 border-b border-line flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: group.teamColor }}
+                      />
+                      <span
+                        className="font-bold truncate"
+                        style={{ color: group.teamColor }}
+                      >
+                        {group.teamName}
+                      </span>
+                      {group.isOwnTeam && (
+                        <span className="text-[11px] font-semibold text-brand-cyan shrink-0">
+                          · Đội của bạn
                         </span>
-                        {member.accessRole === 'admin' && (
-                          <span className="text-[11px] font-mono text-brand-cyan shrink-0">
-                            Admin
-                          </span>
-                        )}
-                        {isFrozen && (
-                          <span className="text-[11px] font-mono text-brand-cyan inline-flex items-center gap-0.5 shrink-0">
-                            <Snowflake className="w-3 h-3" /> Đóng băng
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-xs text-ink-muted font-mono tabular-nums">
-                        <span style={{ color: tierCfg.accentColor }}>
-                          {t.tiers[member.currentTier].name}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {member.todaySteps.toLocaleString()} ({breakdown.percent}%)
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{member.streakDays}d</span>
-                      </div>
+                      )}
                     </div>
+                    <span className="text-[11px] font-mono text-ink-muted shrink-0">
+                      {group.isOwnTeam
+                        ? `${group.items.length} thành viên`
+                        : `🔒 Ẩn thành tích · ${group.items.length} TV`}
+                    </span>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right font-mono tabular-nums">
-                      <div className="text-sm font-bold text-ink-gold">{totalPts}</div>
-                      <div className="text-[11px] text-ink-muted">
-                        {breakdown.totalTodayPts >= 0
-                          ? `+${breakdown.totalTodayPts}`
-                          : breakdown.totalTodayPts}{' '}
-                        today
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onShare({
-                          title: `#${idx + 1} ${member.name} · The Walking Wacom`,
-                          highlight: `${totalPts} PTS · ${member.todaySteps.toLocaleString()} ${t.weather.stepsUnit} (${breakdown.percent}%)`,
-                          summary: `${t.tiers[member.currentTier].name} · Streak ${member.streakDays}d · "${t.slogan}"`,
-                          member,
-                          theme,
-                          fileName: `TheWalkingWacom_Rank_${idx + 1}_${member.name.replace(/\s+/g, '_')}.png`,
-                        })
-                      }
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer"
-                      aria-label={t.feed.shareZalo}
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                    </button>
+                  {/* Grouped Team Rows */}
+                  <div className="divide-y divide-line/70 px-3">
+                    {group.items.map(({ member, breakdown, totalPts, isFrozen }, idx) => {
+                      const tierCfg = TIER_CONFIGS[member.currentTier];
+                      const isMe = member.id === activeMember.id;
+                      const showFullStats = group.isOwnTeam || isMe;
+
+                      return (
+                        <div
+                          key={member.id}
+                          className={`py-2.5 flex items-center justify-between gap-3 ${
+                            isMe ? 'bg-brand-cyan/10 -mx-2 px-2 rounded-lg' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {showFullStats ? (
+                              <span
+                                className={`w-6 text-center font-mono font-bold text-xs tabular-nums shrink-0 ${
+                                  idx === 0
+                                    ? 'text-brand-amber'
+                                    : idx === 1
+                                    ? 'text-ink-body'
+                                    : idx === 2
+                                    ? 'text-brand-cyan'
+                                    : 'text-ink-faint'
+                                }`}
+                              >
+                                #{idx + 1}
+                              </span>
+                            ) : (
+                              <span
+                                className="w-6 flex items-center justify-center shrink-0"
+                                aria-hidden="true"
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full opacity-75"
+                                  style={{ backgroundColor: group.teamColor }}
+                                />
+                              </span>
+                            )}
+                            <UserAvatar
+                              user={{ ...member, teamColor: group.teamColor }}
+                              size="md"
+                              showRing={isMe}
+                              ringColor={group.teamColor}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm font-semibold text-ink truncate">
+                                  {member.name}
+                                </span>
+                                <span
+                                  style={{
+                                    color: group.teamColor,
+                                    borderColor: `${group.teamColor}55`,
+                                    backgroundColor: `${group.teamColor}16`,
+                                  }}
+                                  className="px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
+                                >
+                                  {group.teamName}
+                                </span>
+                                {member.accessRole === 'admin' && (
+                                  <span className="text-[11px] font-mono text-brand-cyan shrink-0">
+                                    Admin
+                                  </span>
+                                )}
+                                {showFullStats && isFrozen && (
+                                  <span className="text-[11px] font-mono text-brand-cyan inline-flex items-center gap-0.5 shrink-0">
+                                    <Snowflake className="w-3 h-3" /> Đóng băng
+                                  </span>
+                                )}
+                              </div>
+                              {showFullStats ? (
+                                <div className="flex items-center gap-1.5 text-xs text-ink-muted font-mono tabular-nums mt-0.5">
+                                  <span style={{ color: tierCfg.accentColor }}>
+                                    {t.tiers[member.currentTier].name}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {member.todaySteps.toLocaleString()} ({breakdown.percent}%)
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{member.streakDays}d</span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 text-[11px] text-ink-muted font-mono mt-0.5">
+                                  <span style={{ color: tierCfg.accentColor }}>
+                                    {t.tiers[member.currentTier].name}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {showFullStats ? (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right font-mono tabular-nums">
+                                <div className="text-sm font-bold text-ink-gold">{totalPts}</div>
+                                <div className="text-[11px] text-ink-muted">
+                                  {breakdown.totalTodayPts >= 0
+                                    ? `+${breakdown.totalTodayPts}`
+                                    : breakdown.totalTodayPts}{' '}
+                                  today
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onShare({
+                                    title: `#${idx + 1} ${member.name} · The Walking Wacom`,
+                                    highlight: `${totalPts} PTS · ${member.todaySteps.toLocaleString()} ${t.weather.stepsUnit} (${breakdown.percent}%)`,
+                                    summary: `${t.tiers[member.currentTier].name} · Streak ${member.streakDays}d · "${t.slogan}"`,
+                                    member,
+                                    theme,
+                                    fileName: `TheWalkingWacom_Rank_${idx + 1}_${member.name.replace(/\s+/g, '_')}.png`,
+                                  })
+                                }
+                                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer"
+                                aria-label={t.feed.shareZalo}
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-surface-card border border-line text-[11px] font-mono text-ink-muted shrink-0">
+                              <Lock className="w-3 h-3 text-brand-amber shrink-0" />
+                              <span>Thành tích đang ẩn</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="divide-y divide-line">
+              {sortedLeaderboard.map(({ member, breakdown, totalPts, isFrozen }, idx) => {
+                const tierCfg = TIER_CONFIGS[member.currentTier];
+                const isMe = member.id === activeMember.id;
+                const battleTeam = isBattleLive ? memberBattleTeamMap.get(member.id) : undefined;
+                return (
+                  <div
+                    key={member.id}
+                    className={`py-3 flex items-center justify-between gap-3 ${
+                      isMe ? 'bg-brand-cyan/8 -mx-2 px-2 rounded-xl' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-6 text-center font-mono font-bold text-xs tabular-nums shrink-0 ${
+                          idx === 0
+                            ? 'text-brand-amber'
+                            : idx === 1
+                            ? 'text-ink-body'
+                            : idx === 2
+                            ? 'text-brand-cyan'
+                            : 'text-ink-faint'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <UserAvatar
+                        user={
+                          battleTeam
+                            ? { ...member, teamColor: battleTeam.color }
+                            : member
+                        }
+                        size="md"
+                        showRing={isMe}
+                        ringColor={battleTeam?.color}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-sm font-semibold text-ink truncate">
+                            {member.name}
+                          </span>
+                          {battleTeam && (
+                            <span
+                              style={{
+                                color: battleTeam.color,
+                                borderColor: `${battleTeam.color}55`,
+                                backgroundColor: `${battleTeam.color}16`,
+                              }}
+                              className="px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
+                            >
+                              {battleTeam.name}
+                            </span>
+                          )}
+                          {member.accessRole === 'admin' && (
+                            <span className="text-[11px] font-mono text-brand-cyan shrink-0">
+                              Admin
+                            </span>
+                          )}
+                          {isFrozen && (
+                            <span className="text-[11px] font-mono text-brand-cyan inline-flex items-center gap-0.5 shrink-0">
+                              <Snowflake className="w-3 h-3" /> Đóng băng
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs text-ink-muted font-mono tabular-nums">
+                          <span style={{ color: tierCfg.accentColor }}>
+                            {t.tiers[member.currentTier].name}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {member.todaySteps.toLocaleString()} ({breakdown.percent}%)
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{member.streakDays}d</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <div className="text-sm font-bold text-ink-gold">{totalPts}</div>
+                        <div className="text-[11px] text-ink-muted">
+                          {breakdown.totalTodayPts >= 0
+                            ? `+${breakdown.totalTodayPts}`
+                            : breakdown.totalTodayPts}{' '}
+                          today
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShare({
+                            title: `#${idx + 1} ${member.name} · The Walking Wacom`,
+                            highlight: `${totalPts} PTS · ${member.todaySteps.toLocaleString()} ${t.weather.stepsUnit} (${breakdown.percent}%)`,
+                            summary: `${t.tiers[member.currentTier].name} · Streak ${member.streakDays}d · "${t.slogan}"`,
+                            member,
+                            theme,
+                            fileName: `TheWalkingWacom_Rank_${idx + 1}_${member.name.replace(/\s+/g, '_')}.png`,
+                          })
+                        }
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer"
+                        aria-label={t.feed.shareZalo}
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Live Activity Stream (limit 25 from Firestore) */}
@@ -1875,9 +2186,18 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                 );
               }
 
+              const isMaskedOpponentStep = Boolean(
+                isLeaderboardFogActive &&
+                  act.type === 'step_submit' &&
+                  actor.id !== activeMember.id &&
+                  !viewerBattleTeamMemberIds?.has(actor.id)
+              );
+
               let sentence = '';
               if (act.type === 'step_submit') {
-                sentence = `${t.feed.stepSubmittedText} ${(act.steps || 0).toLocaleString()} ${t.weather.stepsUnit} (${act.percent || 0}%)`;
+                sentence = isMaskedOpponentStep
+                  ? 'vừa cập nhật ảnh bước chân (🔒 Đang ẩn thành tích trong ngày Sương mù)'
+                  : `${t.feed.stepSubmittedText} ${(act.steps || 0).toLocaleString()} ${t.weather.stepsUnit} (${act.percent || 0}%)`;
               } else if (act.type === 'badge_unlock') {
                 sentence = `${t.feed.badgeUnlockedText} "${badgeTitle}"`;
               } else if (act.type === 'moment_post') {
@@ -1904,7 +2224,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                         </span>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted font-mono tabular-nums">
                           <span>{formatRelativeTime(act.timestamp)}</span>
-                          {act.pts !== undefined && act.pts > 0 && (
+                          {!isMaskedOpponentStep && act.pts !== undefined && act.pts > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="text-brand-green">+{act.pts} PTS</span>
@@ -1941,28 +2261,30 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onShare({
-                          title: `The Walking Wacom · ${actor.name}`,
-                          highlight: `${actor.name} ${sentence}`,
-                          summary: `${act.pts ? `+${act.pts} PTS · ` : ''}"${t.slogan}"`,
-                          imageDataUrl: act.imageUrl,
-                          member: actor,
-                          theme,
-                          fileName: `TheWalkingWacom_Activity_${actor.name.replace(/\s+/g, '')}.png`,
-                        })
-                      }
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
-                      title={t.feed.shareZalo}
-                      aria-label={t.feed.shareZalo}
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!isMaskedOpponentStep && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onShare({
+                            title: `The Walking Wacom · ${actor.name}`,
+                            highlight: `${actor.name} ${sentence}`,
+                            summary: `${act.pts ? `+${act.pts} PTS · ` : ''}"${t.slogan}"`,
+                            imageDataUrl: act.imageUrl,
+                            member: actor,
+                            theme,
+                            fileName: `TheWalkingWacom_Activity_${actor.name.replace(/\s+/g, '')}.png`,
+                          })
+                        }
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
+                        title={t.feed.shareZalo}
+                        aria-label={t.feed.shareZalo}
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
-                  {act.imageUrl && (
+                  {act.imageUrl && !isMaskedOpponentStep && (
                     <div className="pl-11">
                       <ResilientImage
                         src={act.imageUrl}
@@ -2011,7 +2333,7 @@ const HonorCard: React.FC<{
 
     <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
       <div className="flex items-center gap-2 min-w-0">
-        <MemberAvatar member={member} size={30} />
+        <UserAvatar user={member} size="md" />
         <span className="text-sm font-medium text-ink truncate">{member.name}</span>
       </div>
       <span className={`text-sm font-bold font-mono tabular-nums shrink-0 ${accentClass}`}>

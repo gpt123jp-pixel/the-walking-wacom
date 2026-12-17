@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Camera,
@@ -66,7 +66,7 @@ export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const memberMap = new Map(members.map((m) => [m.id, m]));
+  const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
 
   // Weather-matched weekend meetup selection
   const weatherMode: 'rain' | 'heat' | 'nice' = weather.isRain

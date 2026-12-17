@@ -21,10 +21,6 @@ import {
   isFogUnlockedForDate,
   resolveActiveBattleStage,
 } from './rules';
-import {
-  buildInternalTeamNightlyCanvas,
-  buildSeasonFinaleCanvas,
-} from './TeamBattleChartShare';
 import { TeamBattleLifecycle, TeamBattleStateConfig } from './types';
 
 interface FeedBattleHighlightsProps {
@@ -225,6 +221,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
   // PHASE 2: LIVE EVENT — Top 2 Daily MVP + 23:59 Nightly Internal Team Chart + 06:00 AM Finale Card
   const handleShareInternalNightly = async () => {
     if (!internalTeamStanding) return;
+    const { buildInternalTeamNightlyCanvas } = await import('./TeamBattleChartShare');
     const canvas = await buildInternalTeamNightlyCanvas({
       team: internalTeamStanding,
       dateLabel: formatDM(todayDateKey),
@@ -245,6 +242,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
 
   const handleShareSeasonFinale = async () => {
     if (!seasonSummary) return;
+    const { buildSeasonFinaleCanvas } = await import('./TeamBattleChartShare');
     const canvas = await buildSeasonFinaleCanvas({
       summary: seasonSummary,
       theme,

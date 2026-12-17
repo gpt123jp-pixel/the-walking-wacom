@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -73,8 +73,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
     const [scopeDate, setScopeDate] = useState<string>('ALL');
     const [selectedSegment, setSelectedSegment] = useState<BattleMemberScore | null>(null);
     const [hoveredSegment, setHoveredSegment] = useState<BattleMemberScore | null>(null);
+    const [selectedHiddenTeamId, setSelectedHiddenTeamId] = useState<string | null>(null);
+    const [hoveredHiddenTeamId, setHoveredHiddenTeamId] = useState<string | null>(null);
 
     const activeTooltipSegment = hoveredSegment ?? selectedSegment;
+    const activeHiddenTeamId = hoveredHiddenTeamId ?? selectedHiddenTeamId;
     const memberById = useMemo(
       () => new Map(members.map((m) => [m.id, m])),
       [members]
@@ -85,9 +88,23 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
       [config, viewStage]
     );
 
+    const battleChartRef = useRef<HTMLElement>(null);
+
+    useEffect(() => {
+      if (!selectedSegment && !selectedHiddenTeamId) return;
+      const handleOutsidePointerDown = (e: PointerEvent) => {
+        if (battleChartRef.current && !battleChartRef.current.contains(e.target as Node)) {
+          setSelectedSegment(null);
+          setSelectedHiddenTeamId(null);
+        }
+      };
+      document.addEventListener('pointerdown', handleOutsidePointerDown);
+      return () => document.removeEventListener('pointerdown', handleOutsidePointerDown);
+    }, [selectedSegment, selectedHiddenTeamId]);
+
     const demoTeamsResolved = useMemo(
-      () => resolveTeamsWithMembers(config, 'demo', members),
-      [config, members]
+      () => (lifecycle === 'coming_soon' ? resolveTeamsWithMembers(config, 'demo', members) : []),
+      [lifecycle, config, members]
     );
 
     const viewerTeam = useMemo(
@@ -111,23 +128,68 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
     );
     const fogActive = !isFogUnlocked;
 
-    const battleMetrics = useMemo(
-      () =>
-        computeBattleStandings({
-          config,
-          stage: viewStage,
-          members,
-          logs: battleLogs,
-          selectedDateKey: effectiveSelectedDate,
-          todayDateKey,
-        }),
-      [config, viewStage, members, battleLogs, effectiveSelectedDate, todayDateKey]
-    );
+    const battleMetrics = useMemo(() => {
+      if (lifecycle === 'coming_soon') {
+        return {
+          dayStandings: [],
+          seasonStandings: [],
+          dailyMvps: [],
+          seasonSummary: {
+            stage: viewStage,
+            stageLabel: stageBounds.label,
+            startDate: stageBounds.startDate,
+            endDate: stageBounds.endDate,
+            standings: [],
+            goldenBoot: null,
+            backboneAwards: [],
+          },
+          availableDates: [],
+        };
+      }
+      return computeBattleStandings({
+        config,
+        stage: viewStage,
+        members,
+        logs: battleLogs,
+        selectedDateKey: effectiveSelectedDate,
+        todayDateKey,
+      });
+    }, [
+      lifecycle,
+      config,
+      viewStage,
+      stageBounds.label,
+      stageBounds.startDate,
+      stageBounds.endDate,
+      members,
+      battleLogs,
+      effectiveSelectedDate,
+      todayDateKey,
+    ]);
 
     const activeStandings =
       effectiveSelectedDate === 'ALL'
         ? battleMetrics.seasonStandings
         : battleMetrics.dayStandings;
+
+    // Alphabetical member lists per team so opponent rosters under Fog of War NEVER leak step ranking order
+    const alphabeticalMembersByTeamId = useMemo(() => {
+      const map = new Map<string, BattleMemberScore[]>();
+      for (const team of activeStandings) {
+        map.set(
+          team.teamId,
+          [...team.membersDescending].sort((a, b) => a.name.localeCompare(b.name, 'vi'))
+        );
+      }
+      return map;
+    }, [activeStandings]);
+
+    const activeHiddenTeam = useMemo(() => {
+      if (!activeHiddenTeamId || !fogActive || canSeeThroughFog) return null;
+      const found = activeStandings.find((t) => t.teamId === activeHiddenTeamId) ?? null;
+      if (!found || found.teamId === viewerTeam?.id) return null;
+      return found;
+    }, [activeHiddenTeamId, fogActive, canSeeThroughFog, activeStandings, viewerTeam?.id]);
 
     const currentDayNum = getBattleDayNumber(config, viewStage, todayDateKey);
     const unlockDaysList =
@@ -359,6 +421,8 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     setViewStage('demo');
                     setScopeDate('ALL');
                     setSelectedSegment(null);
+                    setSelectedHiddenTeamId(null);
+                    setHoveredHiddenTeamId(null);
                   }}
                   className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     viewStage === 'demo'
@@ -374,6 +438,8 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     setViewStage('main');
                     setScopeDate('ALL');
                     setSelectedSegment(null);
+                    setSelectedHiddenTeamId(null);
+                    setHoveredHiddenTeamId(null);
                   }}
                   className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     viewStage === 'main'
@@ -449,6 +515,8 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                 onClick={() => {
                   setScopeDate('ALL');
                   setSelectedSegment(null);
+                  setSelectedHiddenTeamId(null);
+                  setHoveredHiddenTeamId(null);
                 }}
                 className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
                   effectiveSelectedDate === 'ALL'
@@ -469,6 +537,8 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     onClick={() => {
                       setScopeDate(dk);
                       setSelectedSegment(null);
+                      setSelectedHiddenTeamId(null);
+                      setHoveredHiddenTeamId(null);
                     }}
                     className={`min-h-[38px] px-2.5 rounded-lg text-xs font-mono shrink-0 cursor-pointer transition-colors ${
                       active
@@ -498,7 +568,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
               </button>
               <button
                 type="button"
-                onClick={() => setChartMode('total')}
+                onClick={() => {
+                  setChartMode('total');
+                  setSelectedSegment(null);
+                }}
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   chartMode === 'total'
                     ? 'bg-surface-card text-ink shadow-xs'
@@ -513,7 +586,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
         </section>
 
         {/* Main Interactive Stacked / Total Team Comparison Chart */}
-        <section className="bg-surface-card border border-line rounded-2xl p-4 sm:p-6 space-y-4">
+        <section
+          ref={battleChartRef}
+          className="bg-surface-card border border-line rounded-2xl p-4 sm:p-6 space-y-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold text-ink">
@@ -561,10 +637,56 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                   {activeTooltipSegment.multiplier}
                 </span>
               </>
+            ) : activeHiddenTeam ? (
+              <div className="w-full space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-ink min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: activeHiddenTeam.teamColor }}
+                    />
+                    <span className="truncate">
+                      Đội hình {activeHiddenTeam.teamName} ({activeHiddenTeam.memberCount} thành viên)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono font-semibold text-brand-amber shrink-0">
+                    🔒 Đang ẩn thành tích
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(alphabeticalMembersByTeamId.get(activeHiddenTeam.teamId) || []).map((m) => (
+                    <span
+                      key={m.memberId}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-surface-card border border-line text-[11px] font-medium text-ink max-w-full"
+                    >
+                      <UserAvatar
+                        user={
+                          memberById.get(m.memberId) ?? {
+                            id: m.memberId,
+                            name: m.name,
+                            avatarUrl: m.avatarUrl,
+                            teamColor: activeHiddenTeam.teamColor,
+                          }
+                        }
+                        size="xs"
+                        ringColor={activeHiddenTeam.teamColor}
+                      />
+                      <span className="truncate">{m.name}</span>
+                      {m.multiplier > 1 && (
+                        <span className="text-[10px] font-mono font-bold text-brand-magenta shrink-0">
+                          ×{m.multiplier}
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
             ) : (
               <span className="text-ink-muted flex items-center gap-1.5">
                 <Eye className="w-3.5 h-3.5 text-brand-cyan shrink-0" />
-                <span>Chạm hoặc rê chuột vào từng tầng màu trong cột để xem số bước và % đóng góp.</span>
+                <span>
+                  Chạm hoặc rê chuột vào từng tầng màu (hoặc cột đội đối thủ 🔒) để xem danh sách thành viên và chi tiết.
+                </span>
               </span>
             )}
           </div>
@@ -576,7 +698,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                 activeStandings.length <= 3 ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
               }`}
             >
-              {activeStandings.map((team) => {
+              {activeStandings.map((team, teamIdx) => {
                 const isHidden =
                   fogActive && !canSeeThroughFog && team.teamId !== viewerTeam?.id;
                 const val =
@@ -585,12 +707,77 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     : team.dayEffectiveSteps;
                 const heightPct =
                   val > 0 ? Math.max(12, Math.min(92, Math.round((val / maxVisibleSteps) * 90))) : 4;
+                const isHiddenTooltipOpen = isHidden && activeHiddenTeamId === team.teamId;
+                const hiddenRoster = isHidden
+                  ? alphabeticalMembersByTeamId.get(team.teamId) || []
+                  : [];
+                const hiddenTooltipAlignClass =
+                  teamIdx === 0
+                    ? 'left-0'
+                    : teamIdx === activeStandings.length - 1
+                    ? 'right-0'
+                    : 'left-1/2 -translate-x-1/2';
 
                 return (
                   <div
                     key={team.teamId}
-                    className="h-full flex flex-col items-center justify-end gap-1.5 min-w-0"
+                    className="relative h-full flex flex-col items-center justify-end gap-1.5 min-w-0"
                   >
+                    {/* Floating Pop-up Tooltip for Hidden Opponent Team (Shows Roster, Masks Steps & %) */}
+                    {isHiddenTooltipOpen && (
+                      <div
+                        role="tooltip"
+                        className={`absolute bottom-[calc(44%+34px)] ${hiddenTooltipAlignClass} z-40 w-56 sm:w-64 pointer-events-none rounded-xl bg-surface-card/98 backdrop-blur-md border border-line-strong shadow-2xl p-3 text-left space-y-2`}
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: team.teamColor }}
+                            />
+                            <span className="text-xs font-bold text-ink truncate">
+                              {team.teamName}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono font-semibold text-brand-amber shrink-0">
+                            🔒 Đang ẩn thành tích
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {hiddenRoster.map((m) => (
+                            <div
+                              key={m.memberId}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <UserAvatar
+                                  user={
+                                    memberById.get(m.memberId) ?? {
+                                      id: m.memberId,
+                                      name: m.name,
+                                      avatarUrl: m.avatarUrl,
+                                      teamColor: team.teamColor,
+                                    }
+                                  }
+                                  size="xs"
+                                  ringColor={team.teamColor}
+                                />
+                                <span className="font-medium text-ink truncate">{m.name}</span>
+                                {m.multiplier > 1 && (
+                                  <span className="text-[10px] font-mono font-bold text-brand-magenta shrink-0">
+                                    ×{m.multiplier}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                                🔒 Ẩn
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Top Value Label */}
                     <div className="text-xs sm:text-sm font-mono font-bold tabular-nums text-ink truncate max-w-full">
                       {isHidden ? '🔒 Ẩn' : val.toLocaleString('en-US')}
@@ -598,9 +785,27 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
 
                     {/* Bar Column */}
                     {isHidden ? (
-                      <div
-                        className="w-full max-w-[132px] h-[44%] rounded-t-xl border-2 border-dashed border-line-strong bg-surface-sub/80 flex flex-col items-center justify-center p-2 text-center select-none"
-                        title="Số bước đội đối thủ đang được ẩn theo luật Sương mù chiến thuật"
+                      <button
+                        type="button"
+                        onMouseEnter={() => {
+                          setHoveredSegment(null);
+                          setHoveredHiddenTeamId(team.teamId);
+                        }}
+                        onMouseLeave={() =>
+                          setHoveredHiddenTeamId((prev) => (prev === team.teamId ? null : prev))
+                        }
+                        onClick={() => {
+                          setSelectedSegment(null);
+                          setSelectedHiddenTeamId((prev) =>
+                            prev === team.teamId ? null : team.teamId
+                          );
+                        }}
+                        aria-label={`Xem danh sách thành viên ${team.teamName} (đang ẩn thành tích)`}
+                        className={`w-full max-w-[132px] h-[44%] rounded-t-xl border-2 border-dashed flex flex-col items-center justify-center p-2 text-center select-none cursor-pointer transition-colors focus-visible:outline-none ${
+                          isHiddenTooltipOpen
+                            ? 'border-brand-amber bg-brand-amber/12 ring-2 ring-brand-amber/40'
+                            : 'border-line-strong bg-surface-sub/80 hover:border-brand-amber/70 hover:bg-surface-hover/70'
+                        }`}
                       >
                         <Lock className="w-5 h-5 text-brand-amber mb-1" />
                         <span className="text-xs font-bold text-ink-gold">🔒 Ẩn</span>
@@ -615,7 +820,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                               }đ hạng`
                             : '0đ · Chờ cập nhật'}
                         </span>
-                      </div>
+                        <span className="text-[10px] text-brand-cyan font-medium mt-1">
+                          👥 {team.memberCount} TV · Xem tên
+                        </span>
+                      </button>
                     ) : chartMode === 'stacked' && val > 0 ? (
                       /* Stacked bar rendered flex-col-reverse so index 0 (highest) sits at BOTTOM! */
                       <div
@@ -775,41 +983,48 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       </div>
                     </div>
 
-                    {/* Show individual roster breakdown for own team OR when unlocked/Admin */}
-                    {!isHidden && (
-                      <div className="pl-8 space-y-1.5">
-                        {team.membersDescending.map((m) => (
-                          <div
-                            key={m.memberId}
-                            className="flex items-center justify-between gap-2 text-xs py-1"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <UserAvatar
-                                user={
-                                  memberById.get(m.memberId) ?? {
-                                    id: m.memberId,
-                                    name: m.name,
-                                    avatarUrl: m.avatarUrl,
-                                    segmentColor: m.segmentColor,
-                                  }
+                    {/* Individual roster breakdown: full stats when unlocked/own team/Admin, alphabetical masked roster under Fog of War */}
+                    <div className="pl-8 space-y-1.5">
+                      {(isHidden
+                        ? alphabeticalMembersByTeamId.get(team.teamId) || []
+                        : team.membersDescending
+                      ).map((m) => (
+                        <div
+                          key={m.memberId}
+                          className="flex items-center justify-between gap-2 text-xs py-1"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <UserAvatar
+                              user={
+                                memberById.get(m.memberId) ?? {
+                                  id: m.memberId,
+                                  name: m.name,
+                                  avatarUrl: m.avatarUrl,
+                                  segmentColor: isHidden ? team.teamColor : m.segmentColor,
                                 }
-                                size="xs"
-                                ringColor={m.segmentColor}
-                              />
-                              <span className="text-ink-body font-medium truncate">{m.name}</span>
-                              {m.multiplier > 1 && (
-                                <span className="text-[11px] font-mono text-brand-magenta shrink-0">
-                                  ×{m.multiplier}
-                                </span>
-                              )}
-                            </div>
+                              }
+                              size="xs"
+                              ringColor={isHidden ? team.teamColor : m.segmentColor}
+                            />
+                            <span className="text-ink-body font-medium truncate">{m.name}</span>
+                            {m.multiplier > 1 && (
+                              <span className="text-[11px] font-mono text-brand-magenta shrink-0">
+                                ×{m.multiplier}
+                              </span>
+                            )}
+                          </div>
+                          {isHidden ? (
+                            <span className="text-[11px] font-mono text-ink-muted shrink-0">
+                              🔒 Đang ẩn thành tích
+                            </span>
+                          ) : (
                             <span className="font-mono tabular-nums text-ink shrink-0">
                               {m.effectiveSteps.toLocaleString('en-US')} ({m.contributionPct}%)
                             </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 );
               })}

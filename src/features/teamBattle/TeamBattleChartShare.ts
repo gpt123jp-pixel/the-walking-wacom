@@ -1,3 +1,4 @@
+import { loadTeamAvatarImage } from '../../components/TeamAvatar';
 import { ThemeMode } from '../../types/wacom';
 import { formatCompactBattleSteps } from './rules';
 import { BattleSeasonSummary, BattleTeamStanding } from './types';
@@ -114,6 +115,10 @@ export async function buildTeamBattleChartCanvas(params: {
   });
   const maxSteps = Math.max(10000, ...visibleStepsList);
 
+  const teamAvatarImages = await Promise.all(
+    standings.map((team) => loadTeamAvatarImage(team.teamId, team.teamName))
+  );
+
   const count = Math.max(1, standings.length);
   const slotW = plotW / count;
   const barW = Math.min(168, slotW * 0.62);
@@ -199,17 +204,30 @@ export async function buildTeamBattleChartCanvas(params: {
       ctx.fillText(totalVal.toLocaleString('en-US'), centerX, y - 12);
     }
 
-    // Team name & rank below baseline
-    ctx.textAlign = 'center';
+    // Team avatar + name & rank below baseline
     ctx.fillStyle = team.teamColor;
-    ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(team.teamName, centerX, plotBottom + 34);
+    ctx.font = '700 19px "Plus Jakarta Sans", sans-serif';
+    const avatarImg = teamAvatarImages[idx];
+    const avatarSize = 26;
+    const gap = 8;
+    const textW = ctx.measureText(team.teamName).width;
+    if (avatarImg) {
+      const totalW = avatarSize + gap + textW;
+      const startX = centerX - totalW / 2;
+      ctx.drawImage(avatarImg, startX, plotBottom + 14, avatarSize, avatarSize);
+      ctx.textAlign = 'left';
+      ctx.fillText(team.teamName, startX + avatarSize + gap, plotBottom + 34);
+    } else {
+      ctx.textAlign = 'center';
+      ctx.fillText(team.teamName, centerX, plotBottom + 34);
+    }
 
     const labelPts = scopeIsSeason ? team.cumulativeRankPoints : team.dayRankPoints;
     const rankLabel = team.rank > 0 ? `#${team.rank}` : '—';
+    ctx.textAlign = 'center';
     ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
     ctx.font = '600 15px "JetBrains Mono", monospace';
-    ctx.fillText(`${rankLabel} · ${labelPts}đ`, centerX, plotBottom + 58);
+    ctx.fillText(`${rankLabel} · ${labelPts}đ`, centerX, plotBottom + 60);
   });
 
   // Footer
@@ -248,15 +266,21 @@ export async function buildInternalTeamNightlyCanvas(params: {
   ctx.fill();
   ctx.stroke();
 
+  const teamAvatarImg = await loadTeamAvatarImage(team.teamId, team.teamName);
+  const headerTextX = teamAvatarImg ? 132 : 68;
+  if (teamAvatarImg) {
+    ctx.drawImage(teamAvatarImg, 68, 66, 50, 50);
+  }
+
   ctx.fillStyle = team.teamColor;
   ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`📊 CHỐT SỔ 23:59 · ${team.teamName.toUpperCase()}`, 68, 92);
+  ctx.fillText(`📊 CHỐT SỔ 23:59 · ${team.teamName.toUpperCase()}`, headerTextX, 92);
 
   ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
   ctx.font = '600 18px "JetBrains Mono", monospace';
   ctx.fillText(
     `Ngày ${dateLabel} · Tổng đội: ${team.dayEffectiveSteps.toLocaleString('en-US')} bước quy đổi`,
-    68,
+    headerTextX,
     126
   );
 
@@ -347,12 +371,22 @@ export async function buildSeasonFinaleCanvas(params: {
   ctx.font = '600 18px "JetBrains Mono", monospace';
   ctx.fillText(summary.stageLabel, 68, 130);
 
+  const finaleTeamAvatars = await Promise.all(
+    summary.standings.map((team) => loadTeamAvatarImage(team.teamId, team.teamName))
+  );
+
   let y = 180;
   summary.standings.forEach((team, idx) => {
     const medal = idx === 0 ? '🏆' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : '4️⃣';
     ctx.fillStyle = isDark ? '#1D212B' : '#EFECE5';
     drawRoundedRect(ctx, 68, y, W - 136, 58, 14);
     ctx.fill();
+
+    const rowAvatar = finaleTeamAvatars[idx];
+    const rowTextX = rowAvatar ? 136 : 92;
+    if (rowAvatar) {
+      ctx.drawImage(rowAvatar, 88, y + 11, 36, 36);
+    }
 
     ctx.fillStyle = team.teamColor;
     ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
@@ -361,7 +395,7 @@ export async function buildSeasonFinaleCanvas(params: {
       team.rank > 0
         ? `${medal} #${team.rank} ${team.teamName}${isChamp ? ' · Wacom chân dẻo' : ''}`
         : `— ${team.teamName}`;
-    ctx.fillText(rankTitle, 92, y + 37);
+    ctx.fillText(rankTitle, rowTextX, y + 37);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = isDark ? '#F2F4F8' : '#14161A';

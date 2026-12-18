@@ -14,6 +14,7 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member, SharePayload, ThemeMode } from '../../types/wacom';
@@ -309,14 +310,16 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-line">
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-3 h-3 rounded-sm shrink-0"
-                          style={{ backgroundColor: team.color }}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <TeamAvatar
+                          teamId={team.id}
+                          teamName={team.name}
+                          size="md"
+                          showRing={isMyTeam}
                         />
-                        <h4 className="font-bold text-ink text-base">{team.name}</h4>
+                        <h4 className="font-bold text-ink text-base truncate">{team.name}</h4>
                         {isMyTeam && (
-                          <span className="text-xs font-semibold text-brand-cyan">· Đội của bạn</span>
+                          <span className="text-xs font-semibold text-brand-cyan shrink-0">· Đội của bạn</span>
                         )}
                       </div>
                       <span className="text-xs font-mono text-ink-muted">
@@ -624,8 +627,17 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     showRing
                     ringColor={activeTooltipSegment.segmentColor}
                   />
-                  <span className="truncate">
-                    {activeTooltipSegment.name} ({activeTooltipSegment.teamName}):{' '}
+                  <span className="inline-flex items-center gap-1.5 flex-wrap min-w-0">
+                    <span className="truncate">{activeTooltipSegment.name}</span>
+                    <span className="inline-flex items-center gap-1 text-ink-muted shrink-0">
+                      (
+                      <TeamAvatar
+                        teamId={activeTooltipSegment.teamId}
+                        teamName={activeTooltipSegment.teamName}
+                        size="xs"
+                      />
+                      <span>{activeTooltipSegment.teamName}</span>):
+                    </span>{' '}
                     <strong className="font-mono text-ink-gold">
                       {activeTooltipSegment.effectiveSteps.toLocaleString('en-US')} bước
                     </strong>{' '}
@@ -641,9 +653,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
               <div className="w-full space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-semibold text-ink min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                      style={{ backgroundColor: activeHiddenTeam.teamColor }}
+                    <TeamAvatar
+                      teamId={activeHiddenTeam.teamId}
+                      teamName={activeHiddenTeam.teamName}
+                      size="xs"
                     />
                     <span className="truncate">
                       Đội hình {activeHiddenTeam.teamName} ({activeHiddenTeam.memberCount} thành viên)
@@ -731,9 +744,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       >
                         <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-xs shrink-0"
-                              style={{ backgroundColor: team.teamColor }}
+                            <TeamAvatar
+                              teamId={team.teamId}
+                              teamName={team.teamName}
+                              size="xs"
                             />
                             <span className="text-xs font-bold text-ink truncate">
                               {team.teamName}
@@ -895,11 +909,18 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                 return (
                   <div key={team.teamId} className="text-center min-w-0">
                     <div
-                      className="text-xs sm:text-sm font-bold truncate"
+                      className="inline-flex items-center justify-center gap-1.5 max-w-full text-xs sm:text-sm font-bold"
                       style={{ color: team.teamColor }}
                     >
-                      {team.teamName}
-                      {isMyTeam ? ' ★' : ''}
+                      <TeamAvatar
+                        teamId={team.teamId}
+                        teamName={team.teamName}
+                        size="xs"
+                      />
+                      <span className="truncate">
+                        {team.teamName}
+                        {isMyTeam ? ' ★' : ''}
+                      </span>
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-ink-muted">
                       {team.rank > 0 ? `#${team.rank}` : '—'} · {scopePts}đ
@@ -951,9 +972,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         >
                           {team.rank > 0 ? `#${team.rank}` : '—'}
                         </span>
-                        <span
-                          className="w-3 h-3 rounded-sm shrink-0"
-                          style={{ backgroundColor: team.teamColor }}
+                        <TeamAvatar
+                          teamId={team.teamId}
+                          teamName={team.teamName}
+                          size="sm"
+                          showRing={isMyTeam}
                         />
                         <span className="font-bold text-sm text-ink truncate">
                           {team.teamName}
@@ -1068,9 +1091,10 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       {championTeam ? (
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-3 h-3 rounded-sm shrink-0"
-                              style={{ backgroundColor: championTeam.teamColor }}
+                            <TeamAvatar
+                              teamId={championTeam.teamId}
+                              teamName={championTeam.teamName}
+                              size="sm"
                             />
                             <span className="text-sm font-bold text-ink truncate">
                               {championTeam.teamName}

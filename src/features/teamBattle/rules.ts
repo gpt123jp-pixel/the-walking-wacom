@@ -187,32 +187,67 @@ export function findMemberByCanonicalName(members: Member[], canonicalName: stri
   return playable.find((m) => matchesCanonicalRosterName(m.name, canonicalName));
 }
 
+export const OFFICIAL_BATTLE_TEAM_META: Record<
+  string,
+  { name: string; color: string }
+> = {
+  team_1: { name: 'Happy Feets', color: '#00ADE3' },
+  team_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75' },
+  team_3: { name: 'Toàn Chân Giáo', color: '#8FC341' },
+  team_4: { name: 'Baby Sharks', color: '#7F479B' },
+  main_1: { name: 'Happy Feets', color: '#00ADE3' },
+  main_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75' },
+  main_3: { name: 'Toàn Chân Giáo', color: '#8FC341' },
+};
+
+const LEGACY_PLACEHOLDER_TEAM_NAME_RE = /^team\s*[1-4](?:\s*\(main\))?$/i;
+
+/**
+ * Seamlessly upgrade legacy default team names ("Team 1".."Team 4" / "Team 1 (Main)") stored in Firestore
+ * to the 4 official team names & Wacom colors while preserving all member assignments.
+ */
+export function normalizeOfficialTeamConfigs(
+  teams: TeamBattleTeamConfig[]
+): TeamBattleTeamConfig[] {
+  return teams.map((team) => {
+    const official = OFFICIAL_BATTLE_TEAM_META[team.id];
+    if (!official) return team;
+    const trimmed = (team.name || '').trim();
+    const shouldUpgradeName = !trimmed || LEGACY_PLACEHOLDER_TEAM_NAME_RE.test(trimmed);
+    return {
+      ...team,
+      name: shouldUpgradeName ? official.name : trimmed,
+      color: official.color,
+    };
+  });
+}
+
 export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
   return [
     {
       id: 'team_1',
-      name: 'Team 1',
+      name: 'Happy Feets',
       color: '#00ADE3',
       memberNames: ['Ryan', 'Wendy', 'Brian', 'Jack', 'Charlie'],
       memberIds: [],
     },
     {
       id: 'team_2',
-      name: 'Team 2',
+      name: 'Hoàn Cảnh Tông',
       color: '#E10E75',
       memberNames: ['Luis', 'Lucy', 'Noah', 'Tracy', 'Toàn'],
       memberIds: [],
     },
     {
       id: 'team_3',
-      name: 'Team 3',
+      name: 'Toàn Chân Giáo',
       color: '#8FC341',
       memberNames: ['Albert', 'Hannah', 'Peter', 'Peppy', 'Lewan'],
       memberIds: [],
     },
     {
       id: 'team_4',
-      name: 'Team 4',
+      name: 'Baby Sharks',
       color: '#7F479B',
       memberNames: ['Alex', 'Tin', 'Mia', 'Kent', 'Richard'],
       memberIds: [],
@@ -222,9 +257,9 @@ export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
 
 export function createDefaultMainTeams(): TeamBattleTeamConfig[] {
   return [
-    { id: 'main_1', name: 'Team 1 (Main)', color: '#00ADE3', memberNames: [], memberIds: [] },
-    { id: 'main_2', name: 'Team 2 (Main)', color: '#E10E75', memberNames: [], memberIds: [] },
-    { id: 'main_3', name: 'Team 3 (Main)', color: '#8FC341', memberNames: [], memberIds: [] },
+    { id: 'main_1', name: 'Happy Feets', color: '#00ADE3', memberNames: [], memberIds: [] },
+    { id: 'main_2', name: 'Hoàn Cảnh Tông', color: '#E10E75', memberNames: [], memberIds: [] },
+    { id: 'main_3', name: 'Toàn Chân Giáo', color: '#8FC341', memberNames: [], memberIds: [] },
   ];
 }
 
@@ -457,7 +492,9 @@ export function resolveTeamsWithMembers(
 ): Array<TeamBattleTeamConfig & { resolvedMembers: Member[] }> {
   const playable = members.filter((m) => !isPureSystemAdmin(m));
   const byId = new Map(playable.map((m) => [m.id, m]));
-  const rawTeams = stage === 'main' ? config.mainTeams : config.demoTeams;
+  const rawTeams = normalizeOfficialTeamConfigs(
+    stage === 'main' ? config.mainTeams : config.demoTeams
+  );
   const usedIds = new Set<string>();
 
   return rawTeams.map((team) => {

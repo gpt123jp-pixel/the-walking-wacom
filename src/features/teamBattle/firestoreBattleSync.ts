@@ -28,6 +28,7 @@ import {
   createDefaultTeamBattleState,
   isPureSystemAdmin,
   MISSING_3_ACCOUNTS,
+  normalizeOfficialTeamConfigs,
 } from './rules';
 import { BattleSeasonSummary, BattleTeamStanding, TeamBattleStateConfig } from './types';
 
@@ -61,11 +62,11 @@ export function subscribeTeamBattleState(
         ...data,
         demoTeams:
           Array.isArray(data.demoTeams) && data.demoTeams.length > 0
-            ? data.demoTeams
+            ? normalizeOfficialTeamConfigs(data.demoTeams)
             : defaults.demoTeams,
         mainTeams:
           Array.isArray(data.mainTeams) && data.mainTeams.length > 0
-            ? data.mainTeams
+            ? normalizeOfficialTeamConfigs(data.mainTeams)
             : defaults.mainTeams,
         multipliersByMemberId: data.multipliersByMemberId || {},
         customUnlockDayNumbers: {
@@ -505,7 +506,7 @@ export async function publishTeamBattleFinaleIfMissing(
       userId: ADMIN_SYS_ID,
       userName: `🏆 Tổng Kết Chung Cuộc · ${summary.stageLabel}`,
       eventType: 'cross_banter',
-      message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Team 1'} (${champ?.cumulativeRankPoints || 0}đ · ${(
+      message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Happy Feets'} (${champ?.cumulativeRankPoints || 0}đ · ${(
         champ?.cumulativeEffectiveSteps || 0
       ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}`,
       steps: champ?.cumulativeEffectiveSteps || 0,

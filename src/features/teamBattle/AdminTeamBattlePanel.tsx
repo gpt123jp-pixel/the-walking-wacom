@@ -14,6 +14,7 @@ import {
   Swords,
   UserPlus,
 } from 'lucide-react';
+import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
@@ -501,8 +502,10 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                 <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green shrink-0">
                   Mới
                 </span>
-                <span className="text-ink-muted font-normal shrink-0">
-                  ({acc.teamId === 'team_1' ? 'Team 1' : 'Team 4'})
+                <span className="inline-flex items-center gap-1 text-ink-muted font-normal shrink-0">
+                  (
+                  <TeamAvatar teamId={acc.teamId} size="xs" />
+                  <span>{acc.teamId === 'team_1' ? 'Happy Feets' : 'Baby Sharks'}</span>)
                 </span>
               </span>
               <span
@@ -747,6 +750,29 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           </span>
         </div>
 
+        {/* Team Roster Quick Overview with Wacom Doodle Avatars */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {resolvedStageTeams.map((team) => (
+            <div
+              key={team.id}
+              className="px-2.5 py-2 rounded-xl bg-surface-card border border-line flex items-center justify-between gap-2 min-w-0"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <TeamAvatar teamId={team.id} teamName={team.name} size="xs" />
+                <span
+                  style={{ color: team.color }}
+                  className="text-xs font-bold truncate"
+                >
+                  {team.name}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-ink-muted shrink-0">
+                {team.resolvedMembers.length} TV
+              </span>
+            </div>
+          ))}
+        </div>
+
         <div className="divide-y divide-line">
           {playableMembers.map((m) => {
             const currentTeamId = memberCurrentTeamMap.get(m.id) || '';
@@ -773,20 +799,23 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  <select
-                    value={currentTeamId}
-                    disabled={busyKey !== null}
-                    onChange={(e) => handleTransferMemberTeam(m, e.target.value)}
-                    className="min-h-[40px] px-2.5 rounded-xl bg-surface-card border border-line text-base sm:text-xs font-semibold text-ink cursor-pointer"
-                    aria-label={`Chọn đội cho ${m.name}`}
-                  >
-                    <option value="">-- Chưa xếp đội --</option>
-                    {resolvedStageTeams.map((team) => (
-                      <option key={team.id} value={team.id}>
-                        {team.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="inline-flex items-center gap-1.5 pl-2 pr-1 rounded-xl bg-surface-card border border-line">
+                    <TeamAvatar teamId={currentTeamId || undefined} size="xs" />
+                    <select
+                      value={currentTeamId}
+                      disabled={busyKey !== null}
+                      onChange={(e) => handleTransferMemberTeam(m, e.target.value)}
+                      className="min-h-[38px] pr-2 bg-transparent text-base sm:text-xs font-semibold text-ink cursor-pointer focus:outline-none"
+                      aria-label={`Chọn đội cho ${m.name}`}
+                    >
+                      <option value="">-- Chưa xếp đội --</option>
+                      {resolvedStageTeams.map((team) => (
+                        <option key={team.id} value={team.id}>
+                          {team.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <div className="inline-flex items-center p-0.5 rounded-xl bg-surface-card border border-line">
                     {([1, 1.3, 1.6] as TeamBattleMultiplier[]).map((mult) => (

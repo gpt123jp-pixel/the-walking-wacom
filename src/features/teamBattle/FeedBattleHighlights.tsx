@@ -10,6 +10,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
+import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { ActivityEvent, Member, SharePayload, ThemeMode } from '../../types/wacom';
@@ -313,9 +314,17 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-2">
-                    <span style={{ color: team.teamColor }} className="text-sm font-bold truncate">
-                      {team.rank > 0 ? `${medal} #${team.rank}` : '—'} {team.teamName}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <TeamAvatar
+                        teamId={team.teamId}
+                        teamName={team.teamName}
+                        size="sm"
+                        showRing={isChampion}
+                      />
+                      <span style={{ color: team.teamColor }} className="text-sm font-bold truncate">
+                        {team.rank > 0 ? `${medal} #${team.rank}` : '—'} {team.teamName}
+                      </span>
+                    </div>
                     <span className="text-xs font-mono font-bold text-ink-gold shrink-0">
                       {team.cumulativeRankPoints}đ
                     </span>
@@ -443,12 +452,15 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
             {dailyTopTeam && (
               <div className="p-3 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="text-lg shrink-0" aria-hidden="true">
-                    🏆
-                  </span>
+                  <TeamAvatar
+                    teamId={dailyTopTeam.teamId}
+                    teamName={dailyTopTeam.teamName}
+                    size="md"
+                    showRing
+                  />
                   <div className="min-w-0">
                     <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-brand-cyan">
-                      Top 1 Thành Tích Team Hôm Nay
+                      🏆 Top 1 Thành Tích Team Hôm Nay
                     </div>
                     <div
                       style={{ color: dailyTopTeam.teamColor }}
@@ -508,8 +520,15 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                           Top {mvp.rank} MVP · {mvp.name}
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-ink-muted flex-wrap">
-                          <span style={{ color: mvp.teamColor }} className="font-semibold">
-                            {mvp.teamName}
+                          <span className="inline-flex items-center gap-1">
+                            <TeamAvatar
+                              teamId={mvp.teamId}
+                              teamName={mvp.teamName}
+                              size={14}
+                            />
+                            <span style={{ color: mvp.teamColor }} className="font-semibold">
+                              {mvp.teamName}
+                            </span>
                           </span>
                           <span>·</span>
                           <span>Gốc {mvp.rawSteps.toLocaleString('en-US')}</span>
@@ -544,9 +563,18 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                 <Users className="w-3.5 h-3.5" />
                 <span>TỔNG KẾT NỘI BỘ 23:59 · CHỈ ĐỘI BẠN THẤY</span>
               </div>
-              <h2 className="mt-0.5 text-base font-bold text-ink">
-                📊 Biểu Đồ Nội Bộ{' '}
-                {internalTeamStanding ? internalTeamStanding.teamName : 'Đội Của Bạn'}
+              <h2 className="mt-0.5 text-base font-bold text-ink flex items-center gap-2 flex-wrap">
+                {internalTeamStanding && (
+                  <TeamAvatar
+                    teamId={internalTeamStanding.teamId}
+                    teamName={internalTeamStanding.teamName}
+                    size="sm"
+                  />
+                )}
+                <span>
+                  📊 Biểu Đồ Nội Bộ{' '}
+                  {internalTeamStanding ? internalTeamStanding.teamName : 'Đội Của Bạn'}
+                </span>
               </h2>
             </div>
 
@@ -591,9 +619,19 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                <span style={{ color: internalTeamStanding.teamColor }} className="font-bold">
-                  {internalTeamStanding.teamName} · {internalTeamStanding.activeCount}/
-                  {internalTeamStanding.memberCount} thành viên đã nộp hôm nay
+                <span
+                  style={{ color: internalTeamStanding.teamColor }}
+                  className="font-bold inline-flex items-center gap-1.5"
+                >
+                  <TeamAvatar
+                    teamId={internalTeamStanding.teamId}
+                    teamName={internalTeamStanding.teamName}
+                    size="xs"
+                  />
+                  <span>
+                    {internalTeamStanding.teamName} · {internalTeamStanding.activeCount}/
+                    {internalTeamStanding.memberCount} thành viên đã nộp hôm nay
+                  </span>
                 </span>
                 <span className="font-bold text-ink-gold">
                   Tổng: {internalTeamStanding.dayEffectiveSteps.toLocaleString('en-US')} bước QĐ

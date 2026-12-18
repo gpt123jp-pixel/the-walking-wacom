@@ -56,6 +56,7 @@ import {
 } from '../utils/scoring';
 import { MidnightCountdown } from './MidnightCountdown';
 import { SpecialEventArena } from './SpecialEventArena';
+import { TeamAvatar } from './TeamAvatar';
 import { UserAvatar } from './UserAvatar';
 import { ResilientImage } from './WacomLogo';
 import { FeedBattleHighlights } from '../features/teamBattle/FeedBattleHighlights';
@@ -1491,9 +1492,11 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                   {/* Subtle Team Group Header */}
                   <div className="px-3 py-2 bg-surface-sub/90 border-b border-line flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-xs shrink-0"
-                        style={{ backgroundColor: group.teamColor }}
+                      <TeamAvatar
+                        teamId={group.teamId}
+                        teamName={group.teamName}
+                        size="sm"
+                        showRing={group.isOwnTeam}
                       />
                       <span
                         className="font-bold truncate"
@@ -1571,9 +1574,14 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                                     borderColor: `${group.teamColor}55`,
                                     backgroundColor: `${group.teamColor}16`,
                                   }}
-                                  className="px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
                                 >
-                                  {group.teamName}
+                                  <TeamAvatar
+                                    teamId={group.teamId}
+                                    teamName={group.teamName}
+                                    size={14}
+                                  />
+                                  <span>{group.teamName}</span>
                                 </span>
                                 {member.accessRole === 'admin' && (
                                   <span className="text-[11px] font-mono text-brand-cyan shrink-0">
@@ -1699,9 +1707,14 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                                 borderColor: `${battleTeam.color}55`,
                                 backgroundColor: `${battleTeam.color}16`,
                               }}
-                              className="px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold leading-none shrink-0"
                             >
-                              {battleTeam.name}
+                              <TeamAvatar
+                                teamId={battleTeam.id}
+                                teamName={battleTeam.name}
+                                size={14}
+                              />
+                              <span>{battleTeam.name}</span>
                             </span>
                           )}
                           {member.accessRole === 'admin' && (
@@ -1926,10 +1939,19 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                               {slotMeta.label}
                             </span>
                             {(isSnapshotScopedToOwnTeam || isTeamBattleNightly) && (
-                              <span className="text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
-                                {isTeamBattleNightly
-                                  ? '⚔️ Nội bộ Team Battle'
-                                  : `🌫️ Nội bộ ${viewerBattleTeam ? viewerBattleTeam.name : 'Đội bạn'}`}
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
+                                {viewerBattleTeam && (
+                                  <TeamAvatar
+                                    teamId={viewerBattleTeam.id}
+                                    teamName={viewerBattleTeam.name}
+                                    size={14}
+                                  />
+                                )}
+                                <span>
+                                  {isTeamBattleNightly
+                                    ? '⚔️ Nội bộ Team Battle'
+                                    : `🌫️ Nội bộ ${viewerBattleTeam ? viewerBattleTeam.name : 'Đội bạn'}`}
+                                </span>
                               </span>
                             )}
                             {isBattleLive && !isTeamBattleNightly && !isSnapshotScopedToOwnTeam && (

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Swords } from 'lucide-react';
+import { OFFICIAL_TEAMS, TeamAvatar } from '../../components/TeamAvatar';
 import { EVENT_LAUNCH_ISO_GMT7 } from './rules';
 
 interface TeamBattleCountdownBannerProps {
@@ -61,6 +62,25 @@ export const TeamBattleCountdownBanner: React.FC<TeamBattleCountdownBannerProps>
                 Giai đoạn Demo 4 đội (17/12 – 26/12) sắp khai mạc. Hiện tại anh em vẫn nộp ảnh bước chân và tích điểm Web 1.00 bình thường.
               </p>
             )}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {([1, 2, 3, 4] as const).map((slot) => {
+                const team = OFFICIAL_TEAMS[slot];
+                return (
+                  <span
+                    key={team.id}
+                    style={{
+                      color: team.color,
+                      borderColor: `${team.color}44`,
+                      backgroundColor: `${team.color}14`,
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-bold"
+                  >
+                    <TeamAvatar teamId={slot} teamName={team.name} size="xs" />
+                    <span>{team.name}</span>
+                  </span>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">

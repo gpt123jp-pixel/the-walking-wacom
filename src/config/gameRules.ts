@@ -1,4 +1,4 @@
-import { SeasonId, SquadId, TierConfig, TierId } from '../types/wacom';
+import { SquadId, TierConfig, TierId } from '../types/wacom';
 
 /**
  * Fixed Production Web Release Version
@@ -116,19 +116,6 @@ export const WEEKLY_MODES: Record<TierId, TierConfig> = {
 
 export const TIER_CONFIGS = WEEKLY_MODES;
 export const TIER_ORDER: TierId[] = ['chill', 'wellness', 'standard', 'warrior'];
-
-/**
- * 3-Season Roadmap Metadata
- */
-export const SEASON_ROADMAP: ReadonlyArray<{
-  id: SeasonId;
-  shortCode: string;
-  accent: string;
-}> = [
-  { id: 'season0', shortCode: 'S0', accent: '#00ADE3' },
-  { id: 'season1', shortCode: 'S1', accent: '#E10E75' },
-  { id: 'season2', shortCode: 'S2', accent: '#8FC341' },
-];
 
 /**
  * Shared Brand Colors for Squads & Avatars

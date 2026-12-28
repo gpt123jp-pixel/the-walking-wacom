@@ -4,8 +4,6 @@ export type TierId = 'chill' | 'wellness' | 'standard' | 'warrior';
 
 export type SquadId = 'cyan' | 'magenta' | 'green';
 
-export type SeasonId = 'season0' | 'season1' | 'season2';
-
 export type TabId = 'today' | 'progress' | 'battle' | 'feed' | 'moments';
 
 export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
@@ -288,15 +286,6 @@ export interface SpecialEvent {
   updatedAt?: string;
 }
 
-export interface BuddyPair {
-  id: string;
-  name: string;
-  memberAId: string;
-  memberBId: string;
-  shieldUsedCount: number;
-  accent: string;
-}
-
 export type ThemeMode = 'dark' | 'light';
 
 export interface SharePayload {
@@ -316,12 +305,10 @@ export interface SharePayload {
 export interface AppState {
   language: Language;
   activeTab: TabId;
-  activeSeason: SeasonId;
   activeMemberId: string;
   members: Member[];
   moments: MomentPost[];
   activities: ActivityEvent[];
-  buddyPairs: BuddyPair[];
   rsvpMeetupIds: string[];
   lastResetDateKey: string;
 }

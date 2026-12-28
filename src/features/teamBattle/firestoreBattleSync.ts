@@ -26,18 +26,26 @@ import {
 import {
   ADMIN_SYS_ID,
   createDefaultTeamBattleState,
+  DEFAULT_PRIZE_POSTER_URL,
   isPureSystemAdmin,
-  MISSING_3_ACCOUNTS,
+  MISSING_4_ACCOUNTS,
   normalizeOfficialTeamConfigs,
 } from './rules';
-import { BattleSeasonSummary, BattleTeamStanding, TeamBattleStateConfig } from './types';
+import {
+  BattleSeasonSummary,
+  BattleTeamStanding,
+  BottomUpLineupDoc,
+  BottomUpRepEntry,
+  TeamBattleStateConfig,
+} from './types';
 
 const SYSTEM_CONFIG_COLLECTION = 'systemConfig';
 const TEAM_BATTLE_DOC_ID = 'teamBattleState';
+const BOTTOM_UP_LINEUPS_COLLECTION = 'bottomUpLineups';
 
 /**
  * Subscribe in real time to `systemConfig/teamBattleState`.
- * Falls back gracefully to default Coming Soon config if document doesn't exist yet (zero data loss).
+ * Falls back gracefully to default config if document doesn't exist yet (zero data loss).
  */
 export function subscribeTeamBattleState(
   onState: (config: TeamBattleStateConfig) => void
@@ -60,6 +68,10 @@ export function subscribeTeamBattleState(
       onState({
         ...defaults,
         ...data,
+        prizePosterUrl:
+          typeof data.prizePosterUrl === 'string' && data.prizePosterUrl.trim().length > 0
+            ? data.prizePosterUrl.trim()
+            : DEFAULT_PRIZE_POSTER_URL,
         demoTeams:
           Array.isArray(data.demoTeams) && data.demoTeams.length > 0
             ? normalizeOfficialTeamConfigs(data.demoTeams)
@@ -112,6 +124,76 @@ export async function saveTeamBattleState(
   }
 }
 
+/**
+ * Subscribe in real time to published daily Bottom-Up 4v4v4 lineups (`bottomUpLineups/*`).
+ */
+export function subscribeBottomUpLineups(
+  onUpdate: (lineups: Record<string, BottomUpLineupDoc>) => void
+): Unsubscribe {
+  if (!db) {
+    onUpdate({});
+    return () => {};
+  }
+
+  return onSnapshot(
+    collection(db, BOTTOM_UP_LINEUPS_COLLECTION),
+    (snap) => {
+      const next: Record<string, BottomUpLineupDoc> = {};
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<BottomUpLineupDoc>;
+        const dateKey = data.dateKey || docSnap.id;
+        if (!dateKey || !data.teams) return;
+        next[dateKey] = {
+          dateKey,
+          sourceDateKey: data.sourceDateKey || getPreviousDateKey(dateKey),
+          teams: data.teams,
+          publishedAt: data.publishedAt,
+        };
+      });
+      onUpdate(next);
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, BOTTOM_UP_LINEUPS_COLLECTION);
+    }
+  );
+}
+
+/**
+ * Idempotently persist the 09:00 AM daily Bottom-Up 4v4v4 lineup to `bottomUpLineups/${dateKey}`.
+ * Writes ONLY if the document does not exist yet (prevents overwriting locked lineups).
+ */
+export async function publishBottomUpLineupIfMissing(params: {
+  dateKey: string;
+  sourceDateKey: string;
+  teams: Record<string, BottomUpRepEntry[]>;
+  forceOverwrite?: boolean;
+}): Promise<boolean> {
+  if (!db) return false;
+  const { dateKey, sourceDateKey, teams, forceOverwrite = false } = params;
+  const hasAnyMember = Object.values(teams).some((arr) => arr.length > 0);
+  if (!hasAnyMember) return false;
+
+  const ref = doc(db, BOTTOM_UP_LINEUPS_COLLECTION, dateKey);
+  try {
+    if (!forceOverwrite) {
+      const existing = await getDoc(ref);
+      if (existing.exists()) return false;
+    }
+
+    const payload: BottomUpLineupDoc = {
+      dateKey,
+      sourceDateKey,
+      teams,
+      publishedAt: new Date().toISOString(),
+    };
+    await setDoc(ref, payload);
+    return true;
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `${BOTTOM_UP_LINEUPS_COLLECTION}/${dateKey}`);
+    return false;
+  }
+}
+
 export interface RosterSeedResult {
   createdAdminSys: boolean;
   createdPlayers: string[];
@@ -123,10 +205,10 @@ export interface RosterSeedResult {
  * ADDITIVE-ONLY automatic & manual roster check (`ensureTeamBattleRosterSeeded`):
  * 1) Queries the live `users` collection from Cloud Firestore and normalizes every doc's
  *    `name` / `displayName` to diacritic-free lowercase to prevent duplicates.
- * 2) Strictly preserves all 17 existing accounts (including Toàn / Toàn Ròm) — NEVER overwrites
- *    totalPts, currentStreak, baseSteps, avatar, or PIN.
- * 3) Creates via `setDoc` ONLY the missing accounts among Charlie (id: "charlie"),
- *    Kent (id: "kent"), Richard (id: "richard"), plus dedicated Admin (id: "admin_sys", teamId: 0).
+ * 2) Strictly preserves ALL existing accounts (including Peter Nguyen, Toàn / Toàn Ròm) —
+ *    NEVER overwrites displayName, totalPts, currentStreak, baseSteps, avatar, or PIN.
+ * 3) Creates via `setDoc` ONLY the missing accounts among Charlie, Kent, Richard, Leon
+ *    (21st member), plus dedicated Admin (`admin_sys`, teamId: 0).
  */
 export async function ensureTeamBattleRosterSeeded(
   todayDateKey: string
@@ -210,8 +292,8 @@ export async function ensureTeamBattleRosterSeeded(
       }
     }
 
-    // 2. Create ONLY missing accounts among Charlie (Team 1), Kent (Team 4), Richard (Team 4)
-    for (const candidate of MISSING_3_ACCOUNTS) {
+    // 2. Create ONLY missing accounts among Charlie, Kent, Richard, Leon (idempotent, never touch existing!)
+    for (const candidate of MISSING_4_ACCOUNTS) {
       const normName = candidate.name.toLowerCase();
       const legacyId = `tb_${normName}`;
       if (
@@ -335,6 +417,7 @@ export async function adminUpdateMemberBattleDayRawSteps(params: {
         pctAchieved,
         isDateVerified: true,
         isManualEdited: true,
+        isValidForTeamScore: true,
         createdAt: serverTimestamp(),
       },
       { merge: true }
@@ -447,9 +530,11 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
     await setDoc(ref, {
       userId: ADMIN_SYS_ID,
       userName: `Chốt Sổ 23:59 · ${params.team.teamName}`,
-      targetUserId: params.team.teamId, // Used to scope visibility strictly to team members & Admin
+      targetUserId: params.team.teamId,
       eventType: 'daily_chart_snapshot',
-      message: `📊 Tổng kết nội bộ ${params.team.teamName} (${params.displayDateDM}): ${params.team.dayEffectiveSteps.toLocaleString()} bước quy đổi · Dẫn đầu: ${topNames || 'Chưa có dữ liệu'}`,
+      message: `📊 Tổng kết nội bộ ${params.team.teamName} (${params.displayDateDM}): ${params.team.dayEffectiveSteps.toLocaleString()} bước quy đổi (${params.team.dayMainPoints}đ Chính${
+        params.team.dayBottomUpPoints > 0 ? ` + ${params.team.dayBottomUpPoints}đ Bottom-Up` : ''
+      }) · Dẫn đầu: ${topNames || 'Chưa có dữ liệu'}`,
       snapshotSlot: '2359',
       snapshotDate: params.dateKey,
       steps: params.team.dayEffectiveSteps,
@@ -496,11 +581,14 @@ export async function publishTeamBattleFinaleIfMissing(
       return false;
     }
     const bootStr = summary.goldenBoot
-      ? `👟 Chiếc giày vàng Wacom: ${summary.goldenBoot.name} (${summary.goldenBoot.totalEffectiveSteps.toLocaleString()} bước)`
+      ? `👟 Chiếc Giày Vàng Wacom: ${summary.goldenBoot.name} (${summary.goldenBoot.totalEffectiveSteps.toLocaleString()} bước)`
       : '';
     const backboneStr = summary.backboneAwards
       .map((b) => `${b.emoji} ${b.title}: ${b.name} (${b.teamName} · ${b.totalEffectiveSteps.toLocaleString()})`)
       .join(' | ');
+    const femaleStr = summary.femaleBestRunner
+      ? ` | 🌸 Nữ Runner Xuất Sắc Wacom: ${summary.femaleBestRunner.name} (${summary.femaleBestRunner.teamName} · ${summary.femaleBestRunner.totalEffectiveSteps.toLocaleString()})`
+      : '';
 
     await setDoc(ref, {
       userId: ADMIN_SYS_ID,
@@ -508,7 +596,7 @@ export async function publishTeamBattleFinaleIfMissing(
       eventType: 'cross_banter',
       message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Happy Feets'} (${champ?.cumulativeRankPoints || 0}đ · ${(
         champ?.cumulativeEffectiveSteps || 0
-      ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}`,
+      ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}${femaleStr}`,
       steps: champ?.cumulativeEffectiveSteps || 0,
       pts: champ?.cumulativeRankPoints || 0,
       createdAt: serverTimestamp(),

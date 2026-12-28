@@ -12,6 +12,8 @@ export interface TeamBattleTeamConfig {
   id: string;
   name: string;
   color: string;
+  /** Optional team motto / slogan editable by Admin in real time */
+  slogan?: string;
   /** Canonical display names mapped onto real Firestore members (fallback if memberIds not yet bound) */
   memberNames: string[];
   /** Bound Firestore user IDs (populated automatically & editable by Admin) */
@@ -35,6 +37,8 @@ export interface TeamBattleStateConfig {
     main: number[];
   };
   manualFogOverride: TeamBattleFogOverride;
+  /** Optional Admin override for the Official Prize Poster image (defaults to /assets/aistudio/image_2c0b4799.png) */
+  prizePosterUrl?: string;
   lastMondayBaseSyncWeekKey?: string;
   lastReturnToWeb100SyncAt?: string;
   updatedAt?: string;
@@ -55,21 +59,150 @@ export interface BattleMemberScore {
   effectiveSteps: number;
   contributionPct: number;
   segmentColor: string;
+  isFemale?: boolean;
+}
+
+/**
+ * Sanitized member representation where sensitive step numbers are strictly `null`
+ * when masked under Fog of War (so opponent metrics never leak to client components).
+ */
+export interface BattleMaskedMemberScore {
+  memberId: string;
+  name: string;
+  avatarUrl?: string;
+  avatarColor: string;
+  initials: string;
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  multiplier: TeamBattleMultiplier;
+  segmentColor: string;
+  rawSteps: number | null;
+  cappedSteps: number | null;
+  effectiveSteps: number | null;
+  contributionPct: number | null;
+  isMasked: boolean;
 }
 
 export interface BattleTeamStanding {
   teamId: string;
   teamName: string;
   teamColor: string;
+  teamSlogan?: string;
   rank: number;
   dayEffectiveSteps: number;
+  /** Main Match daily rank points (20/15/10 in Main Event; 4/3/2/1 in Demo) */
+  dayMainPoints: number;
+  /** Bottom-Up 4v4v4 daily bonus points (+6/+4/+2 in Main Event from Day 2) */
+  dayBottomUpPoints: number;
+  /** Total daily rank points = dayMainPoints + dayBottomUpPoints */
   dayRankPoints: number;
   cumulativeEffectiveSteps: number;
+  cumulativeMainPoints: number;
+  cumulativeBottomUpPoints: number;
+  /** Total cumulative points = cumulativeMainPoints + cumulativeBottomUpPoints */
   cumulativeRankPoints: number;
   /** Ordered bottom-to-top (index 0 = highest contributor at bar bottom) */
   membersDescending: BattleMemberScore[];
   memberCount: number;
   activeCount: number;
+}
+
+/**
+ * Fog-hardened team standing passed to UI components.
+ * When `isMasked === true`, all step values are strictly `null` and `members` are ordered alphabetically.
+ */
+export interface BattleMaskedTeamStanding {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  teamSlogan?: string;
+  rank: number;
+  isMasked: boolean;
+  dayEffectiveSteps: number | null;
+  dayMainPoints: number;
+  dayBottomUpPoints: number;
+  dayRankPoints: number;
+  cumulativeEffectiveSteps: number | null;
+  cumulativeMainPoints: number;
+  cumulativeBottomUpPoints: number;
+  cumulativeRankPoints: number;
+  members: BattleMaskedMemberScore[];
+  memberCount: number;
+  activeCount: number | null;
+}
+
+export interface BottomUpRepEntry {
+  memberId: string;
+  name: string;
+  /** Rank 4..7 within their team on day D - 1 */
+  prevDayRank: number;
+  prevDayEffectiveSteps?: number;
+}
+
+export interface BottomUpLineupDoc {
+  dateKey: string; // YYYY-MM-DD (Day D)
+  sourceDateKey: string; // YYYY-MM-DD (Day D - 1)
+  teams: Record<string, BottomUpRepEntry[]>;
+  publishedAt?: string;
+}
+
+export interface BottomUpMemberStanding {
+  memberId: string;
+  name: string;
+  avatarUrl?: string;
+  avatarColor: string;
+  initials: string;
+  multiplier: TeamBattleMultiplier;
+  prevDayRank: number; // 4 | 5 | 6 | 7
+  dayEffectiveSteps: number;
+  dayRawSteps: number;
+}
+
+export interface BottomUpTeamStanding {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  teamSlogan?: string;
+  rank: number; // 0 if unranked (0 steps), 1 | 2 | 3 otherwise
+  bonusPoints: number; // 6 | 4 | 2 | 0
+  totalEffectiveSteps: number;
+  members: BottomUpMemberStanding[];
+}
+
+export interface BottomUpMaskedMemberStanding {
+  memberId: string;
+  name: string;
+  avatarUrl?: string;
+  avatarColor: string;
+  initials: string;
+  multiplier: TeamBattleMultiplier;
+  prevDayRank: number;
+  dayEffectiveSteps: number | null;
+  dayRawSteps: number | null;
+  isMasked: boolean;
+}
+
+export interface BottomUpMaskedTeamStanding {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  teamSlogan?: string;
+  rank: number;
+  bonusPoints: number;
+  totalEffectiveSteps: number | null;
+  isMasked: boolean;
+  members: BottomUpMaskedMemberStanding[];
+}
+
+export interface BottomUpDaySummary {
+  dateKey: string;
+  sourceDateKey: string;
+  isApplicableStage: boolean;
+  isOpeningDay: boolean;
+  isWaitingForLock: boolean;
+  isPersisted: boolean;
+  teams: BottomUpTeamStanding[];
 }
 
 export interface BattleDailyMvp {
@@ -87,9 +220,17 @@ export interface BattleDailyMvp {
   effectiveSteps: number;
 }
 
+export type BattleAwardKey =
+  | 'golden_boot'
+  | 'backbone_gold'
+  | 'backbone_silver'
+  | 'backbone_bronze'
+  | 'female_best_runner';
+
 export interface BattleAwardWinner {
-  awardKey: 'golden_boot' | 'backbone_gold' | 'backbone_silver' | 'backbone_bronze';
+  awardKey: BattleAwardKey;
   title: string;
+  subtitle?: string;
   emoji: string;
   memberId: string;
   name: string;
@@ -112,6 +253,7 @@ export interface BattleSeasonSummary {
   standings: BattleTeamStanding[];
   goldenBoot: BattleAwardWinner | null;
   backboneAwards: BattleAwardWinner[];
+  femaleBestRunner: BattleAwardWinner | null;
 }
 
 export interface BattleBackfillRule {

@@ -143,6 +143,8 @@ export interface FirestoreDailyLogDoc {
   isManualEdited?: boolean;
   penaltyApplied?: boolean;
   penaltyRefunded?: boolean;
+  /** False when yesterday backfill is submitted at/after 09:00 AM GMT+7 during Live Team Battle (still kept for personal Progress) */
+  isValidForTeamScore?: boolean;
   createdAt?: unknown;
 }
 
@@ -1392,6 +1394,7 @@ export async function submitStepsToFirestore(params: {
   isAdminCorrection?: boolean;
   adminCorrectionMessage?: string;
   isYesterdayBackfill?: boolean;
+  isValidForTeamScore?: boolean;
   todayDateKey?: string;
   penaltyApplied?: boolean;
   newlyUnlockedBadges: string[];
@@ -1416,6 +1419,7 @@ export async function submitStepsToFirestore(params: {
     isAdminCorrection,
     adminCorrectionMessage,
     isYesterdayBackfill,
+    isValidForTeamScore,
     todayDateKey,
     penaltyApplied,
     newlyUnlockedBadges,
@@ -1570,6 +1574,10 @@ export async function submitStepsToFirestore(params: {
         isManualEdited: Boolean(isManualEdited),
         penaltyApplied: isYesterdayBackfill ? false : Boolean(penaltyApplied),
         penaltyRefunded: Boolean(existingLog?.penaltyRefunded || penaltyRefundPts > 0),
+        isValidForTeamScore:
+          typeof isValidForTeamScore === 'boolean'
+            ? isValidForTeamScore
+            : existingLog?.isValidForTeamScore ?? true,
         createdAt: serverTimestamp(),
       };
 
@@ -1715,40 +1723,6 @@ export async function toggleMomentLikeInFirestore(params: {
     );
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, `moments/${params.momentId}`);
-    throw err;
-  }
-}
-
-/**
- * Deploy Season 2 Guardian Shield in Firestore
- */
-export async function deployShieldInFirestore(params: {
-  actor: Member;
-  target: Member;
-  actorTotalPts: number;
-}): Promise<void> {
-  if (!db) return;
-  try {
-    await setDoc(
-      doc(db, 'users', params.target.id),
-      {
-        shieldActiveToday: true,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-    await saveUserProfileToFirestore(params.actor.id, params.actor, params.actorTotalPts);
-
-    await addDoc(collection(db, 'activityFeed'), {
-      userId: params.actor.id,
-      userName: params.actor.name,
-      targetUserId: params.target.id,
-      eventType: 'shield_gift',
-      message: `${params.actor.name} deployed a Guardian Shield for ${params.target.name}`,
-      createdAt: serverTimestamp(),
-    } satisfies FirestoreActivityDoc);
-  } catch (err) {
-    logFirestoreError(err, OperationType.UPDATE, `users/${params.target.id}`);
     throw err;
   }
 }

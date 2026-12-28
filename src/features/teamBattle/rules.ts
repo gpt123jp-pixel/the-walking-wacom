@@ -1,12 +1,20 @@
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
+import { getPreviousDateKey } from '../../utils/scoring';
 import {
   BattleAwardWinner,
   BattleBackfillRule,
   BattleDailyMvp,
+  BattleMaskedTeamStanding,
   BattleMemberScore,
   BattleSeasonSummary,
   BattleTeamStanding,
+  BottomUpDaySummary,
+  BottomUpLineupDoc,
+  BottomUpMaskedTeamStanding,
+  BottomUpMemberStanding,
+  BottomUpRepEntry,
+  BottomUpTeamStanding,
   TeamBattleLifecycle,
   TeamBattleMultiplier,
   TeamBattleStage,
@@ -25,16 +33,24 @@ export const MAIN_START_DATE = '2026-12-28';
 export const MAIN_END_DATE = '2027-01-20';
 export const MAIN_FINALE_DATE = '2027-01-21';
 
-export const BATTLE_DAILY_RAW_CAP = 15000;
-export const BATTLE_YESTERDAY_CUTOFF_HOUR = 18; // 18:00 GMT+7
+export const DEFAULT_PRIZE_POSTER_URL = '/assets/aistudio/image_2c0b4799.png';
+
+/** Post-multiplier daily cap: min(round(rawSteps * multiplier), 15,000) */
+export const BATTLE_DAILY_EFFECTIVE_CAP = 15000;
+/** Backward-compatible alias */
+export const BATTLE_DAILY_RAW_CAP = BATTLE_DAILY_EFFECTIVE_CAP;
+
+/** Main Event yesterday backfill cutoff & Bottom-Up lineup auto-lock: 09:00 AM GMT+7 */
+export const BATTLE_YESTERDAY_CUTOFF_HOUR = 9;
 
 export const DEMO_RANK_POINTS = [4, 3, 2, 1] as const;
-export const MAIN_RANK_POINTS = [4, 2, 1] as const;
+export const MAIN_RANK_POINTS = [20, 15, 10] as const;
+export const BOTTOM_UP_RANK_POINTS = [6, 4, 2] as const;
 
 export const DEFAULT_DEMO_UNLOCK_DAYS = [3, 6, 9, 10];
 export const DEFAULT_MAIN_UNLOCK_DAYS = [3, 6, 9, 12, 15, 18, 21, 24];
 
-/** Canonical 17 existing accounts on Firestore */
+/** Canonical 17 existing accounts on Firestore (Peter Nguyen preserved intact!) */
 export const EXISTING_17_CANONICAL_NAMES = [
   'Albert',
   'Alex',
@@ -47,7 +63,7 @@ export const EXISTING_17_CANONICAL_NAMES = [
   'Mia',
   'Noah',
   'Peppy',
-  'Peter',
+  'Peter Nguyen',
   'Ryan',
   'Tin',
   'Toàn',
@@ -55,8 +71,7 @@ export const EXISTING_17_CANONICAL_NAMES = [
   'Wendy',
 ] as const;
 
-/** Strictly the 3 missing accounts to provision additively (zero duplicates) */
-export const MISSING_3_ACCOUNTS: ReadonlyArray<{
+export interface SeededRosterCandidate {
   id: string;
   name: string;
   displayName: string;
@@ -67,7 +82,10 @@ export const MISSING_3_ACCOUNTS: ReadonlyArray<{
   teamMultiplier: number;
   squad: 'cyan' | 'magenta' | 'green';
   chartColor: string;
-}> = [
+}
+
+/** Strictly additive accounts (Charlie, Kent, Richard + 21st member Leon — zero duplicates!) */
+export const MISSING_4_ACCOUNTS: ReadonlyArray<SeededRosterCandidate> = [
   {
     id: 'charlie',
     name: 'Charlie',
@@ -104,11 +122,26 @@ export const MISSING_3_ACCOUNTS: ReadonlyArray<{
     squad: 'magenta',
     chartColor: '#7F479B',
   },
+  {
+    id: 'leon',
+    name: 'Leon',
+    displayName: 'Leon',
+    teamId: 'main_1',
+    teamNum: 1,
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'cyan',
+    chartColor: '#00ADE3',
+  },
 ];
 
-const SEEDED_NEW_NAMES_SET = new Set(['charlie', 'kent', 'richard']);
+/** Backward-compatible alias */
+export const MISSING_3_ACCOUNTS = MISSING_4_ACCOUNTS;
 
-/** Identify the 3 newly seeded Team Battle accounts (Charlie, Kent, Richard) for "Mới" badge display */
+const SEEDED_NEW_NAMES_SET = new Set(['charlie', 'kent', 'richard', 'leon']);
+
+/** Identify seeded Team Battle accounts (Charlie, Kent, Richard, Leon) for "Mới" badge display */
 export function isNewSeededRosterMember(
   member: Pick<Member, 'id' | 'name' | 'isSeededEventAccount'> | null | undefined
 ): boolean {
@@ -147,14 +180,16 @@ export function normalizePlayerName(raw: string): string {
  * Pure system Admin account check (`id: 'admin_sys'`).
  * Excluded from all player teams, step charts, MVPs, and team pass rates.
  */
-export function isPureSystemAdmin(member: Pick<Member, 'id' | 'name' | 'accessRole'> | null | undefined): boolean {
+export function isPureSystemAdmin(
+  member: Pick<Member, 'id' | 'name' | 'accessRole'> | null | undefined
+): boolean {
   if (!member) return false;
   return member.id === ADMIN_SYS_ID;
 }
 
 /**
- * Match a canonical roster name (e.g. 'Toàn') against an existing Firestore Member
- * without ever creating duplicate accounts (e.g. 'Toàn Ròm' / 'Toan' -> 'Toàn').
+ * Match a canonical roster name (e.g. 'Toàn', 'Peter Nguyen') against an existing Firestore Member
+ * without ever creating duplicate accounts or renaming Peter Nguyen.
  */
 export function matchesCanonicalRosterName(memberName: string, canonicalName: string): boolean {
   const normMember = normalizePlayerName(memberName);
@@ -173,14 +208,17 @@ export function matchesCanonicalRosterName(memberName: string, canonicalName: st
     );
   }
 
-  // Exact first-token match (e.g., "Alex" matches "Alex" or "Alex Wacom", avoiding false positives)
-  const firstToken = normMember.split(' ')[0];
-  return firstToken === normTarget;
+  // Exact first-token match (e.g., "Peter Nguyen" matches "Peter" and vice versa)
+  const memberFirst = normMember.split(' ')[0];
+  const targetFirst = normTarget.split(' ')[0];
+  return memberFirst === targetFirst;
 }
 
-export function findMemberByCanonicalName(members: Member[], canonicalName: string): Member | undefined {
+export function findMemberByCanonicalName(
+  members: Member[],
+  canonicalName: string
+): Member | undefined {
   const playable = members.filter((m) => !isPureSystemAdmin(m));
-  // Prefer exact normalized match first
   const normTarget = normalizePlayerName(canonicalName);
   const exact = playable.find((m) => normalizePlayerName(m.name) === normTarget);
   if (exact) return exact;
@@ -189,22 +227,22 @@ export function findMemberByCanonicalName(members: Member[], canonicalName: stri
 
 export const OFFICIAL_BATTLE_TEAM_META: Record<
   string,
-  { name: string; color: string }
+  { name: string; color: string; slogan: string }
 > = {
-  team_1: { name: 'Happy Feets', color: '#00ADE3' },
-  team_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75' },
-  team_3: { name: 'Toàn Chân Giáo', color: '#8FC341' },
-  team_4: { name: 'Baby Sharks', color: '#7F479B' },
-  main_1: { name: 'Happy Feets', color: '#00ADE3' },
-  main_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75' },
-  main_3: { name: 'Toàn Chân Giáo', color: '#8FC341' },
+  team_1: { name: 'Happy Feets', color: '#00ADE3', slogan: 'Bước chân vui vẻ — Bền bỉ tới đích!' },
+  team_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75', slogan: 'Vượt mọi hoàn cảnh — Chẳng ngại đường xa!' },
+  team_3: { name: 'Toàn Chân Giáo', color: '#8FC341', slogan: 'Nội công thâm hậu — Bước nào chắc bước nấy!' },
+  team_4: { name: 'Baby Sharks', color: '#7F479B', slogan: 'Nhỏ mà có võ — Tốc độ đại dương!' },
+  main_1: { name: 'Happy Feets', color: '#00ADE3', slogan: 'Bước chân vui vẻ — Bền bỉ tới đích!' },
+  main_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75', slogan: 'Vượt mọi hoàn cảnh — Chẳng ngại đường xa!' },
+  main_3: { name: 'Toàn Chân Giáo', color: '#8FC341', slogan: 'Nội công thâm hậu — Bước nào chắc bước nấy!' },
 };
 
 const LEGACY_PLACEHOLDER_TEAM_NAME_RE = /^team\s*[1-4](?:\s*\(main\))?$/i;
 
 /**
- * Seamlessly upgrade legacy default team names ("Team 1".."Team 4" / "Team 1 (Main)") stored in Firestore
- * to the 4 official team names & Wacom colors while preserving all member assignments.
+ * Seamlessly upgrade legacy placeholder team names ("Team 1".."Team 4" / "Team 1 (Main)")
+ * while strictly preserving any custom team Name, Color, and Slogan customized by Admin!
  */
 export function normalizeOfficialTeamConfigs(
   teams: TeamBattleTeamConfig[]
@@ -212,12 +250,15 @@ export function normalizeOfficialTeamConfigs(
   return teams.map((team) => {
     const official = OFFICIAL_BATTLE_TEAM_META[team.id];
     if (!official) return team;
-    const trimmed = (team.name || '').trim();
-    const shouldUpgradeName = !trimmed || LEGACY_PLACEHOLDER_TEAM_NAME_RE.test(trimmed);
+    const trimmedName = (team.name || '').trim();
+    const shouldUpgradeName = !trimmedName || LEGACY_PLACEHOLDER_TEAM_NAME_RE.test(trimmedName);
+    const trimmedColor = (team.color || '').trim();
+    const validColor = /^#[0-9a-fA-F]{6}$/.test(trimmedColor) ? trimmedColor : official.color;
     return {
       ...team,
-      name: shouldUpgradeName ? official.name : trimmed,
-      color: official.color,
+      name: shouldUpgradeName ? official.name : trimmedName,
+      color: validColor,
+      slogan: typeof team.slogan === 'string' ? team.slogan : official.slogan,
     };
   });
 }
@@ -228,6 +269,7 @@ export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
       id: 'team_1',
       name: 'Happy Feets',
       color: '#00ADE3',
+      slogan: OFFICIAL_BATTLE_TEAM_META.team_1.slogan,
       memberNames: ['Ryan', 'Wendy', 'Brian', 'Jack', 'Charlie'],
       memberIds: [],
     },
@@ -235,6 +277,7 @@ export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
       id: 'team_2',
       name: 'Hoàn Cảnh Tông',
       color: '#E10E75',
+      slogan: OFFICIAL_BATTLE_TEAM_META.team_2.slogan,
       memberNames: ['Luis', 'Lucy', 'Noah', 'Tracy', 'Toàn'],
       memberIds: [],
     },
@@ -242,13 +285,15 @@ export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
       id: 'team_3',
       name: 'Toàn Chân Giáo',
       color: '#8FC341',
-      memberNames: ['Albert', 'Hannah', 'Peter', 'Peppy', 'Lewan'],
+      slogan: OFFICIAL_BATTLE_TEAM_META.team_3.slogan,
+      memberNames: ['Albert', 'Hannah', 'Peter Nguyen', 'Peppy', 'Lewan'],
       memberIds: [],
     },
     {
       id: 'team_4',
       name: 'Baby Sharks',
       color: '#7F479B',
+      slogan: OFFICIAL_BATTLE_TEAM_META.team_4.slogan,
       memberNames: ['Alex', 'Tin', 'Mia', 'Kent', 'Richard'],
       memberIds: [],
     },
@@ -257,16 +302,37 @@ export function createDefaultDemoTeams(): TeamBattleTeamConfig[] {
 
 export function createDefaultMainTeams(): TeamBattleTeamConfig[] {
   return [
-    { id: 'main_1', name: 'Happy Feets', color: '#00ADE3', memberNames: [], memberIds: [] },
-    { id: 'main_2', name: 'Hoàn Cảnh Tông', color: '#E10E75', memberNames: [], memberIds: [] },
-    { id: 'main_3', name: 'Toàn Chân Giáo', color: '#8FC341', memberNames: [], memberIds: [] },
+    {
+      id: 'main_1',
+      name: 'Happy Feets',
+      color: '#00ADE3',
+      slogan: OFFICIAL_BATTLE_TEAM_META.main_1.slogan,
+      memberNames: [],
+      memberIds: [],
+    },
+    {
+      id: 'main_2',
+      name: 'Hoàn Cảnh Tông',
+      color: '#E10E75',
+      slogan: OFFICIAL_BATTLE_TEAM_META.main_2.slogan,
+      memberNames: [],
+      memberIds: [],
+    },
+    {
+      id: 'main_3',
+      name: 'Toàn Chân Giáo',
+      color: '#8FC341',
+      slogan: OFFICIAL_BATTLE_TEAM_META.main_3.slogan,
+      memberNames: [],
+      memberIds: [],
+    },
   ];
 }
 
 export function createDefaultTeamBattleState(): TeamBattleStateConfig {
   return {
     mode: 'auto',
-    activeStage: 'demo',
+    activeStage: 'main',
     demoStartDate: DEMO_START_DATE,
     demoEndDate: DEMO_END_DATE,
     mainStartDate: MAIN_START_DATE,
@@ -279,6 +345,7 @@ export function createDefaultTeamBattleState(): TeamBattleStateConfig {
       main: [...DEFAULT_MAIN_UNLOCK_DAYS],
     },
     manualFogOverride: 'auto',
+    prizePosterUrl: DEFAULT_PRIZE_POSTER_URL,
   };
 }
 
@@ -295,7 +362,6 @@ export function resolveTeamBattleLifecycle(
   if (config.mode === 'web_1_00') return 'web_1_00';
   if (config.mode === 'test_live') return 'live';
 
-  // Auto schedule based on GMT+7 calendar date
   if (todayDateKey < config.demoStartDate) {
     return 'coming_soon';
   }
@@ -327,7 +393,7 @@ export function getStageDateBounds(
       endDate: config.mainEndDate || MAIN_END_DATE,
       finaleDate: MAIN_FINALE_DATE,
       totalDays: 24,
-      label: 'Giai đoạn 2 — Main Event (28/12 – 20/01)',
+      label: 'Main Event Chính Thức (28/12/2026 – 20/01/2027)',
     };
   }
   return {
@@ -375,16 +441,37 @@ export function getBattleDayNumber(
 
 /** Default multiplier by player name, overridden by Admin config if present */
 export function getMemberBattleMultiplier(
-  member: Pick<Member, 'id' | 'name'>,
+  member: Pick<Member, 'id' | 'name' | 'teamMultiplier'>,
   config: TeamBattleStateConfig
 ): TeamBattleMultiplier {
   const custom = config.multipliersByMemberId?.[member.id];
   if (custom === 1 || custom === 1.3 || custom === 1.6) return custom;
+  if (member.teamMultiplier === 1.6 || member.teamMultiplier === 1.3) {
+    return member.teamMultiplier;
+  }
   const norm = normalizePlayerName(member.name);
   const firstToken = norm.split(' ')[0];
   if (MARRIED_FEMALE_NAMES.has(norm) || MARRIED_FEMALE_NAMES.has(firstToken)) return 1.6;
   if (SINGLE_FEMALE_NAMES.has(norm) || SINGLE_FEMALE_NAMES.has(firstToken)) return 1.3;
   return 1;
+}
+
+/** Identify female runners for Giải 4 (Nữ Runner Xuất Sắc Wacom) */
+export function isFemaleBattleMember(
+  member: Pick<Member, 'id' | 'name' | 'gender' | 'teamMultiplier'>,
+  config: TeamBattleStateConfig
+): boolean {
+  if (member.gender === 'F') return true;
+  if (member.gender === 'M') return false;
+  if (getMemberBattleMultiplier(member, config) > 1) return true;
+  const norm = normalizePlayerName(member.name);
+  const firstToken = norm.split(' ')[0];
+  return (
+    MARRIED_FEMALE_NAMES.has(norm) ||
+    MARRIED_FEMALE_NAMES.has(firstToken) ||
+    SINGLE_FEMALE_NAMES.has(norm) ||
+    SINGLE_FEMALE_NAMES.has(firstToken)
+  );
 }
 
 export function getMultiplierBadgeText(multiplier: TeamBattleMultiplier): string {
@@ -393,23 +480,28 @@ export function getMultiplierBadgeText(multiplier: TeamBattleMultiplier): string
   return '×1.0';
 }
 
-/** Core Team Battle Effective Steps formula: min(rawSteps, 15000) * multiplier */
+/**
+ * Main Event Core Formula (POST-MULTIPLIER CAP):
+ * `effectiveSteps = Math.min(Math.round(rawSteps * multiplier), 15000)`
+ * Every member (male & female) contributes at most 15,000 effective steps/day to the team & individual awards.
+ */
 export function calculateBattleEffectiveSteps(
   rawSteps: number,
   multiplier: TeamBattleMultiplier
 ): { cappedSteps: number; effectiveSteps: number } {
   const safeRaw = Math.max(0, Math.round(rawSteps || 0));
-  const cappedSteps = Math.min(safeRaw, BATTLE_DAILY_RAW_CAP);
+  const multiplied = Math.round(safeRaw * multiplier);
+  const effectiveSteps = Math.min(multiplied, BATTLE_DAILY_EFFECTIVE_CAP);
   return {
-    cappedSteps,
-    effectiveSteps: Math.round(cappedSteps * multiplier),
+    cappedSteps: effectiveSteps,
+    effectiveSteps,
   };
 }
 
 /**
  * Fog of War rule:
  * - Demo: unlocked on Day 3, 6, 9, 10 (or after stage end)
- * - Main: unlocked on Day 3, 6, 9, 12, 15, 18, 21, 24 (or after stage end)
+ * - Main: unlocked on Day 3, 6, 9, 12, 15, 18, 21, 24 (30/12, 02/01, 05/01, 08/01, 11/01, 14/01, 17/01, 20/01)
  * - Manual Admin override respected
  */
 export function isFogUnlockedForDate(
@@ -434,7 +526,10 @@ export function isFogUnlockedForDate(
 }
 
 /**
- * Yesterday backfill & 18:00 cutoff rule (plus Final Day hard lock)
+ * Yesterday backfill & 09:00 AM GMT+7 cutoff rule (plus Final Day hard lock).
+ * - Before 09:00 AM: `allowYesterdayForEvent = true` -> `isValidForTeamScore = true`
+ * - At/After 09:00 AM: `allowYesterdayForEvent = false` -> `isValidForTeamScore = false`
+ *   (still saves to personal `dailyLogs` for Tab Tiến Độ, excluded from Team Battle scoring!)
  */
 export function getBattleBackfillRule(
   lifecycle: TeamBattleLifecycle,
@@ -467,18 +562,18 @@ export function getBattleBackfillRule(
     return {
       allowYesterdayForEvent: true,
       isFinalEventDay: false,
-      cutoffLabel: 'Nộp bù hôm qua mở đến 18:00',
+      cutoffLabel: 'Nộp bù hôm qua mở đến 09:00 AM',
       reason:
-        'Ảnh hôm qua nộp trước 18:00 (GMT+7) được tính đầy đủ vào bảng điểm Đội ngày hôm qua.',
+        'Ảnh hôm qua nộp trước 09:00 AM (GMT+7) được gắn cờ hợp lệ và tính đầy đủ vào điểm Đội Chính & Trận Phụ Bottom-Up ngày hôm qua.',
     };
   }
 
   return {
     allowYesterdayForEvent: false,
     isFinalEventDay: false,
-    cutoffLabel: 'Đã chốt điểm đội hôm qua lúc 18:00',
+    cutoffLabel: 'Đã chốt điểm đội hôm qua lúc 09:00 AM',
     reason:
-      'Đã qua 18:00 — ảnh hôm qua không còn cộng vào điểm Đội ngày hôm qua (vẫn lưu vào nhật ký cá nhân).',
+      'Đã qua 09:00 AM — ảnh nộp bù hôm qua vẫn lưu vào Tab Tiến Độ cá nhân nhưng KHÔNG cộng vào điểm Đội Team Battle (isValidForTeamScore: false).',
   };
 }
 
@@ -537,10 +632,77 @@ export function findMemberBattleTeam(
   return teams.find((t) => t.resolvedMembers.some((m) => m.id === memberId)) || null;
 }
 
+/** Helper to assign tie-aware rank points (0 steps => 0 points always) */
+function scoreTeamsByTable(
+  rows: Array<{ teamId: string; totalEff: number }>,
+  pointsTable: readonly number[]
+): Map<string, { pts: number; rank: number }> {
+  const result = new Map<string, { pts: number; rank: number }>();
+  rows.forEach((r) => result.set(r.teamId, { pts: 0, rank: 0 }));
+
+  const active = rows
+    .filter((r) => r.totalEff > 0)
+    .sort((a, b) => b.totalEff - a.totalEff);
+
+  let prevEff: number | null = null;
+  let tiedIdx = 0;
+  active.forEach((row, idx) => {
+    if (prevEff === null || row.totalEff < prevEff) {
+      tiedIdx = idx;
+      prevEff = row.totalEff;
+    }
+    const pts = pointsTable[Math.min(tiedIdx, pointsTable.length - 1)] ?? 0;
+    result.set(row.teamId, { pts, rank: tiedIdx + 1 });
+  });
+
+  return result;
+}
+
 /**
- * Compute team standings, daily rank points (4-3-2-1 or 4-2-1), cumulative points,
- * stacked bar segments (ordered bottom = highest contributor -> top = lowest),
- * Top 2 Daily MVP, and Season Finale Awards (Golden Boot + Gold/Silver/Bronze Backbone).
+ * Compute dynamic Bottom-Up 4v4v4 lineup (Rank 4 -> Rank 7 of each team) based on day D - 1 effectiveSteps.
+ */
+export function computeBottomUpLineupFromSourceDay(params: {
+  teams: Array<TeamBattleTeamConfig & { resolvedMembers: Member[] }>;
+  getMemberDayCalc: (
+    m: Member,
+    dk: string
+  ) => { raw: number; cappedSteps: number; multiplier: TeamBattleMultiplier; effectiveSteps: number };
+  sourceDateKey: string;
+}): Record<string, BottomUpRepEntry[]> {
+  const { teams, getMemberDayCalc, sourceDateKey } = params;
+  const result: Record<string, BottomUpRepEntry[]> = {};
+
+  for (const team of teams) {
+    const scored = team.resolvedMembers.map((m) => {
+      const calc = getMemberDayCalc(m, sourceDateKey);
+      return { member: m, eff: calc.effectiveSteps, raw: calc.raw };
+    });
+    // Sort descending by effectiveSteps(D - 1), tie-break by rawSteps desc then name asc
+    scored.sort(
+      (a, b) => b.eff - a.eff || b.raw - a.raw || a.member.name.localeCompare(b.member.name, 'vi')
+    );
+
+    // Take Rank 4 -> Rank 7 (indices 3..6). If team has <= 4 members, fallback cleanly.
+    const startIdx = scored.length >= 7 ? 3 : Math.max(0, scored.length - 4);
+    const reps = scored.slice(startIdx, startIdx + 4).map((entry, idx) => ({
+      memberId: entry.member.id,
+      name: entry.member.name,
+      prevDayRank: startIdx + idx + 1,
+      prevDayEffectiveSteps: entry.eff,
+    }));
+    result[team.id] = reps;
+  }
+
+  return result;
+}
+
+/**
+ * Compute full Team Battle standings:
+ * - Main Match: 20 / 15 / 10 (Main Event) or 4 / 3 / 2 / 1 (Demo), 0 steps = 0 points
+ * - Bottom-Up Side Match (4v4v4): +6 / +4 / +2 starting Day 2 (2026-12-29) in Main Event
+ * - Respects `log.isValidForTeamScore !== false` (post-09:00 AM yesterday backfills excluded from team battle)
+ * - Post-multiplier 15,000 cap: `min(round(rawSteps * multiplier), 15000)`
+ * - Computes all 5 official individual awards on cumulative capped `effectiveSteps`
  */
 export function computeBattleStandings(params: {
   config: TeamBattleStateConfig;
@@ -549,29 +711,45 @@ export function computeBattleStandings(params: {
   logs: FirestoreDailyLogDoc[];
   selectedDateKey: string; // specific dateKey OR 'ALL' for full season
   todayDateKey: string;
+  currentHour?: number;
+  persistedBottomUpLineups?: Record<string, BottomUpLineupDoc>;
 }): {
   dayStandings: BattleTeamStanding[];
   seasonStandings: BattleTeamStanding[];
   dailyMvps: BattleDailyMvp[];
   seasonSummary: BattleSeasonSummary;
+  bottomUpDay: BottomUpDaySummary;
+  computedLineupForToday: Record<string, BottomUpRepEntry[]> | null;
   availableDates: string[];
 } {
-  const { config, stage, members, logs, selectedDateKey, todayDateKey } = params;
+  const {
+    config,
+    stage,
+    members,
+    logs,
+    selectedDateKey,
+    todayDateKey,
+    currentHour = 12,
+    persistedBottomUpLineups = {},
+  } = params;
   const bounds = getStageDateBounds(config, stage);
   const availableDates = enumerateDateKeys(bounds.startDate, bounds.endDate);
   const teams = resolveTeamsWithMembers(config, stage, members);
-  const rankPointsTable = stage === 'main' ? MAIN_RANK_POINTS : DEMO_RANK_POINTS;
+  const mainPointsTable = stage === 'main' ? MAIN_RANK_POINTS : DEMO_RANK_POINTS;
+  const memberById = new Map(members.map((m) => [m.id, m]));
 
-  // Build map: `${userId}_${logDate}` -> rawSteps
+  // Build map: `${userId}_${logDate}` -> rawSteps (ONLY logs valid for Team Battle scoring!)
   const rawStepsMap = new Map<string, number>();
   for (const log of logs) {
     if (!log.userId || !log.logDate) continue;
+    // Exclude late yesterday backfills submitted >= 09:00 AM next day
+    if (log.isValidForTeamScore === false) continue;
     const key = `${log.userId}_${log.logDate}`;
     const prev = rawStepsMap.get(key) ?? 0;
     const val = Math.max(0, Number(log.steps) || 0);
     if (val > prev) rawStepsMap.set(key, val);
   }
-  // Always overlay live todaySteps from `members` so UI updates instantly when a user submits!
+  // Overlay live todaySteps from `members` so UI reflects today's submissions instantaneously
   for (const m of members) {
     if (isPureSystemAdmin(m)) continue;
     const key = `${m.id}_${todayDateKey}`;
@@ -581,7 +759,6 @@ export function computeBattleStandings(params: {
     }
   }
 
-  // Helper to get a member's raw & effective steps on a specific dateKey
   const getMemberDayCalc = (m: Member, dk: string) => {
     const raw = rawStepsMap.get(`${m.id}_${dk}`) ?? 0;
     const mult = getMemberBattleMultiplier(m, config);
@@ -589,23 +766,136 @@ export function computeBattleStandings(params: {
     return { raw, cappedSteps, multiplier: mult, effectiveSteps };
   };
 
-  // Track cumulative rank points & cumulative steps across all elapsed dates in this stage
-  const cumulativeRankPtsByTeam = new Map<string, number>();
+  const cumulativeMainPtsByTeam = new Map<string, number>();
+  const cumulativeBottomUpPtsByTeam = new Map<string, number>();
   const cumulativeEffByTeam = new Map<string, number>();
   const cumulativeMemberEff = new Map<string, number>();
   const cumulativeMemberRaw = new Map<string, number>();
-  const dayRankPtsByDateAndTeam = new Map<string, Map<string, number>>();
+  const dayMainPtsByDateAndTeam = new Map<string, Map<string, number>>();
+  const dayBottomUpPtsByDateAndTeam = new Map<string, Map<string, number>>();
+  const bottomUpSummaryByDate = new Map<string, BottomUpDaySummary>();
 
   teams.forEach((t) => {
-    cumulativeRankPtsByTeam.set(t.id, 0);
+    cumulativeMainPtsByTeam.set(t.id, 0);
+    cumulativeBottomUpPtsByTeam.set(t.id, 0);
     cumulativeEffByTeam.set(t.id, 0);
   });
 
-  // In test_live mode when todayDateKey is outside the calendar range, still count todayDateKey as active day
+  // In test_live mode when todayDateKey is outside the calendar range, still include todayDateKey
   const scoringDates =
     config.mode === 'test_live' && !availableDates.includes(todayDateKey)
       ? [...availableDates.filter((d) => d <= todayDateKey), todayDateKey]
       : availableDates.filter((d) => d <= todayDateKey);
+
+  const buildBottomUpForDate = (dk: string): BottomUpDaySummary => {
+    const sourceDateKey = getPreviousDateKey(dk);
+    if (stage !== 'main') {
+      return {
+        dateKey: dk,
+        sourceDateKey,
+        isApplicableStage: false,
+        isOpeningDay: false,
+        isWaitingForLock: false,
+        isPersisted: false,
+        teams: [],
+      };
+    }
+
+    if (dk <= bounds.startDate) {
+      return {
+        dateKey: dk,
+        sourceDateKey,
+        isApplicableStage: true,
+        isOpeningDay: true,
+        isWaitingForLock: false,
+        isPersisted: false,
+        teams: [],
+      };
+    }
+
+    const persisted = persistedBottomUpLineups[dk];
+    const isWaitingForLock =
+      dk === todayDateKey && currentHour < BATTLE_YESTERDAY_CUTOFF_HOUR && !persisted;
+
+    const lineupByTeam =
+      persisted?.teams && Object.keys(persisted.teams).length > 0
+        ? persisted.teams
+        : computeBottomUpLineupFromSourceDay({
+            teams,
+            getMemberDayCalc,
+            sourceDateKey,
+          });
+
+    const teamDrafts = teams.map((t) => {
+      const reps = lineupByTeam[t.id] || [];
+      const memberRows: BottomUpMemberStanding[] = reps
+        .map((rep): BottomUpMemberStanding | null => {
+          const liveMember =
+            memberById.get(rep.memberId) ||
+            t.resolvedMembers.find((m) => m.id === rep.memberId);
+          if (!liveMember) return null;
+          const calc = getMemberDayCalc(liveMember, dk);
+          return {
+            memberId: liveMember.id,
+            name: liveMember.name,
+            avatarUrl: liveMember.avatarUrl,
+            avatarColor: liveMember.avatarColor,
+            initials: liveMember.initials,
+            multiplier: calc.multiplier,
+            prevDayRank: rep.prevDayRank,
+            dayEffectiveSteps: calc.effectiveSteps,
+            dayRawSteps: calc.raw,
+          };
+        })
+        .filter((x): x is BottomUpMemberStanding => x !== null)
+        .sort((a, b) => a.prevDayRank - b.prevDayRank);
+
+      const totalEff = memberRows.reduce((sum, r) => sum + r.dayEffectiveSteps, 0);
+      return {
+        team: t,
+        members: memberRows,
+        totalEff,
+      };
+    });
+
+    const bonusMap = isWaitingForLock
+      ? new Map(teams.map((t) => [t.id, { pts: 0, rank: 0 }]))
+      : scoreTeamsByTable(
+          teamDrafts.map((d) => ({ teamId: d.team.id, totalEff: d.totalEff })),
+          BOTTOM_UP_RANK_POINTS
+        );
+
+    const buTeams: BottomUpTeamStanding[] = teamDrafts
+      .map((d) => {
+        const scored = bonusMap.get(d.team.id) || { pts: 0, rank: 0 };
+        return {
+          teamId: d.team.id,
+          teamName: d.team.name,
+          teamColor: d.team.color,
+          teamSlogan: d.team.slogan,
+          rank: scored.rank,
+          bonusPoints: scored.pts,
+          totalEffectiveSteps: d.totalEff,
+          members: d.members,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.bonusPoints - a.bonusPoints ||
+          b.totalEffectiveSteps - a.totalEffectiveSteps ||
+          a.teamName.localeCompare(b.teamName, 'vi')
+      );
+
+    return {
+      dateKey: dk,
+      sourceDateKey,
+      isApplicableStage: true,
+      isOpeningDay: false,
+      isWaitingForLock,
+      isPersisted: Boolean(persisted),
+      teams: buTeams,
+    };
+  };
 
   for (const dk of scoringDates) {
     const dayTotals = teams.map((t) => {
@@ -617,34 +907,31 @@ export function computeBattleStandings(params: {
         cumulativeMemberRaw.set(m.id, (cumulativeMemberRaw.get(m.id) ?? 0) + calc.raw);
       }
       cumulativeEffByTeam.set(t.id, (cumulativeEffByTeam.get(t.id) ?? 0) + teamEff);
-      return { teamId: t.id, teamEff };
+      return { teamId: t.id, totalEff: teamEff };
     });
 
-    // Only teams with effectiveSteps > 0 earn daily rank points (0 steps = 0 points!)
-    // Tied teams with identical effectiveSteps > 0 share the same rank & points.
-    const ptsForDate = new Map<string, number>();
-    dayTotals.forEach((x) => ptsForDate.set(x.teamId, 0));
+    // Main Match points (20/15/10 in Main Event, 4/3/2/1 in Demo; 0 steps = 0 points)
+    const mainScored = scoreTeamsByTable(dayTotals, mainPointsTable);
+    const mainPtsForDate = new Map<string, number>();
+    mainScored.forEach((val, teamId) => {
+      mainPtsForDate.set(teamId, val.pts);
+      cumulativeMainPtsByTeam.set(teamId, (cumulativeMainPtsByTeam.get(teamId) ?? 0) + val.pts);
+    });
+    dayMainPtsByDateAndTeam.set(dk, mainPtsForDate);
 
-    const activeDayTeams = dayTotals
-      .filter((x) => x.teamEff > 0)
-      .sort((a, b) => b.teamEff - a.teamEff);
-
-    let prevEff: number | null = null;
-    let tiedRankIdx = 0;
-    activeDayTeams.forEach((row, idx) => {
-      if (prevEff === null || row.teamEff < prevEff) {
-        tiedRankIdx = idx;
-        prevEff = row.teamEff;
-      }
-      const pts = rankPointsTable[Math.min(tiedRankIdx, rankPointsTable.length - 1)] ?? 1;
-      ptsForDate.set(row.teamId, pts);
-      cumulativeRankPtsByTeam.set(
-        row.teamId,
-        (cumulativeRankPtsByTeam.get(row.teamId) ?? 0) + pts
+    // Bottom-Up Side Match (+6/+4/+2 starting Day 2 in Main Event)
+    const buSummary = buildBottomUpForDate(dk);
+    bottomUpSummaryByDate.set(dk, buSummary);
+    const buPtsForDate = new Map<string, number>();
+    teams.forEach((t) => buPtsForDate.set(t.id, 0));
+    for (const bt of buSummary.teams) {
+      buPtsForDate.set(bt.teamId, bt.bonusPoints);
+      cumulativeBottomUpPtsByTeam.set(
+        bt.teamId,
+        (cumulativeBottomUpPtsByTeam.get(bt.teamId) ?? 0) + bt.bonusPoints
       );
-    });
-
-    dayRankPtsByDateAndTeam.set(dk, ptsForDate);
+    }
+    dayBottomUpPtsByDateAndTeam.set(dk, buPtsForDate);
   }
 
   const buildStandingsForScope = (scopeDate: string | 'ALL'): BattleTeamStanding[] => {
@@ -652,6 +939,7 @@ export function computeBattleStandings(params: {
       const palette = TEAM_SEGMENT_PALETTES[t.id] || TEAM_SEGMENT_PALETTES.team_1;
       const memberScores: BattleMemberScore[] = t.resolvedMembers.map((m) => {
         const mult = getMemberBattleMultiplier(m, config);
+        const femaleFlag = isFemaleBattleMember(m, config);
         if (scopeDate === 'ALL') {
           const eff = cumulativeMemberEff.get(m.id) ?? 0;
           const raw = cumulativeMemberRaw.get(m.id) ?? 0;
@@ -665,11 +953,12 @@ export function computeBattleStandings(params: {
             teamName: t.name,
             teamColor: t.color,
             rawSteps: raw,
-            cappedSteps: Math.min(raw, BATTLE_DAILY_RAW_CAP * Math.max(1, scoringDates.length)),
+            cappedSteps: eff,
             multiplier: mult,
             effectiveSteps: eff,
             contributionPct: 0,
             segmentColor: palette[0],
+            isFemale: femaleFlag,
           };
         }
         const calc = getMemberDayCalc(m, scopeDate);
@@ -688,6 +977,7 @@ export function computeBattleStandings(params: {
           effectiveSteps: calc.effectiveSteps,
           contributionPct: 0,
           segmentColor: palette[0],
+          isFemale: femaleFlag,
         };
       });
 
@@ -699,20 +989,34 @@ export function computeBattleStandings(params: {
         s.segmentColor = palette[idx % palette.length];
       });
 
-      const dayPts =
+      const cumMainPts = cumulativeMainPtsByTeam.get(t.id) ?? 0;
+      const cumBuPts = cumulativeBottomUpPtsByTeam.get(t.id) ?? 0;
+      const cumTotalPts = cumMainPts + cumBuPts;
+
+      const dayMainPts =
         scopeDate === 'ALL'
-          ? cumulativeRankPtsByTeam.get(t.id) ?? 0
-          : dayRankPtsByDateAndTeam.get(scopeDate)?.get(t.id) ?? 0;
+          ? cumMainPts
+          : dayMainPtsByDateAndTeam.get(scopeDate)?.get(t.id) ?? 0;
+      const dayBuPts =
+        scopeDate === 'ALL'
+          ? cumBuPts
+          : dayBottomUpPtsByDateAndTeam.get(scopeDate)?.get(t.id) ?? 0;
+      const dayTotalPts = dayMainPts + dayBuPts;
 
       return {
         teamId: t.id,
         teamName: t.name,
         teamColor: t.color,
+        teamSlogan: t.slogan,
         rank: 1,
         dayEffectiveSteps: totalEff,
-        dayRankPoints: dayPts,
+        dayMainPoints: dayMainPts,
+        dayBottomUpPoints: dayBuPts,
+        dayRankPoints: dayTotalPts,
         cumulativeEffectiveSteps: cumulativeEffByTeam.get(t.id) ?? 0,
-        cumulativeRankPoints: cumulativeRankPtsByTeam.get(t.id) ?? 0,
+        cumulativeMainPoints: cumMainPts,
+        cumulativeBottomUpPoints: cumBuPts,
+        cumulativeRankPoints: cumTotalPts,
         membersDescending: memberScores,
         memberCount: t.resolvedMembers.length,
         activeCount: memberScores.filter((s) => s.effectiveSteps > 0).length,
@@ -724,7 +1028,8 @@ export function computeBattleStandings(params: {
         ? b.cumulativeRankPoints - a.cumulativeRankPoints ||
           b.cumulativeEffectiveSteps - a.cumulativeEffectiveSteps ||
           a.teamName.localeCompare(b.teamName)
-        : b.dayEffectiveSteps - a.dayEffectiveSteps ||
+        : b.dayRankPoints - a.dayRankPoints ||
+          b.dayEffectiveSteps - a.dayEffectiveSteps ||
           b.cumulativeRankPoints - a.cumulativeRankPoints ||
           a.teamName.localeCompare(b.teamName)
     );
@@ -739,7 +1044,7 @@ export function computeBattleStandings(params: {
       const hasScore =
         scopeDate === 'ALL'
           ? r.cumulativeEffectiveSteps > 0 || r.cumulativeRankPoints > 0
-          : r.dayEffectiveSteps > 0;
+          : r.dayEffectiveSteps > 0 || r.dayRankPoints > 0;
       if (!hasScore) {
         r.rank = 0;
         return;
@@ -751,9 +1056,8 @@ export function computeBattleStandings(params: {
       const isTiedWithPrev =
         prevPts !== null &&
         prevSteps !== null &&
-        (scopeDate === 'ALL'
-          ? scorePts === prevPts && scoreSteps === prevSteps
-          : scoreSteps === prevSteps);
+        scorePts === prevPts &&
+        scoreSteps === prevSteps;
 
       if (!isTiedWithPrev) {
         currentRank = rankedCount;
@@ -767,6 +1071,25 @@ export function computeBattleStandings(params: {
 
   const seasonStandings = buildStandingsForScope('ALL');
   const dayStandings = buildStandingsForScope(selectedDateKey);
+
+  // Active Bottom-Up day summary (selected date, or today if 'ALL')
+  const bottomUpTargetDate =
+    selectedDateKey === 'ALL'
+      ? todayDateKey <= bounds.endDate && todayDateKey >= bounds.startDate
+        ? todayDateKey
+        : scoringDates[scoringDates.length - 1] || bounds.startDate
+      : selectedDateKey;
+  const bottomUpDay =
+    bottomUpSummaryByDate.get(bottomUpTargetDate) || buildBottomUpForDate(bottomUpTargetDate);
+
+  const computedLineupForToday =
+    stage === 'main' && todayDateKey > bounds.startDate && todayDateKey <= bounds.endDate
+      ? computeBottomUpLineupFromSourceDay({
+          teams,
+          getMemberDayCalc,
+          sourceDateKey: getPreviousDateKey(todayDateKey),
+        })
+      : null;
 
   // Top 2 Daily MVP (public across ALL teams for `todayDateKey` or selected date)
   const mvpDateKey = selectedDateKey === 'ALL' ? todayDateKey : selectedDateKey;
@@ -797,7 +1120,10 @@ export function computeBattleStandings(params: {
     }
   }
   allDayPlayers.sort(
-    (a, b) => b.effectiveSteps - a.effectiveSteps || b.rawSteps - a.rawSteps || a.member.name.localeCompare(b.member.name)
+    (a, b) =>
+      b.effectiveSteps - a.effectiveSteps ||
+      b.rawSteps - a.rawSteps ||
+      a.member.name.localeCompare(b.member.name)
   );
 
   const dailyMvps: BattleDailyMvp[] = allDayPlayers.slice(0, 2).map((row, idx) => ({
@@ -815,101 +1141,148 @@ export function computeBattleStandings(params: {
     effectiveSteps: row.effectiveSteps,
   }));
 
-  // Season Finale Awards:
-  // 1) Chiếc giày vàng Wacom (Golden Boot):
-  //    Same rule for BOTH Demo & Main Event: top cumulative effectiveSteps player on Champion Team (Wacom chân dẻo, Rank #1).
-  let goldenBoot: BattleAwardWinner | null = null;
-  const championTeam = seasonStandings.find(
-    (team) => team.rank === 1 && team.cumulativeEffectiveSteps > 0
-  );
-  if (championTeam && championTeam.membersDescending[0]?.effectiveSteps > 0) {
-    const topChamp = championTeam.membersDescending[0];
-    goldenBoot = {
-      awardKey: 'golden_boot',
-      title: 'Chiếc giày vàng Wacom',
-      emoji: '👟',
-      memberId: topChamp.memberId,
-      name: topChamp.name,
-      avatarUrl: topChamp.avatarUrl,
-      avatarColor: topChamp.avatarColor,
-      initials: topChamp.initials,
-      teamId: championTeam.teamId,
-      teamName: championTeam.teamName,
-      teamColor: championTeam.teamColor,
-      teamRank: 1,
-      totalEffectiveSteps: topChamp.effectiveSteps,
-      totalRawSteps: topChamp.rawSteps,
-    };
+  // =========================================================================
+  // 5 OFFICIAL INDIVIDUAL AWARDS (based on cumulative capped effectiveSteps)
+  // =========================================================================
+  // Main Event:
+  //   - Giải Đặc Biệt: Chiếc Giày Vàng Wacom (#1 overall across entire tournament)
+  //   - Giải 1: Sống Lưng Vàng Wacom (#2 overall)
+  //   - Giải 2: Sống Lưng Bạc Wacom (#3 overall)
+  //   - Giải 3: Sống Lưng Đồng Wacom (#4 overall)
+  //   - Giải 4: Nữ Runner Xuất Sắc Wacom (Top female excluding the 4 winners above)
+  // Demo Stage: preserves Demo rules (Golden Boot = top on Champion team; Backbone = top from ranks 2,3,4).
+  const allSeasonPlayers: Array<{ team: BattleTeamStanding; member: BattleMemberScore }> = [];
+  for (const team of seasonStandings) {
+    for (const m of team.membersDescending) {
+      if (m.effectiveSteps <= 0) continue;
+      allSeasonPlayers.push({ team, member: m });
+    }
   }
+  allSeasonPlayers.sort(
+    (a, b) =>
+      b.member.effectiveSteps - a.member.effectiveSteps ||
+      b.member.rawSteps - a.member.rawSteps ||
+      a.member.name.localeCompare(b.member.name)
+  );
 
-  // 2) Sống lưng Vàng – Bạc – Đồng Wacom:
-  //    - Demo (4 teams): Top 1 scorer from each of the 3 remaining teams (Rank #2, #3, #4),
-  //      then sorted descending by individual total effectiveSteps -> Vàng / Bạc / Đồng.
-  //    - Main Event (3 teams): ALL remaining members across the entire tournament (any team),
-  //      excluding ONLY the Golden Boot winner, sorted descending by individual total effectiveSteps -> Top 3 Vàng / Bạc / Đồng.
-  let backboneCandidates: Array<{ team: BattleTeamStanding; top: BattleMemberScore }> = [];
+  let goldenBoot: BattleAwardWinner | null = null;
+  let backboneAwards: BattleAwardWinner[] = [];
+  let femaleBestRunner: BattleAwardWinner | null = null;
 
-  if (stage === 'demo') {
-    backboneCandidates = seasonStandings
+  const toAwardWinner = (
+    entry: { team: BattleTeamStanding; member: BattleMemberScore },
+    meta: { awardKey: BattleAwardWinner['awardKey']; title: string; subtitle?: string; emoji: string }
+  ): BattleAwardWinner => ({
+    awardKey: meta.awardKey,
+    title: meta.title,
+    subtitle: meta.subtitle,
+    emoji: meta.emoji,
+    memberId: entry.member.memberId,
+    name: entry.member.name,
+    avatarUrl: entry.member.avatarUrl,
+    avatarColor: entry.member.avatarColor,
+    initials: entry.member.initials,
+    teamId: entry.team.teamId,
+    teamName: entry.team.teamName,
+    teamColor: entry.team.teamColor,
+    teamRank: entry.team.rank,
+    totalEffectiveSteps: entry.member.effectiveSteps,
+    totalRawSteps: entry.member.rawSteps,
+  });
+
+  if (stage === 'main') {
+    const top1 = allSeasonPlayers[0];
+    if (top1) {
+      goldenBoot = toAwardWinner(top1, {
+        awardKey: 'golden_boot',
+        title: 'Chiếc Giày Vàng Wacom',
+        subtitle: 'Giải Đặc Biệt · Top #1 Toàn Giải',
+        emoji: '👟',
+      });
+    }
+
+    const backboneMeta: ReadonlyArray<{
+      key: 'backbone_gold' | 'backbone_silver' | 'backbone_bronze';
+      title: string;
+      subtitle: string;
+      emoji: string;
+    }> = [
+      { key: 'backbone_gold', title: 'Sống Lưng Vàng Wacom', subtitle: 'Giải 1 · Top #2 Toàn Giải', emoji: '🥇' },
+      { key: 'backbone_silver', title: 'Sống Lưng Bạc Wacom', subtitle: 'Giải 2 · Top #3 Toàn Giải', emoji: '🥈' },
+      { key: 'backbone_bronze', title: 'Sống Lưng Đồng Wacom', subtitle: 'Giải 3 · Top #4 Toàn Giải', emoji: '🥉' },
+    ];
+
+    backboneAwards = allSeasonPlayers.slice(1, 4).map((entry, idx) =>
+      toAwardWinner(entry, {
+        awardKey: backboneMeta[idx].key,
+        title: backboneMeta[idx].title,
+        subtitle: backboneMeta[idx].subtitle,
+        emoji: backboneMeta[idx].emoji,
+      })
+    );
+
+    const top4WinnerIds = new Set<string>([
+      ...(goldenBoot ? [goldenBoot.memberId] : []),
+      ...backboneAwards.map((a) => a.memberId),
+    ]);
+
+    const bestFemale = allSeasonPlayers.find(
+      (entry) => entry.member.isFemale && !top4WinnerIds.has(entry.member.memberId)
+    );
+    if (bestFemale) {
+      femaleBestRunner = toAwardWinner(bestFemale, {
+        awardKey: 'female_best_runner',
+        title: 'Nữ Runner Xuất Sắc Wacom',
+        subtitle: 'Giải 4 · Nữ VĐV xuất sắc nhất ngoài Top 4',
+        emoji: '🌸',
+      });
+    }
+  } else {
+    // Demo Stage logic preserved
+    const championTeam = seasonStandings.find(
+      (team) => team.rank === 1 && team.cumulativeEffectiveSteps > 0
+    );
+    if (championTeam && championTeam.membersDescending[0]?.effectiveSteps > 0) {
+      goldenBoot = toAwardWinner(
+        { team: championTeam, member: championTeam.membersDescending[0] },
+        {
+          awardKey: 'golden_boot',
+          title: 'Chiếc giày vàng Wacom',
+          subtitle: 'Golden Boot · Đội Vô Địch',
+          emoji: '👟',
+        }
+      );
+    }
+
+    const backboneCandidates = seasonStandings
       .filter((team) => team.teamId !== championTeam?.teamId && team.cumulativeEffectiveSteps > 0)
       .slice(0, 3)
       .map((team) => {
         const top = team.membersDescending[0];
         if (!top || top.effectiveSteps <= 0) return null;
-        return { team, top };
+        return { team, member: top };
       })
-      .filter((x): x is { team: BattleTeamStanding; top: BattleMemberScore } => Boolean(x));
-  } else {
-    // Main Event: pool all members from all teams excluding the Golden Boot winner
-    const pool: Array<{ team: BattleTeamStanding; top: BattleMemberScore }> = [];
-    for (const team of seasonStandings) {
-      for (const m of team.membersDescending) {
-        if (m.effectiveSteps <= 0) continue;
-        if (goldenBoot && m.memberId === goldenBoot.memberId) continue;
-        pool.push({ team, top: m });
-      }
-    }
-    backboneCandidates = pool;
+      .filter((x): x is { team: BattleTeamStanding; member: BattleMemberScore } => Boolean(x))
+      .sort(
+        (a, b) =>
+          b.member.effectiveSteps - a.member.effectiveSteps ||
+          b.member.rawSteps - a.member.rawSteps ||
+          a.member.name.localeCompare(b.member.name)
+      );
+
+    const demoBackboneMeta = [
+      { key: 'backbone_gold' as const, title: 'Sống lưng Vàng Wacom', emoji: '🥇' },
+      { key: 'backbone_silver' as const, title: 'Sống lưng Bạc Wacom', emoji: '🥈' },
+      { key: 'backbone_bronze' as const, title: 'Sống lưng Đồng Wacom', emoji: '🥉' },
+    ];
+    backboneAwards = backboneCandidates.slice(0, 3).map((entry, idx) =>
+      toAwardWinner(entry, {
+        awardKey: demoBackboneMeta[idx].key,
+        title: demoBackboneMeta[idx].title,
+        emoji: demoBackboneMeta[idx].emoji,
+      })
+    );
   }
-
-  backboneCandidates.sort(
-    (a, b) =>
-      b.top.effectiveSteps - a.top.effectiveSteps ||
-      b.top.rawSteps - a.top.rawSteps ||
-      a.top.name.localeCompare(b.top.name)
-  );
-
-  const backboneMeta: ReadonlyArray<{
-    key: 'backbone_gold' | 'backbone_silver' | 'backbone_bronze';
-    title: string;
-    emoji: string;
-  }> = [
-    { key: 'backbone_gold', title: 'Sống lưng Vàng Wacom', emoji: '🥇' },
-    { key: 'backbone_silver', title: 'Sống lưng Bạc Wacom', emoji: '🥈' },
-    { key: 'backbone_bronze', title: 'Sống lưng Đồng Wacom', emoji: '🥉' },
-  ];
-
-  const backboneAwards: BattleAwardWinner[] = backboneCandidates
-    .slice(0, 3)
-    .map((entry, idx) => {
-      const meta = backboneMeta[idx] || backboneMeta[2];
-      return {
-        awardKey: meta.key,
-        title: meta.title,
-        emoji: meta.emoji,
-        memberId: entry.top.memberId,
-        name: entry.top.name,
-        avatarUrl: entry.top.avatarUrl,
-        avatarColor: entry.top.avatarColor,
-        initials: entry.top.initials,
-        teamId: entry.team.teamId,
-        teamName: entry.team.teamName,
-        teamColor: entry.team.teamColor,
-        teamRank: entry.team.rank,
-        totalEffectiveSteps: entry.top.effectiveSteps,
-        totalRawSteps: entry.top.rawSteps,
-      };
-    });
 
   return {
     dayStandings,
@@ -923,9 +1296,147 @@ export function computeBattleStandings(params: {
       standings: seasonStandings,
       goldenBoot,
       backboneAwards,
+      femaleBestRunner,
     },
+    bottomUpDay,
+    computedLineupForToday,
     availableDates,
   };
+}
+
+/**
+ * Fog of War Data-Layer Sanitizer:
+ * Strictly replaces rival teams' step counts (`dayEffectiveSteps`, `cumulativeEffectiveSteps`,
+ * `rawSteps`, `cappedSteps`, `effectiveSteps`, `contributionPct`) with `null` and sorts rival
+ * members alphabetically whenever `fogActive && !canSeeThroughFog`, guaranteeing opponent metrics
+ * never reach UI component props or React DevTools on Fog days.
+ */
+export function maskStandingsForViewer(params: {
+  standings: BattleTeamStanding[];
+  fogActive: boolean;
+  canSeeThroughFog: boolean;
+  viewerTeamId: string | null;
+}): BattleMaskedTeamStanding[] {
+  const { standings, fogActive, canSeeThroughFog, viewerTeamId } = params;
+
+  return standings.map((team) => {
+    const isMasked = fogActive && !canSeeThroughFog && team.teamId !== viewerTeamId;
+    if (isMasked) {
+      const alphabeticalMembers = [...team.membersDescending]
+        .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
+        .map((m) => ({
+          memberId: m.memberId,
+          name: m.name,
+          avatarUrl: m.avatarUrl,
+          avatarColor: m.avatarColor,
+          initials: m.initials,
+          teamId: m.teamId,
+          teamName: m.teamName,
+          teamColor: m.teamColor,
+          multiplier: m.multiplier,
+          segmentColor: team.teamColor,
+          rawSteps: null,
+          cappedSteps: null,
+          effectiveSteps: null,
+          contributionPct: null,
+          isMasked: true,
+        }));
+
+      return {
+        teamId: team.teamId,
+        teamName: team.teamName,
+        teamColor: team.teamColor,
+        teamSlogan: team.teamSlogan,
+        rank: team.rank,
+        isMasked: true,
+        dayEffectiveSteps: null,
+        dayMainPoints: team.dayMainPoints,
+        dayBottomUpPoints: team.dayBottomUpPoints,
+        dayRankPoints: team.dayRankPoints,
+        cumulativeEffectiveSteps: null,
+        cumulativeMainPoints: team.cumulativeMainPoints,
+        cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
+        cumulativeRankPoints: team.cumulativeRankPoints,
+        members: alphabeticalMembers,
+        memberCount: team.memberCount,
+        activeCount: null,
+      };
+    }
+
+    return {
+      teamId: team.teamId,
+      teamName: team.teamName,
+      teamColor: team.teamColor,
+      teamSlogan: team.teamSlogan,
+      rank: team.rank,
+      isMasked: false,
+      dayEffectiveSteps: team.dayEffectiveSteps,
+      dayMainPoints: team.dayMainPoints,
+      dayBottomUpPoints: team.dayBottomUpPoints,
+      dayRankPoints: team.dayRankPoints,
+      cumulativeEffectiveSteps: team.cumulativeEffectiveSteps,
+      cumulativeMainPoints: team.cumulativeMainPoints,
+      cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
+      cumulativeRankPoints: team.cumulativeRankPoints,
+      members: team.membersDescending.map((m) => ({
+        memberId: m.memberId,
+        name: m.name,
+        avatarUrl: m.avatarUrl,
+        avatarColor: m.avatarColor,
+        initials: m.initials,
+        teamId: m.teamId,
+        teamName: m.teamName,
+        teamColor: m.teamColor,
+        multiplier: m.multiplier,
+        segmentColor: m.segmentColor,
+        rawSteps: m.rawSteps,
+        cappedSteps: m.cappedSteps,
+        effectiveSteps: m.effectiveSteps,
+        contributionPct: m.contributionPct,
+        isMasked: false,
+      })),
+      memberCount: team.memberCount,
+      activeCount: team.activeCount,
+    };
+  });
+}
+
+/**
+ * Fog of War Data-Layer Sanitizer for Bottom-Up 4v4v4 standings.
+ * Always keeps the 4 representatives & Rank 4..7 + Bonus points public, while masking rival step counts to `null`.
+ */
+export function maskBottomUpForViewer(params: {
+  teams: BottomUpTeamStanding[];
+  fogActive: boolean;
+  canSeeThroughFog: boolean;
+  viewerTeamId: string | null;
+}): BottomUpMaskedTeamStanding[] {
+  const { teams, fogActive, canSeeThroughFog, viewerTeamId } = params;
+  return teams.map((team) => {
+    const isMasked = fogActive && !canSeeThroughFog && team.teamId !== viewerTeamId;
+    return {
+      teamId: team.teamId,
+      teamName: team.teamName,
+      teamColor: team.teamColor,
+      teamSlogan: team.teamSlogan,
+      rank: team.rank,
+      bonusPoints: team.bonusPoints,
+      totalEffectiveSteps: isMasked ? null : team.totalEffectiveSteps,
+      isMasked,
+      members: team.members.map((m) => ({
+        memberId: m.memberId,
+        name: m.name,
+        avatarUrl: m.avatarUrl,
+        avatarColor: m.avatarColor,
+        initials: m.initials,
+        multiplier: m.multiplier,
+        prevDayRank: m.prevDayRank,
+        dayEffectiveSteps: isMasked ? null : m.dayEffectiveSteps,
+        dayRawSteps: isMasked ? null : m.dayRawSteps,
+        isMasked,
+      })),
+    };
+  });
 }
 
 /**
@@ -944,6 +1455,7 @@ export function runSnakeDraftMainTeams(params: {
   const effByMember = new Map<string, number>();
   for (const log of demoLogs) {
     if (!log.userId || !log.logDate) continue;
+    if (log.isValidForTeamScore === false) continue;
     if (log.logDate < demoBounds.startDate || log.logDate > demoBounds.endDate) continue;
     const m = playable.find((x) => x.id === log.userId);
     if (!m) continue;
@@ -958,16 +1470,22 @@ export function runSnakeDraftMainTeams(params: {
     return b.week1Capacity - a.week1Capacity || a.name.localeCompare(b.name);
   });
 
-  const teams = createDefaultMainTeams();
+  // Preserve Admin's existing custom main team names, colors, and slogans when re-drafting
+  const baseTeams = normalizeOfficialTeamConfigs(
+    config.mainTeams && config.mainTeams.length === 3
+      ? config.mainTeams.map((t) => ({ ...t, memberIds: [], memberNames: [] }))
+      : createDefaultMainTeams()
+  );
+
   sorted.forEach((member, idx) => {
     const round = Math.floor(idx / 3);
     const posInRound = idx % 3;
     const teamIdx = round % 2 === 0 ? posInRound : 2 - posInRound;
-    teams[teamIdx].memberIds.push(member.id);
-    teams[teamIdx].memberNames.push(member.name);
+    baseTeams[teamIdx].memberIds.push(member.id);
+    baseTeams[teamIdx].memberNames.push(member.name);
   });
 
-  return teams;
+  return baseTeams;
 }
 
 export function formatCompactBattleSteps(steps: number): string {

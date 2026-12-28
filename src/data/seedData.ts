@@ -1,7 +1,6 @@
 import {
   ActivityEvent,
   AppState,
-  BuddyPair,
   Member,
   MomentPost,
   MonthlyHistoryEntry,
@@ -463,24 +462,13 @@ export function createInitialAppState(): AppState {
     },
   ];
 
-  const buddyPairs: BuddyPair[] = [
-    { id: 'bp1', name: 'Cyan Sketchers', memberAId: 'm1', memberBId: 'm4', shieldUsedCount: 1, accent: '#00ADE3' },
-    { id: 'bp2', name: 'Magenta Sprinters', memberAId: 'm2', memberBId: 'm6', shieldUsedCount: 0, accent: '#E10E75' },
-    { id: 'bp3', name: 'Green Guardians', memberAId: 'm3', memberBId: 'm11', shieldUsedCount: 1, accent: '#8FC341' },
-    { id: 'bp4', name: 'Golden Striders', memberAId: 'm5', memberBId: 'm9', shieldUsedCount: 0, accent: '#F9D00E' },
-    { id: 'bp5', name: 'Sunset Ink Duo', memberAId: 'm7', memberBId: 'm12', shieldUsedCount: 0, accent: '#00ADE3' },
-    { id: 'bp6', name: 'Studio Walkers', memberAId: 'm8', memberBId: 'm10', shieldUsedCount: 2, accent: '#E10E75' },
-  ];
-
   return {
     language: 'VN',
     activeTab: 'today',
-    activeSeason: 'season0',
     activeMemberId: 'm1',
     members,
     moments,
     activities,
-    buddyPairs,
     rsvpMeetupIds: ['nice'],
     lastResetDateKey: todayKey,
   };

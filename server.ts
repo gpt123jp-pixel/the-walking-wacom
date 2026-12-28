@@ -3,12 +3,22 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function readCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx >= 0 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const inline = process.argv.find((arg) => arg.startsWith(prefix));
+  return inline ? inline.slice(prefix.length) : undefined;
+}
+
+const PORT = Number(readCliArg('--port') || process.env.PORT) || 3000;
+const HOST = readCliArg('--host') || '0.0.0.0';
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const OCR_MODEL_CHAIN = [
   'gemini-2.5-flash-lite',
@@ -78,7 +88,16 @@ function fisherYatesShuffle<T>(items: readonly T[]): T[] {
   return copy;
 }
 
-function createGeminiClient(apiKey: string): GoogleGenAI {
+let cachedGenAiModule: Promise<typeof import('@google/genai')> | null = null;
+function loadGenAiModule() {
+  if (!cachedGenAiModule) {
+    cachedGenAiModule = import('@google/genai');
+  }
+  return cachedGenAiModule;
+}
+
+async function createGeminiClient(apiKey: string) {
+  const { GoogleGenAI } = await loadGenAiModule();
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -271,6 +290,7 @@ async function createServer() {
         confidence?: number;
       }
 
+      const { Type } = await loadGenAiModule();
       const responseSchema = {
         type: Type.OBJECT,
         properties: {
@@ -333,7 +353,7 @@ async function createServer() {
         if (remainingMs < MIN_REMAINING_BUDGET_MS) break;
 
         const callTimeoutMs = Math.min(PER_CALL_TIMEOUT_MS, remainingMs);
-        const ai = createGeminiClient(orderedKeys[attempt.keyIdx]);
+        const ai = await createGeminiClient(orderedKeys[attempt.keyIdx]);
 
         try {
           const response = await withTimeout(
@@ -656,8 +676,8 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[The Walking Wacom] Server listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`[The Walking Wacom] Server listening on http://${HOST}:${PORT}`);
   });
 }
 

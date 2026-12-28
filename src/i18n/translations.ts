@@ -1,4 +1,4 @@
-import { Language, SeasonId, TierId } from '../types/wacom';
+import { Language, TierId } from '../types/wacom';
 
 export interface Translations {
   slogan: string;
@@ -92,24 +92,6 @@ export interface Translations {
     resetMidnightNote: string;
     teamBonusUnlocked: string;
     teamBonusNeeded: string;
-    seasonRoadmap: string;
-    seasons: Record<
-      SeasonId,
-      {
-        dateTag: string;
-        title: string;
-        subtitle: string;
-        desc: string;
-      }
-    >;
-    squadBattleTitle: string;
-    squadCyan: string;
-    squadMagenta: string;
-    squadGreen: string;
-    buddyPairsTitle: string;
-    deployShieldBtn: string;
-    shieldActiveLabel: string;
-    shieldsLeft: string;
     liveActivityTitle: string;
     honorsTitle: string;
     honors: {
@@ -120,7 +102,6 @@ export interface Translations {
     };
     leaderboardTitle: string;
     filterAll: string;
-    shareSlogan: string;
     shareZalo: string;
     shareTeams: string;
     stepSubmittedText: string;
@@ -326,35 +307,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       resetMidnightNote: 'Tự động reset lúc 00:00 theo giờ TP. Bắc Ninh (GMT+7)',
       teamBonusUnlocked: 'ĐÃ KÍCH HOẠT TEAM BONUS (+3 PTS/người)',
       teamBonusNeeded: 'Cần thêm thành viên PASS để chạm mốc 80%',
-      seasonRoadmap: 'Lộ trình 3 Season Wacom',
-      seasons: {
-        season0: {
-          dateTag: 'T12/2026',
-          title: 'Season 0: Trial (Lớp 1)',
-          subtitle: 'Khởi động & xây thói quen cá nhân',
-          desc: 'Làm quen công thức Step Base × (1 + %Hệ), AI OCR kiểm chứng ảnh và duy trì chuỗi PASS đầu tiên cùng anh em Wacom tại TP. Bắc Ninh.',
-        },
-        season1: {
-          dateTag: 'T01/2027',
-          title: 'Season 1: Squad Battle',
-          subtitle: 'Đại chiến 3 đội màu Cyan · Magenta · Green',
-          desc: 'Chia 3 màu mực đặc trưng của Wacom thi đua tổng điểm và tỷ lệ PASS đồng đội mỗi tuần.',
-        },
-        season2: {
-          dateTag: 'T02/2027',
-          title: 'Season 2: Khiên Cứu Bồ & Cặp Đôi',
-          subtitle: 'Ghép cặp đồng hành & bảo vệ chuỗi',
-          desc: 'Mỗi thành viên ghép cặp Buddy. Khi đồng đội bận rộn, bạn có thể bật Khiên Cứu Bồ xóa phạt -5 PTS.',
-        },
-      },
-      squadBattleTitle: 'Bảng chiến sự 3 Squad Wacom',
-      squadCyan: 'Squad Cyan',
-      squadMagenta: 'Squad Magenta',
-      squadGreen: 'Squad Green',
-      buddyPairsTitle: 'Cặp đôi đồng hành & Khiên Cứu Bồ',
-      deployShieldBtn: 'Bật Khiên Cứu Bồ',
-      shieldActiveLabel: 'Khiên đang bảo vệ',
-      shieldsLeft: 'khiên còn lại',
       liveActivityTitle: 'Luồng cập nhật trực tiếp',
       honorsTitle: '4 Hạng Mục Vinh Danh',
       honors: {
@@ -365,7 +317,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       },
       leaderboardTitle: 'Bảng xếp hạng đa tầng',
       filterAll: 'Tất cả',
-      shareSlogan: 'Share Slogan',
       shareZalo: 'Share Zalo',
       shareTeams: 'Share Teams',
       stepSubmittedText: 'vừa nộp',
@@ -420,7 +371,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       week1CapacityLabel: 'Năng lực bước chân tuần đầu',
       minStepsNote: 'Tối thiểu 1.000 bước/ngày',
       selectTierLabel: 'Chọn 1 trong 4 Hệ thi đấu',
-      selectSquadLabel: 'Chọn màu Squad (Season 1)',
+      selectSquadLabel: 'Chọn màu đại diện Wacom',
       createAccBtn: 'Tạo tài khoản & Vào ngay',
       tierModalTitle: 'Chọn Hệ Thi Đấu Tuần',
       tierModalSubtitle: 'Áp dụng cho tuần ISO hiện tại, tự tính lại mục tiêu hôm nay',
@@ -473,7 +424,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       unlockItems: [
         'Tab Hôm Nay: Nộp bước chân, ảnh bằng chứng & xuất Thẻ .PNG',
         'Tab Tiến Độ: Biểu đồ W1–W52, Tháng/Năm & 12 Huy hiệu Wacom',
-        'Tab Bảng Tin: Bảng xếp hạng cả đội & Lộ trình 3 Season',
+        'Tab Bảng Tin: Bảng xếp hạng cả đội & luồng hoạt động trực tiếp',
         'Tab Khoảnh Khắc: Chia sẻ cung đường & chốt kèo cuối tuần',
       ],
       completeBtn: 'Hoàn tất thiết lập & Vào Trang Chủ',
@@ -603,35 +554,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       resetMidnightNote: 'Auto-resets at 00:00 GPS local timezone',
       teamBonusUnlocked: 'TEAM BONUS ACTIVE (+3 PTS/member)',
       teamBonusNeeded: 'More PASS members needed to reach 80%',
-      seasonRoadmap: '3-Season Roadmap',
-      seasons: {
-        season0: {
-          dateTag: 'Dec 2026',
-          title: 'Season 0: Trial (Layer 1)',
-          subtitle: 'Foundation & daily consistency',
-          desc: 'Master GPS weather targets, scoring rules, and build your first daily streak with 12 pioneer walkers.',
-        },
-        season1: {
-          dateTag: 'Jan 2027',
-          title: 'Season 1: Squad Battle',
-          subtitle: 'Cyan · Magenta · Green 3-Color Clash',
-          desc: 'Compete across three iconic Wacom ink squads in weekly total points and team pass rates.',
-        },
-        season2: {
-          dateTag: 'Feb 2027',
-          title: 'Season 2: Buddy Shield & Pairs',
-          subtitle: 'Partner accountability & streak shields',
-          desc: 'Pair up in duos. Deploy a Guardian Shield to protect your partner from a -5 PTS missed-day penalty.',
-        },
-      },
-      squadBattleTitle: '3-Color Wacom Squad Standings',
-      squadCyan: 'Cyan Squad',
-      squadMagenta: 'Magenta Squad',
-      squadGreen: 'Green Squad',
-      buddyPairsTitle: 'Buddy Pairs & Guardian Shields',
-      deployShieldBtn: 'Deploy Shield',
-      shieldActiveLabel: 'Shield Active',
-      shieldsLeft: 'shields left',
       liveActivityTitle: 'Live Activity Stream',
       honorsTitle: '4 Hall of Honors Awards',
       honors: {
@@ -642,7 +564,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       },
       leaderboardTitle: 'Multi-Tier Leaderboard',
       filterAll: 'All',
-      shareSlogan: 'Share Slogan',
       shareZalo: 'Share Zalo',
       shareTeams: 'Share Teams',
       stepSubmittedText: 'logged',
@@ -697,7 +618,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       week1CapacityLabel: 'Week 1 Base Step Capacity',
       minStepsNote: 'Minimum 1,000 steps/day',
       selectTierLabel: 'Choose 1 of 4 Competitive Tiers',
-      selectSquadLabel: 'Select Wacom Squad (Season 1)',
+      selectSquadLabel: 'Select Wacom Color Accent',
       createAccBtn: 'Create Profile & Join',
       tierModalTitle: 'Select Weekly Tier',
       tierModalSubtitle: "Updates your current ISO week tier and recalculates today's target",
@@ -750,7 +671,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       unlockItems: [
         'Today Tab: Log steps, proof photos & export Achievement .PNG',
         'Progress Tab: W1–W52 charts, Monthly/Yearly reports & 12 Badges',
-        'Feed Tab: Live team bar chart, leaderboard & 3-Season roadmap',
+        'Feed Tab: Live team bar chart, leaderboard & activity stream',
         'Moments Tab: Scenic trail gallery & weather-matched meetups',
       ],
       completeBtn: 'Complete Setup & Enter Home',
@@ -880,35 +801,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       resetMidnightNote: '按 GPS 当地时区 00:00 自动清零',
       teamBonusUnlocked: '团队奖励已激活 (+3 PTS/人)',
       teamBonusNeeded: '距离 80% 团队达标线还需更多伙伴',
-      seasonRoadmap: '3 赛季路线图',
-      seasons: {
-        season0: {
-          dateTag: '2026年12月',
-          title: 'Season 0: 试运行（第一阶段）',
-          subtitle: '个人习惯养成与规则熟悉',
-          desc: '12 位先锋成员共同熟悉 GPS 天气系数、积分规则并建立首个连胜记录。',
-        },
-        season1: {
-          dateTag: '2027年01月',
-          title: 'Season 1: 三色战队赛',
-          subtitle: '青 Cyan · 品红 Magenta · 绿 Green 对决',
-          desc: '以 Wacom 经典三原色分队，每周角逐战队总积分与团队达标率。',
-        },
-        season2: {
-          dateTag: '2027年02月',
-          title: 'Season 2: 搭档与护盾',
-          subtitle: '双人结伴与守护护盾',
-          desc: '两两结成步行搭档，伙伴忙碌时可开启守护护盾抵消 -5 PTS 缺席扣分。',
-        },
-      },
-      squadBattleTitle: 'Wacom 三色战队战况',
-      squadCyan: '青色战队 Cyan',
-      squadMagenta: '品红战队 Magenta',
-      squadGreen: '绿色战队 Green',
-      buddyPairsTitle: '步行搭档与守护护盾',
-      deployShieldBtn: '开启守护护盾',
-      shieldActiveLabel: '护盾生效中',
-      shieldsLeft: '剩余护盾',
       liveActivityTitle: '实时动态流',
       honorsTitle: '四大荣誉榜单',
       honors: {
@@ -919,7 +811,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       },
       leaderboardTitle: '多维排行榜',
       filterAll: '全部',
-      shareSlogan: '分享口号',
       shareZalo: '分享 Zalo',
       shareTeams: '分享 Teams',
       stepSubmittedText: '刚提交了',
@@ -974,7 +865,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       week1CapacityLabel: '首周基础步数能力',
       minStepsNote: '最低 1,000 步/天',
       selectTierLabel: '选择 4 大竞速等级之一',
-      selectSquadLabel: '选择所属战队 (Season 1)',
+      selectSquadLabel: '选择 Wacom 代表色',
       createAccBtn: '创建并立即加入',
       tierModalTitle: '选择本周竞速等级',
       tierModalSubtitle: '应用于当前 ISO 周，并实时更新今日目标',
@@ -1027,7 +918,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       unlockItems: [
         '今日页：提交步数、凭证照片并导出成就卡片 .PNG',
         '进度页：W1–W52 周报、月/年统计与 12 枚 Wacom 徽章',
-        '动态页：团队实时柱状图、多维榜与 3 赛季路线图',
+        '动态页：团队实时柱状图、多维榜与实时动态',
         '瞬间页：分享沿途风景与周末天气团建',
       ],
       completeBtn: '完成设置并进入主页',
@@ -1157,35 +1048,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       resetMidnightNote: 'GPS現地タイムゾーン 00:00 に自動リセット',
       teamBonusUnlocked: 'チームボーナス発動中 (+3 PTS/人)',
       teamBonusNeeded: '80% 達成まであと少し',
-      seasonRoadmap: '3シーズン・ロードマップ',
-      seasons: {
-        season0: {
-          dateTag: '2026年12月',
-          title: 'Season 0: トライアル (第1層)',
-          subtitle: '習慣化とルール習得',
-          desc: 'GPS天気補正と採点システムに慣れ、12名の初期メンバーで最初の連続記録を築きます。',
-        },
-        season1: {
-          dateTag: '2027年01月',
-          title: 'Season 1: スクワッドバトル',
-          subtitle: 'Cyan · Magenta · Green 3色対抗戦',
-          desc: 'Wacomを象徴する3カラーチームに分かれ、週間合計PTSと達成率を競います。',
-        },
-        season2: {
-          dateTag: '2027年02月',
-          title: 'Season 2: バディ＆守護シールド',
-          subtitle: 'ペア伴走とペナルティ防御',
-          desc: '2人1組のバディを結成。忙しい相棒をシールドで守り -5 PTS ペナルティを防ぎます。',
-        },
-      },
-      squadBattleTitle: 'Wacom 3カラー対抗戦',
-      squadCyan: 'Cyan チーム',
-      squadMagenta: 'Magenta チーム',
-      squadGreen: 'Green チーム',
-      buddyPairsTitle: 'バディペア＆守護シールド',
-      deployShieldBtn: 'シールド発動',
-      shieldActiveLabel: 'シールド保護中',
-      shieldsLeft: '残りシールド',
       liveActivityTitle: 'ライブアクティビティ',
       honorsTitle: '4部門アワード表彰',
       honors: {
@@ -1196,7 +1058,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       },
       leaderboardTitle: '多層ランキング',
       filterAll: '全員',
-      shareSlogan: 'スローガン共有',
       shareZalo: 'Zalo共有',
       shareTeams: 'Teams共有',
       stepSubmittedText: 'が記録を提出',
@@ -1251,7 +1112,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       week1CapacityLabel: '初週ベース歩数',
       minStepsNote: '最低 1,000 歩/日',
       selectTierLabel: '4つの競走クラスから選択',
-      selectSquadLabel: '所属スクワッド (Season 1)',
+      selectSquadLabel: 'Wacom カラーを選択',
       createAccBtn: '登録してすぐ開始',
       tierModalTitle: '週間クラス選択',
       tierModalSubtitle: '現在のISO週に適用し、本日の目標を再計算します',
@@ -1304,7 +1165,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       unlockItems: [
         '今日タブ：歩数・証明写真の提出と実績 .PNG 出力',
         '進捗タブ：W1–W52グラフ、月間/年間レポート＆12バッジ',
-        'フィードタブ：チーム全体チャート＆3シーズン進行',
+        'フィードタブ：チーム全体チャート＆ランキング・活動ログ',
         'モーメントタブ：散歩風景の共有＆週末ミートアップ',
       ],
       completeBtn: '設定を完了してホームへ進む',

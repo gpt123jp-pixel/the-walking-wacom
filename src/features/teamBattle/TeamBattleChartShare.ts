@@ -223,11 +223,16 @@ export async function buildTeamBattleChartCanvas(params: {
     }
 
     const labelPts = scopeIsSeason ? team.cumulativeRankPoints : team.dayRankPoints;
+    const labelBuPts = scopeIsSeason ? team.cumulativeBottomUpPoints : team.dayBottomUpPoints;
     const rankLabel = team.rank > 0 ? `#${team.rank}` : '—';
     ctx.textAlign = 'center';
     ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
     ctx.font = '600 15px "JetBrains Mono", monospace';
-    ctx.fillText(`${rankLabel} · ${labelPts}đ`, centerX, plotBottom + 60);
+    ctx.fillText(
+      labelBuPts > 0 ? `${rankLabel} · ${labelPts}đ (+${labelBuPts} BU)` : `${rankLabel} · ${labelPts}đ`,
+      centerX,
+      plotBottom + 60
+    );
   });
 
   // Footer
@@ -277,9 +282,11 @@ export async function buildInternalTeamNightlyCanvas(params: {
   ctx.fillText(`📊 CHỐT SỔ 23:59 · ${team.teamName.toUpperCase()}`, headerTextX, 92);
 
   ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
-  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.font = '600 17px "JetBrains Mono", monospace';
   ctx.fillText(
-    `Ngày ${dateLabel} · Tổng đội: ${team.dayEffectiveSteps.toLocaleString('en-US')} bước quy đổi`,
+    `Ngày ${dateLabel} · Tổng đội: ${team.dayEffectiveSteps.toLocaleString('en-US')} bước QĐ · ${
+      team.dayRankPoints
+    }đ${team.teamSlogan ? ` · "${team.teamSlogan}"` : ''}`,
     headerTextX,
     126
   );
@@ -347,7 +354,7 @@ export async function buildSeasonFinaleCanvas(params: {
   const { summary, theme } = params;
   const isDark = theme === 'dark';
   const W = 1080;
-  const H = 820;
+  const H = summary.femaleBestRunner ? 900 : 820;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -451,6 +458,31 @@ export async function buildSeasonFinaleCanvas(params: {
     ctx.textAlign = 'left';
     y += 68;
   });
+
+  // 5th Award: Giải 4 — Nữ Runner Xuất Sắc Wacom
+  if (summary.femaleBestRunner) {
+    ctx.fillStyle = isDark ? 'rgba(225,14,117,0.16)' : 'rgba(225,14,117,0.10)';
+    drawRoundedRect(ctx, 68, y, W - 136, 58, 14);
+    ctx.fill();
+
+    ctx.fillStyle = '#E10E75';
+    ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(
+      `🌸 GIẢI 4 · NỮ RUNNER XUẤT SẮC: ${summary.femaleBestRunner.name} (${summary.femaleBestRunner.teamName})`,
+      92,
+      y + 37
+    );
+
+    ctx.textAlign = 'right';
+    ctx.font = '700 20px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `${summary.femaleBestRunner.totalEffectiveSteps.toLocaleString('en-US')} bước`,
+      W - 92,
+      y + 37
+    );
+    ctx.textAlign = 'left';
+    y += 70;
+  }
 
   ctx.fillStyle = '#6B7280';
   ctx.font = '500 15px "JetBrains Mono", monospace';

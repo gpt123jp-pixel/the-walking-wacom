@@ -22,7 +22,7 @@ import {
   isFogUnlockedForDate,
   resolveActiveBattleStage,
 } from './rules';
-import { TeamBattleLifecycle, TeamBattleStateConfig } from './types';
+import { BottomUpLineupDoc, TeamBattleLifecycle, TeamBattleStateConfig } from './types';
 
 interface FeedBattleHighlightsProps {
   lifecycle: TeamBattleLifecycle;
@@ -30,6 +30,7 @@ interface FeedBattleHighlightsProps {
   members: Member[];
   activeMember: Member;
   battleLogs: FirestoreDailyLogDoc[];
+  bottomUpLineups?: Record<string, BottomUpLineupDoc>;
   activities: ActivityEvent[];
   todayDateKey: string;
   currentHour: number;
@@ -50,6 +51,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
   members,
   activeMember,
   battleLogs,
+  bottomUpLineups = {},
   activities,
   todayDateKey,
   currentHour,
@@ -82,8 +84,10 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
       logs: battleLogs,
       selectedDateKey: todayDateKey,
       todayDateKey,
+      currentHour,
+      persistedBottomUpLineups: bottomUpLineups,
     });
-  }, [lifecycle, config, activeStage, members, battleLogs, todayDateKey]);
+  }, [lifecycle, config, activeStage, members, battleLogs, todayDateKey, currentHour, bottomUpLineups]);
 
   const viewerTeam = useMemo(
     () => findMemberBattleTeam(config, activeStage, members, activeMember.id),
@@ -172,7 +176,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
               🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Team
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Vinh danh 2 cá nhân có bước quy đổi cao nhất toàn giải và 🏆 Top 1 Thành Tích Team dẫn đầu điểm ngày (4đ).
+              Vinh danh 2 cá nhân có bước quy đổi cao nhất toàn giải và 🏆 Top 1 Thành Tích Team dẫn đầu điểm ngày (Main 20đ + Bottom-Up +6đ).
             </p>
           </div>
 
@@ -185,33 +189,33 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
               Giải Vô Địch Đồng Đội
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Đội có tổng điểm xếp hạng cao nhất cả mùa (bằng điểm xét tổng bước quy đổi). Mỗi 23:59 xuất biểu đồ nội bộ riêng từng đội.
+              Đội có tổng điểm xếp hạng (Chính + Bottom-Up) cao nhất cả mùa (bằng điểm xét tổng bước quy đổi).
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-green/35 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-green uppercase tracking-wide">
               <Crown className="w-4 h-4 shrink-0" />
-              <span>👟 Chiếc giày vàng Wacom</span>
+              <span>👟 Chiếc Giày Vàng Wacom</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              Golden Boot — Đội Vô Địch
+              Giải Đặc Biệt — Top #1 Toàn Giải
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Cá nhân có tổng bước quy đổi cả mùa lớn nhất thuộc Đội Vô Địch (Wacom chân dẻo) — áp dụng cho cả Demo &amp; Main Event.
+              Cá nhân có tổng bước quy đổi tích lũy cao nhất toàn giải (trần 15.000 bước quy đổi/ngày).
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-sub border border-brand-magenta/35 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-brand-magenta uppercase tracking-wide">
               <Award className="w-4 h-4 shrink-0" />
-              <span>🦴 Sống lưng Vàng–Bạc–Đồng Wacom</span>
+              <span>🦴 Sống Lưng &amp; 🌸 Nữ Runner</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              Giải Cá Nhân Xuất Sắc
+              Giải 1–2–3 &amp; Giải 4 Nữ Xuất Sắc
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Demo (4 đội): Top 1 mỗi đội Hạng 2, 3, 4 xếp Vàng–Bạc–Đồng. Main (3 đội): Top 3 toàn giải còn lại (trừ Chiếc giày vàng Wacom).
+              Top #2–#4 toàn giải nhận Sống Lưng Vàng–Bạc–Đồng Wacom; nữ VĐV cao điểm nhất ngoài Top 4 nhận Giải 4 Nữ Runner Xuất Sắc Wacom.
             </p>
           </div>
         </div>
@@ -416,6 +420,37 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                     </span>
                   </div>
                 ))}
+
+                {seasonSummary.femaleBestRunner && (
+                  <div className="pt-1.5 mt-1.5 border-t border-line flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <UserAvatar
+                        user={
+                          memberById.get(seasonSummary.femaleBestRunner.memberId) ?? {
+                            id: seasonSummary.femaleBestRunner.memberId,
+                            name: seasonSummary.femaleBestRunner.name,
+                            teamColor: seasonSummary.femaleBestRunner.teamColor,
+                          }
+                        }
+                        size="xs"
+                        showRing
+                        ringColor="#E10E75"
+                      />
+                      <span className="text-ink font-semibold truncate">
+                        🌸 Giải 4 · Nữ Runner Xuất Sắc:{' '}
+                        <strong className="text-brand-magenta">
+                          {seasonSummary.femaleBestRunner.name}
+                        </strong>{' '}
+                        <span className="text-ink-muted">
+                          ({seasonSummary.femaleBestRunner.teamName})
+                        </span>
+                      </span>
+                    </div>
+                    <span className="font-mono font-bold tabular-nums text-brand-magenta shrink-0">
+                      {seasonSummary.femaleBestRunner.totalEffectiveSteps.toLocaleString('en-US')}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -448,7 +483,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
               )}
             </div>
 
-            {/* 🏆 Top 1 Thành Tích Team (Leading daily rank points: 4đ) */}
+            {/* 🏆 Top 1 Thành Tích Team (Main 20/15/10 + Bottom-Up +6/+4/+2) */}
             {dailyTopTeam && (
               <div className="p-3 rounded-xl bg-brand-cyan/10 border border-brand-cyan/35 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -468,11 +503,21 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                     >
                       {dailyTopTeam.teamName}
                     </div>
+                    {dailyTopTeam.teamSlogan && (
+                      <div className="text-[10px] text-ink-muted italic truncate">
+                        “{dailyTopTeam.teamSlogan}”
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
                   <div className="text-sm font-bold text-ink-gold">
-                    {dailyTopTeam.dayRankPoints}đ hạng
+                    {dailyTopTeam.dayRankPoints}đ
+                    {activeStage === 'main' && dailyTopTeam.dayBottomUpPoints > 0 && (
+                      <span className="text-[10px] text-brand-green ml-1">
+                        ({dailyTopTeam.dayMainPoints}+{dailyTopTeam.dayBottomUpPoints})
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10px] text-ink-muted">
                     {isFogToday && !canSeeThroughFog && dailyTopTeam.teamId !== viewerTeam?.id
@@ -551,7 +596,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
           </div>
 
           <p className="text-[11px] text-ink-muted">
-            🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Thành Tích Team (4đ) luôn hiển thị công khai hàng ngày (giữ kín bước quy đổi đội đối thủ trong ngày Sương mù).
+            🔥 Top 2 MVP Ngày &amp; 🏆 Top 1 Thành Tích Team ({activeStage === 'main' ? 'Chính 20đ + Bottom-Up +6đ' : '4đ'}) luôn hiển thị công khai hàng ngày (giữ kín bước quy đổi đội đối thủ trong ngày Sương mù).
           </p>
         </section>
 

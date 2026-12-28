@@ -68,6 +68,7 @@ export interface StepSubmissionPayload {
   isManualEdited?: boolean;
   targetLogDate?: string;
   isYesterdayBackfill?: boolean;
+  isValidForTeamScore?: boolean;
 }
 
 interface TodayTabProps {
@@ -451,6 +452,11 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
       }
 
       const isDateVerified = ocrResult ? ocrResult.dateStatus !== 'MISMATCH' : true;
+      const isValidForTeamScore = isYesterdayMode
+        ? isTeamBattleLive
+          ? backfillRule.allowYesterdayForEvent
+          : true
+        : true;
       await onSubmitSteps({
         steps: ocrDetectedSteps,
         proofImage: finalProofImage,
@@ -461,6 +467,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
         isManualEdited: false,
         targetLogDate: activeTargetDateKey,
         isYesterdayBackfill: isYesterdayMode,
+        isValidForTeamScore,
       });
       if (isYesterdayMode) {
         setOcrDetectedSteps(null);

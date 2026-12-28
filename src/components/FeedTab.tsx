@@ -8,8 +8,6 @@ import {
   Heart,
   Lock,
   Share2,
-  Shield,
-  ShieldCheck,
   Snowflake,
   Sparkles,
   TrendingUp,
@@ -23,11 +21,9 @@ import {
 } from '../lib/firestoreSync';
 import {
   ActivityEvent,
-  BuddyPair,
   Language,
   Member,
   ReactionEmojiKey,
-  SeasonId,
   SharePayload,
   SpecialEvent,
   SquadId,
@@ -37,8 +33,6 @@ import {
 } from '../types/wacom';
 import {
   getMemberChartColor,
-  SEASON_ROADMAP,
-  SQUAD_COLORS,
   TEAM_BONUS_THRESHOLD,
 } from '../config/gameRules';
 import {
@@ -66,7 +60,11 @@ import {
   resolveActiveBattleStage,
   resolveTeamsWithMembers,
 } from '../features/teamBattle/rules';
-import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
+import {
+  BottomUpLineupDoc,
+  TeamBattleLifecycle,
+  TeamBattleStateConfig,
+} from '../features/teamBattle/types';
 
 type TeamChartTimeframe = 'day' | 'week' | 'month' | 'year';
 
@@ -74,6 +72,7 @@ export interface FeedTeamBattleProps {
   lifecycle: TeamBattleLifecycle;
   config: TeamBattleStateConfig;
   battleLogs: FirestoreDailyLogDoc[];
+  bottomUpLineups?: Record<string, BottomUpLineupDoc>;
   canSeeThroughFog: boolean;
   currentHour: number;
   onOpenBattleTab?: () => void;
@@ -88,14 +87,10 @@ interface FeedTabProps {
   todayDateKey: string;
   isoWeek: number;
   isoYear: number;
-  activeSeason: SeasonId;
   activities: ActivityEvent[];
-  buddyPairs: BuddyPair[];
   specialEvents: SpecialEvent[];
   isoWeekLabel: string;
   theme: ThemeMode;
-  onSelectSeason: (season: SeasonId) => void;
-  onDeployShield: (pairId: string, targetMemberId: string) => void;
   onToggleReaction?: (
     activityId: string,
     emojiKey: ReactionEmojiKey,
@@ -120,14 +115,10 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
   todayDateKey,
   isoWeek,
   isoYear,
-  activeSeason,
   activities,
-  buddyPairs,
   specialEvents,
   isoWeekLabel,
   theme,
-  onSelectSeason,
-  onDeployShield,
   onToggleReaction,
   onShare,
   teamBattle,
@@ -232,8 +223,8 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
   );
   const [viewYear, setViewYear] = useState<number>(isoYear);
   const [rangeLogsCache, setRangeLogsCache] = useState<Record<string, FirestoreDailyLogDoc[]>>({});
+  const fetchedRangeKeysRef = useRef<Set<string>>(new Set());
   const [loadingRangeLogs, setLoadingRangeLogs] = useState(false);
-  const chartContainerRef = useRef<HTMLDivElement>(null);
 
   const activeTooltipId = pinnedBarId ?? hoveredBarId;
 
@@ -281,8 +272,9 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
   useEffect(() => {
     if (isGroupChartLockedByFog) return;
     if (teamTimeframe === 'day') return;
-    if (rangeLogsCache[activeRangeMeta.cacheKey]) return;
+    if (fetchedRangeKeysRef.current.has(activeRangeMeta.cacheKey)) return;
     let cancelled = false;
+    fetchedRangeKeysRef.current.add(activeRangeMeta.cacheKey);
     setLoadingRangeLogs(true);
     fetchTeamDailyLogsForRange({
       startDate: activeRangeMeta.startDate,
@@ -293,14 +285,16 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
         if (cancelled) return;
         setRangeLogsCache((prev) => ({ ...prev, [activeRangeMeta.cacheKey]: logs }));
       })
-      .catch(() => {})
+      .catch(() => {
+        fetchedRangeKeysRef.current.delete(activeRangeMeta.cacheKey);
+      })
       .finally(() => {
         if (!cancelled) setLoadingRangeLogs(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isGroupChartLockedByFog, teamTimeframe, activeRangeMeta, rangeLogsCache]);
+  }, [isGroupChartLockedByFog, teamTimeframe, activeRangeMeta]);
 
   const handleStepTeamRange = (delta: -1 | 1) => {
     setPinnedBarId(null);
@@ -402,39 +396,6 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
       })),
     };
   }, [enrichedMembers]);
-
-  // Squad standings for Season 1
-  const squadStandings = useMemo(() => {
-    const squads: SquadId[] = ['cyan', 'magenta', 'green'];
-    return squads
-      .map((sq) => {
-        const list = enrichedMembers.filter((e) => e.member.squad === sq);
-        const activeList = list.filter((e) => !e.isFrozen);
-        const totalPts = list.reduce((acc, e) => acc + e.totalPts, 0);
-        const passCount = activeList.filter((e) => e.breakdown.passed).length;
-        const avgPct =
-          activeList.length > 0
-            ? Math.round(
-                activeList.reduce((acc, e) => acc + e.breakdown.percent, 0) / activeList.length
-              )
-            : 0;
-        return {
-          id: sq,
-          color: SQUAD_COLORS[sq],
-          label:
-            sq === 'cyan'
-              ? t.feed.squadCyan
-              : sq === 'magenta'
-              ? t.feed.squadMagenta
-              : t.feed.squadGreen,
-          count: activeList.length,
-          passCount,
-          totalPts,
-          avgPct,
-        };
-      })
-      .sort((a, b) => b.totalPts - a.totalPts);
-  }, [enrichedMembers, t]);
 
   // 4 Honor Awards
   const honors = useMemo(() => {
@@ -756,6 +717,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
           members={members}
           activeMember={activeMember}
           battleLogs={teamBattle.battleLogs}
+          bottomUpLineups={teamBattle.bottomUpLineups}
           activities={activities}
           todayDateKey={todayDateKey}
           currentHour={teamBattle.currentHour}
@@ -940,7 +902,6 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
 
         {/* Interactive Hover & Touch Team Bar Chart with Member Wacom Chart Colors */}
         <div
-          ref={chartContainerRef}
           className="overflow-x-auto pb-2"
           onMouseLeave={() => {
             if (!pinnedBarId) setHoveredBarId(null);
@@ -1141,207 +1102,6 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
         </p>
       </section>
       )}
-
-      {/* 3-Season Roadmap Switcher + Interactive Season Module */}
-      <section className="bg-surface-card border border-line rounded-2xl p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-line">
-          <div>
-            <h2 className="text-base font-semibold text-ink">{t.feed.seasonRoadmap}</h2>
-            <p className="text-xs text-ink-muted mt-0.5">
-              {t.feed.seasons[activeSeason].subtitle}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onShare({
-                title: `The Walking Wacom — ${t.slogan}`,
-                highlight: `${t.feed.seasons[activeSeason].dateTag} · ${t.feed.seasons[activeSeason].title}`,
-                summary: `${t.feed.seasons[activeSeason].desc} · "${t.slogan}"`,
-                member: activeMember,
-                theme,
-                fileName: `TheWalkingWacom_Season_${activeSeason}.png`,
-              })
-            }
-            className="min-h-[40px] px-3 rounded-xl bg-surface-sub hover:bg-surface-hover border border-line text-xs font-medium text-ink-gold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto whitespace-nowrap transition-colors"
-          >
-            <Share2 className="w-3.5 h-3.5 text-ink-gold" />
-            <span>{t.feed.shareSlogan}</span>
-          </button>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {SEASON_ROADMAP.map((season) => {
-            const sCopy = t.feed.seasons[season.id];
-            const active = activeSeason === season.id;
-            const accent = season.accent;
-            return (
-              <button
-                key={season.id}
-                type="button"
-                onClick={() => onSelectSeason(season.id)}
-                style={active ? { borderColor: accent } : undefined}
-                className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
-                  active
-                    ? 'bg-surface-sub shadow-sm'
-                    : 'bg-surface-sub/55 border-line hover:border-line-strong'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                  <span style={active ? { color: accent } : undefined} className={`font-semibold ${active ? '' : 'text-ink-muted'}`}>
-                    {sCopy.dateTag}
-                  </span>
-                  <span className="text-ink-faint">{season.shortCode}</span>
-                </div>
-                <div className="mt-1 text-sm font-semibold text-ink truncate">
-                  {sCopy.title}
-                </div>
-                <div className="mt-0.5 text-xs text-ink-muted line-clamp-1">{sCopy.subtitle}</div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="mt-5 pt-4 border-t border-line">
-          {activeSeason === 'season0' && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1 max-w-2xl">
-                <div className="font-handwritten text-2xl text-ink-gold">“{t.slogan}”</div>
-                <p className="text-sm text-ink-body leading-relaxed">
-                  {t.feed.seasons.season0.desc}
-                </p>
-              </div>
-              <div className="text-left sm:text-right font-mono tabular-nums shrink-0">
-                <div className="text-xs text-ink-muted">{t.progress.isoWeekLabel}</div>
-                <div className="text-xl font-bold text-brand-cyan">
-                  {isoWeekLabel} · {members.length} Walkers
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeSeason === 'season1' && (
-            <div className="space-y-4">
-              <div className="text-sm font-semibold text-ink">{t.feed.squadBattleTitle}</div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                {squadStandings.map((sq, rankIdx) => (
-                  <div
-                    key={sq.id}
-                    className="p-4 rounded-xl bg-surface-sub border border-line space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span style={{ color: sq.color }} className="text-sm font-bold">
-                        #{rankIdx + 1} · {sq.label}
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-ink-muted">
-                        {sq.passCount}/{sq.count} PASS
-                      </span>
-                    </div>
-                    <div className="text-2xl font-bold font-mono tabular-nums text-ink">
-                      {sq.totalPts.toLocaleString()}{' '}
-                      <span className="text-xs text-ink-muted">PTS</span>
-                    </div>
-                    <div className="h-2 w-full bg-surface-card rounded-full overflow-hidden border border-line">
-                      <div
-                        style={{
-                          width: `${Math.min(100, sq.avgPct)}%`,
-                          backgroundColor: sq.color,
-                        }}
-                        className="h-full rounded-full"
-                      />
-                    </div>
-                    <div className="text-xs text-ink-muted font-mono tabular-nums">
-                      Avg today: {sq.avgPct}%
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activeSeason === 'season2' && (
-            <div className="space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-ink">
-                  {t.feed.buddyPairsTitle}
-                </span>
-                <span className="text-xs text-ink-muted font-mono tabular-nums">
-                  {buddyPairs.length} Pairs · Shield waives -5 PTS
-                </span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {buddyPairs.map((pair) => {
-                  const mA = memberMap.get(pair.memberAId);
-                  const mB = memberMap.get(pair.memberBId);
-                  if (!mA || !mB) return null;
-                  const aPassed = isMemberPassedToday(mA, weather);
-                  const bPassed = isMemberPassedToday(mB, weather);
-                  const targetToProtect = !bPassed ? mB : !aPassed ? mA : null;
-
-                  return (
-                    <div
-                      key={pair.id}
-                      className="p-3.5 rounded-xl bg-surface-sub border border-line flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div style={{ color: pair.accent }} className="text-xs font-semibold">
-                          {pair.name}
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-sm text-ink flex-wrap">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <UserAvatar user={mA} size="xs" />
-                            <span
-                              className={`truncate ${
-                                aPassed ? 'text-brand-green' : 'text-ink-body'
-                              }`}
-                            >
-                              {mA.name}
-                            </span>
-                          </span>
-                          <span className="text-ink-faint">&amp;</span>
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <UserAvatar user={mB} size="xs" />
-                            <span
-                              className={`truncate ${
-                                bPassed ? 'text-brand-green' : 'text-brand-magenta'
-                              }`}
-                            >
-                              {mB.name}
-                            </span>
-                          </span>
-                        </div>
-                        <div className="mt-0.5 text-xs text-ink-muted font-mono tabular-nums">
-                          {mA.shieldsRemaining + mB.shieldsRemaining} {t.feed.shieldsLeft}
-                        </div>
-                      </div>
-
-                      {targetToProtect ? (
-                        targetToProtect.shieldActiveToday ? (
-                          <span className="text-xs font-medium text-brand-green flex items-center gap-1 shrink-0">
-                            <ShieldCheck className="w-4 h-4" />
-                            <span>{t.feed.shieldActiveLabel}</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onDeployShield(pair.id, targetToProtect.id)}
-                            className="min-h-[40px] px-3 rounded-lg bg-brand-green/15 hover:bg-brand-green/25 border border-brand-green/40 text-xs font-semibold text-brand-green flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
-                          >
-                            <Shield className="w-3.5 h-3.5" />
-                            <span>{t.feed.deployShieldBtn}</span>
-                          </button>
-                        )
-                      ) : (
-                        <span className="text-xs font-mono text-brand-green shrink-0">2/2 PASS</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
 
       {/* 4 Honor Awards Board */}
       {honors && (

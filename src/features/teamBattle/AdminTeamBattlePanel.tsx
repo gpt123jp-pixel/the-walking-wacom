@@ -1,26 +1,31 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Eye,
   EyeOff,
   FlaskConical,
+  Image as ImageIcon,
   Megaphone,
+  Palette,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
   Shuffle,
   Swords,
+  Upload,
   UserPlus,
 } from 'lucide-react';
 import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
+import { compressProofOrMomentFile, getPreviousDateKey } from '../../utils/scoring';
 import {
   adminUpdateMemberBattleDayRawSteps,
   ensureTeamBattleRosterSeeded,
+  publishBottomUpLineupIfMissing,
   publishTeamBattleFinaleIfMissing,
   returnToWeb100WithPersonalSync,
   saveTeamBattleState,
@@ -29,11 +34,12 @@ import {
 import {
   ADMIN_SYS_ID,
   computeBattleStandings,
+  DEFAULT_PRIZE_POSTER_URL,
   EXISTING_17_CANONICAL_NAMES,
   findMemberByCanonicalName,
   getMemberBattleMultiplier,
   isPureSystemAdmin,
-  MISSING_3_ACCOUNTS,
+  MISSING_4_ACCOUNTS,
   resolveActiveBattleStage,
   resolveTeamsWithMembers,
   runSnakeDraftMainTeams,
@@ -47,6 +53,16 @@ import {
   TeamBattleTeamConfig,
 } from './types';
 
+const WACOM_TEAM_COLOR_SWATCHES = [
+  '#00ADE3',
+  '#E10E75',
+  '#8FC341',
+  '#F9D00E',
+  '#7F479B',
+  '#F97316',
+  '#14B8A6',
+] as const;
+
 interface AdminTeamBattlePanelProps {
   config: TeamBattleStateConfig;
   lifecycle: TeamBattleLifecycle;
@@ -56,6 +72,13 @@ interface AdminTeamBattlePanelProps {
   currentWeekKey: string;
   onRefreshBattleLogs: () => Promise<void>;
   onNotify: (msg: string) => void;
+}
+
+interface TeamMetaDraft {
+  id: string;
+  name: string;
+  color: string;
+  slogan: string;
 }
 
 export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
@@ -94,18 +117,43 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
     (config.customUnlockDayNumbers?.main || [3, 6, 9, 12, 15, 18, 21, 24]).join(', ')
   );
 
+  // Editable Team Name / Color / Slogan drafts for active stage
+  const [teamDrafts, setTeamDrafts] = useState<TeamMetaDraft[]>(() =>
+    resolvedStageTeams.map((t) => ({
+      id: t.id,
+      name: t.name,
+      color: t.color,
+      slogan: t.slogan || '',
+    }))
+  );
+
+  useEffect(() => {
+    setTeamDrafts(
+      resolvedStageTeams.map((t) => ({
+        id: t.id,
+        name: t.name,
+        color: t.color,
+        slogan: t.slogan || '',
+      }))
+    );
+  }, [activeStage, config.mainTeams, config.demoTeams, resolvedStageTeams]);
+
+  // Prize poster upload
+  const posterInputRef = useRef<HTMLInputElement>(null);
+  const currentPosterUrl = config.prizePosterUrl || DEFAULT_PRIZE_POSTER_URL;
+
   // Edit rawSteps by date
   const [editMemberId, setEditMemberId] = useState<string>(playableMembers[0]?.id || '');
   const [editDateKey, setEditDateKey] = useState<string>(todayDateKey);
   const [editRawSteps, setEditRawSteps] = useState<string>('10000');
 
-  // Audit status of 17 existing + 3 missing accounts
+  // Audit status of 17 existing + 4 seeded accounts (Charlie, Kent, Richard, Leon = 21 total)
   const rosterAudit = useMemo(() => {
     const existingAudit = EXISTING_17_CANONICAL_NAMES.map((cname) => {
       const matched = findMemberByCanonicalName(playableMembers, cname);
       return { canonical: cname, matched };
     });
-    const missingAudit = MISSING_3_ACCOUNTS.map((item) => {
+    const missingAudit = MISSING_4_ACCOUNTS.map((item) => {
       const matched = findMemberByCanonicalName(playableMembers, item.name);
       return { ...item, matched };
     });
@@ -133,7 +181,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       if (mode === 'test_live') {
         onNotify('🧪 Đã bật Test Mode — Đấu trường Team Battle LIVE ngay lập tức!');
       } else if (mode === 'auto') {
-        onNotify('⏱️ Đã chuyển sang chế độ Tự động theo lịch 17/12/2026 GMT+7.');
+        onNotify('⏱️ Đã chuyển sang chế độ Tự động theo lịch Main Event (GMT+7).');
       }
       await onRefreshBattleLogs();
     });
@@ -160,11 +208,11 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       }
       if (parts.length === 0) {
         onNotify(
-          `✅ Toàn bộ Admin (admin_sys) và 20 tài khoản thi đấu (bao gồm Charlie, Kent, Richard) đều đã sẵn sàng trên Cloud!`
+          `✅ Toàn bộ Admin (admin_sys) và 21 tài khoản thi đấu (bao gồm Peter Nguyen & Leon) đều đã sẵn sàng trên Cloud!`
         );
       } else {
         onNotify(
-          `✅ Đã đồng bộ & tạo mới ${parts.join(' & ')} mà không ảnh hưởng 17 tài khoản cũ!`
+          `✅ Đã đồng bộ & tạo mới ${parts.join(' & ')} mà không ảnh hưởng dữ liệu cũ!`
         );
       }
     });
@@ -175,7 +223,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       onNotify(
         stage === 'demo'
           ? 'Đã chuyển giai đoạn sang Demo (4 đội × 5 người).'
-          : 'Đã chuyển giai đoạn sang Main Event (3 đội × 7 người).'
+          : 'Đã chuyển giai đoạn sang Main Event (3 đội × 7 người — 21 thành viên).'
       );
       await onRefreshBattleLogs();
     });
@@ -208,7 +256,49 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       });
       setDemoUnlockInput(demoNums.join(', '));
       setMainUnlockInput(mainNums.join(', '));
-      onNotify(`✅ Đã lưu lịch ngày mở khóa Sương Mù (Demo: ${demoNums.join(', ')}).`);
+      onNotify(`✅ Đã lưu lịch ngày mở khóa Sương Mù (Main: ${mainNums.join(', ')}).`);
+    });
+
+  const handleSaveTeamBranding = () =>
+    runAction('save_team_branding', async () => {
+      const draftById = new Map(teamDrafts.map((d) => [d.id, d]));
+      const updatedTeams: TeamBattleTeamConfig[] = resolvedStageTeams.map((team) => {
+        const draft = draftById.get(team.id);
+        return {
+          id: team.id,
+          name: (draft?.name || team.name).trim() || team.name,
+          color: /^#[0-9a-fA-F]{6}$/.test(draft?.color || '') ? draft!.color : team.color,
+          slogan: (draft?.slogan ?? team.slogan ?? '').trim(),
+          memberIds: team.resolvedMembers.map((m) => m.id),
+          memberNames: team.resolvedMembers.map((m) => m.name),
+        };
+      });
+
+      await saveTeamBattleState(
+        activeStage === 'main' ? { mainTeams: updatedTeams } : { demoTeams: updatedTeams }
+      );
+      onNotify(
+        `✅ Đã lưu Tên, Màu & Slogan cho ${updatedTeams.length} đội (${
+          activeStage === 'main' ? 'Main Event' : 'Demo'
+        }) — đồng bộ tức thì toàn app!`
+      );
+    });
+
+  const handleUploadPrizePoster = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await runAction('upload_poster', async () => {
+      const { dataUrl } = await compressProofOrMomentFile(file);
+      await saveTeamBattleState({ prizePosterUrl: dataUrl });
+      onNotify('✅ Đã cập nhật ảnh Poster Giải Thưởng lên Cloud Firestore!');
+    });
+    if (posterInputRef.current) posterInputRef.current.value = '';
+  };
+
+  const handleResetPrizePoster = () =>
+    runAction('reset_poster', async () => {
+      await saveTeamBattleState({ prizePosterUrl: DEFAULT_PRIZE_POSTER_URL });
+      onNotify('🔄 Đã khôi phục ảnh Poster Giải Thưởng chính thức mặc định.');
     });
 
   const handleRunSnakeDraft = () =>
@@ -224,6 +314,30 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       onNotify(
         `🐍 Đã chạy Snake Draft chia đều ${playableMembers.length} thành viên vào 3 đội Main Event!`
       );
+    });
+
+  const handlePublishBottomUpNow = () =>
+    runAction('publish_bottom_up', async () => {
+      const computed = computeBattleStandings({
+        config,
+        stage: 'main',
+        members: playableMembers,
+        logs: battleLogs,
+        selectedDateKey: todayDateKey,
+        todayDateKey,
+        currentHour: 10,
+      });
+      if (!computed.computedLineupForToday) {
+        onNotify('ℹ️ Ngày mở màn (28/12) hoặc ngoài lịch Main Event chưa áp dụng đội hình Bottom-Up 4v4v4.');
+        return;
+      }
+      await publishBottomUpLineupIfMissing({
+        dateKey: todayDateKey,
+        sourceDateKey: getPreviousDateKey(todayDateKey),
+        teams: computed.computedLineupForToday,
+        forceOverwrite: true,
+      });
+      onNotify(`✅ Đã chốt & công bố đội hình Bottom-Up 4v4v4 ngày ${todayDateKey} lên Firestore!`);
     });
 
   const handleSyncMondayStepBase = () =>
@@ -294,6 +408,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           id: team.id,
           name: team.name,
           color: team.color,
+          slogan: team.slogan,
           memberIds: filteredIds,
           memberNames: filteredNames,
         };
@@ -302,7 +417,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       await saveTeamBattleState(
         activeStage === 'main' ? { mainTeams: updatedTeams } : { demoTeams: updatedTeams }
       );
-      const teamName = updatedTeams.find((t) => t.id === newTeamId)?.name || newTeamId;
+      const teamName = updatedTeams.find((t) => t.id === newTeamId)?.name || 'Chưa xếp đội';
       onNotify(`✅ Đã chuyển ${member.name} sang ${teamName}!`);
     });
 
@@ -378,7 +493,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           >
             <RefreshCw className="w-4 h-4 shrink-0" />
             <span>
-              {busyKey === 'mode_auto' ? 'Đang lưu...' : '⏱️ Tự động (17/12 GMT+7)'}
+              {busyKey === 'mode_auto' ? 'Đang lưu...' : '⏱️ Tự động (28/12 Main Event)'}
             </span>
           </button>
 
@@ -431,17 +546,18 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
         )}
       </section>
 
-      {/* 2. Account Audit & Additive Provisioning (Zero Data Loss) */}
+      {/* 2. Account Audit & Additive Provisioning (21 Members incl. Leon + Peter Nguyen intact) */}
       <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-ink flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-brand-green" />
-              <span>Kiểm Soát 20 Tài Khoản Thi Đấu & Tài Khoản Admin Độc Lập</span>
+              <span>Kiểm Soát 21 Tài Khoản Main Event (3 Đội × 7 Người) &amp; Admin Độc Lập</span>
             </h3>
             <p className="text-xs text-ink-muted mt-0.5">
-              Giữ nguyên 100% 17 tài khoản hiện có (khớp <strong>Toàn / Toàn Ròm</strong> không tạo
-              trùng) và chỉ bổ sung tài khoản còn thiếu.
+              Giữ nguyên 100% dữ liệu cũ (bảo toàn <strong>Peter Nguyen</strong>,{' '}
+              <strong>Toàn / Toàn Ròm</strong>) và chỉ tạo thêm tài khoản còn thiếu (bao gồm thành
+              viên thứ 21 — <strong>Leon</strong>).
             </p>
           </div>
           <button
@@ -453,15 +569,15 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
             <UserPlus className="w-4 h-4" />
             <span>
               {busyKey === 'provision'
-                ? 'Đang đồng bộ 3 Acc...'
+                ? 'Đang đồng bộ 21 Acc...'
                 : missingCount > 0
-                ? '➕ Đồng bộ & Tạo 3 Acc Mới (Charlie, Kent, Richard)'
-                : '✅ Đồng bộ lại 3 Acc Mới (Đã đủ Admin + 20 Acc)'}
+                ? '➕ Đồng bộ & Tạo Acc Mới (Charlie, Kent, Richard, Leon)'
+                : '✅ Đã đủ Admin + 21 Tài Khoản (Bao gồm Leon)'}
             </span>
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
           <div
             className={`p-3 rounded-xl border flex items-center justify-between ${
               hasAdminSys
@@ -475,14 +591,14 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                 hasAdminSys ? 'text-brand-green' : 'text-brand-amber'
               }`}
             >
-              {hasAdminSys ? 'Đã sẵn sàng' : 'Chưa tạo'}
+              {hasAdminSys ? 'Sẵn sàng' : 'Chưa tạo'}
             </span>
           </div>
 
           {rosterAudit.missingAudit.map((acc) => (
             <div
-              key={acc.name}
-              className={`p-3 rounded-xl border flex items-center justify-between ${
+              key={acc.id}
+              className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
                 acc.matched
                   ? 'bg-brand-green/10 border-brand-green/40'
                   : 'bg-brand-amber/10 border-brand-amber/40'
@@ -500,41 +616,202 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                 />
                 <span className="truncate">{acc.name}</span>
                 <span className="px-1.5 py-0.5 rounded bg-brand-green/15 border border-brand-green/40 text-[10px] font-bold text-brand-green shrink-0">
-                  Mới
-                </span>
-                <span className="inline-flex items-center gap-1 text-ink-muted font-normal shrink-0">
-                  (
-                  <TeamAvatar teamId={acc.teamId} size="xs" />
-                  <span>{acc.teamId === 'team_1' ? 'Happy Feets' : 'Baby Sharks'}</span>)
+                  {acc.id === 'leon' ? 'TV #21' : 'Mới'}
                 </span>
               </span>
               <span
-                className={`font-mono font-bold ${
+                className={`font-mono font-bold shrink-0 ${
                   acc.matched ? 'text-brand-green' : 'text-brand-amber'
                 }`}
               >
-                {acc.matched ? `Đã có (${acc.matched.name})` : 'Cần tạo mới'}
+                {acc.matched ? 'Đã có ✓' : 'Cần tạo'}
               </span>
             </div>
           ))}
         </div>
 
-        <div className="text-[11px] text-ink-muted">
-          <strong className="text-ink">17 tài khoản hiện hữu được bảo toàn:</strong>{' '}
+        <div className="text-[11px] text-ink-muted leading-relaxed">
+          <strong className="text-ink">17 tài khoản gốc được bảo toàn nguyên vẹn:</strong>{' '}
           {rosterAudit.existingAudit
-            .map((e) =>
-              e.matched
-                ? `${e.matched.name} ✓`
-                : `${e.canonical} (chưa thấy)`
-            )
+            .map((e) => (e.matched ? `${e.matched.name} ✓` : `${e.canonical} (chưa thấy)`))
             .join(' · ')}
         </div>
       </section>
 
-      {/* 3. Stage, Fog of War & Special Automation Triggers */}
+      {/* 3. Team Branding Customizer (Name, Color, Slogan) + Prize Poster Upload */}
+      <section className="p-5 rounded-2xl bg-surface-sub border border-brand-cyan/35 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-ink flex items-center gap-2">
+              <Palette className="w-4 h-4 text-brand-cyan" />
+              <span>
+                Tùy Chỉnh Tên, Màu Sắc &amp; Slogan ({activeStage === 'main' ? '3 Đội Main Event' : '4 Đội Demo'})
+              </span>
+            </h3>
+            <p className="text-xs text-ink-muted mt-0.5">
+              Lưu phát là đồng bộ real-time trên toàn bộ Tab ⚔️ Battle, Bảng Tin, Thẻ ảnh Share .PNG
+              và Admin Panel.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey !== null}
+            onClick={handleSaveTeamBranding}
+            className="min-h-[42px] px-4 rounded-xl bg-brand-cyan text-white dark:text-[#0F1115] font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Save className="w-4 h-4" />
+            <span>{busyKey === 'save_team_branding' ? 'Đang lưu...' : 'Lưu Tên, Màu & Slogan'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {teamDrafts.map((draft, idx) => (
+            <div
+              key={draft.id}
+              style={{ borderColor: `${draft.color}66` }}
+              className="p-3.5 rounded-xl bg-surface-card border space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <TeamAvatar teamId={draft.id} teamName={draft.name} size="sm" />
+                  <span className="text-xs font-mono font-bold text-ink-muted">
+                    Đội #{idx + 1} ({draft.id})
+                  </span>
+                </div>
+                <input
+                  type="color"
+                  value={draft.color}
+                  onChange={(e) =>
+                    setTeamDrafts((prev) =>
+                      prev.map((item) =>
+                        item.id === draft.id ? { ...item, color: e.target.value } : item
+                      )
+                    )
+                  }
+                  aria-label={`Chọn màu cho đội ${draft.name}`}
+                  className="w-8 h-8 rounded-lg border border-line bg-transparent cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-ink-muted mb-1">
+                  Tên đội chính thức
+                </label>
+                <input
+                  type="text"
+                  value={draft.name}
+                  onChange={(e) =>
+                    setTeamDrafts((prev) =>
+                      prev.map((item) =>
+                        item.id === draft.id ? { ...item, name: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="Nhập tên đội..."
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-surface-sub border border-line text-base sm:text-xs font-bold text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-ink-muted mb-1">
+                  Slogan / Khẩu hiệu đội
+                </label>
+                <input
+                  type="text"
+                  value={draft.slogan}
+                  onChange={(e) =>
+                    setTeamDrafts((prev) =>
+                      prev.map((item) =>
+                        item.id === draft.id ? { ...item, slogan: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="Nhập slogan cổ vũ..."
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-surface-sub border border-line text-base sm:text-xs text-ink"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                {WACOM_TEAM_COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() =>
+                      setTeamDrafts((prev) =>
+                        prev.map((item) =>
+                          item.id === draft.id ? { ...item, color: hex } : item
+                        )
+                      )
+                    }
+                    style={{ backgroundColor: hex }}
+                    className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                      draft.color.toLowerCase() === hex.toLowerCase()
+                        ? 'ring-2 ring-offset-2 ring-ink scale-110'
+                        : 'opacity-80 hover:opacity-100'
+                    }`}
+                    title={hex}
+                    aria-label={`Chọn màu ${hex}`}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Official Prize Poster Customizer */}
+        <div className="pt-3 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={currentPosterUrl}
+              alt="Poster giải thưởng Main Event"
+              className="w-14 h-14 rounded-xl object-cover border border-line shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-ink flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-brand-amber shrink-0" />
+                <span>Ảnh Poster Cơ Cấu Giải Thưởng (Tab ⚔️ Battle)</span>
+              </div>
+              <p className="text-[11px] text-ink-muted truncate">
+                Mặc định dùng Poster chính thức The Walking Wacom — có thể thay ảnh mới bất cứ lúc nào.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={posterInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleUploadPrizePoster}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => posterInputRef.current?.click()}
+              className="min-h-[40px] px-3 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-xs font-semibold text-ink inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-brand-cyan" />
+              <span>{busyKey === 'upload_poster' ? 'Đang tải...' : 'Đổi ảnh Poster'}</span>
+            </button>
+            {currentPosterUrl !== DEFAULT_PRIZE_POSTER_URL && (
+              <button
+                type="button"
+                disabled={busyKey !== null}
+                onClick={handleResetPrizePoster}
+                className="min-h-[40px] px-3 rounded-xl bg-surface-card hover:bg-surface-hover border border-line text-xs font-semibold text-ink-muted cursor-pointer"
+              >
+                Mặc định
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Stage, Fog of War & Special Automation Triggers */}
       <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-4">
         <h3 className="text-sm font-bold text-ink">
-          ⚙️ Giai Đoạn, Sương Mù Chiến Thuật & Tự Động Hóa
+          ⚙️ Giai Đoạn, Sương Mù Chiến Thuật &amp; Tự Động Hóa (Main Event 28/12 – 20/01)
         </h3>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -564,7 +841,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                     : 'bg-surface-card border-line text-ink-muted hover:text-ink'
                 }`}
               >
-                GĐ 2: Main (3 Đội)
+                GĐ 2: Main (3 Đội × 7)
               </button>
             </div>
           </div>
@@ -617,7 +894,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           </div>
           <div className="sm:col-span-5">
             <label className="block text-[11px] font-semibold text-ink-muted mb-1">
-              Ngày mở khóa Main (1–24)
+              8 Ngày mở khóa Main (30/12 → 20/01)
             </label>
             <input
               type="text"
@@ -652,7 +929,21 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
             <span>
               {busyKey === 'snake_draft'
                 ? 'Đang chạy Draft...'
-                : '🐍 Chạy Snake Draft (3 Đội Main)'}
+                : '🐍 Chạy Snake Draft (3 Đội Main × 7)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyKey !== null}
+            onClick={handlePublishBottomUpNow}
+            className="min-h-[44px] px-3.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-brand-magenta/50 text-xs font-semibold text-brand-magenta inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Swords className="w-4 h-4" />
+            <span>
+              {busyKey === 'publish_bottom_up'
+                ? 'Đang chốt...'
+                : '🔥 Chốt Đội Hình Bottom-Up 4v4v4 Hôm Nay'}
             </span>
           </button>
 
@@ -686,14 +977,15 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
         </div>
       </section>
 
-      {/* 4. Edit Raw Steps by Date (writes directly to dailyLogs) */}
+      {/* 5. Edit Raw Steps by Date (writes directly to dailyLogs) */}
       <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
         <h3 className="text-sm font-bold text-ink">
           ✏️ Chỉnh Sửa Số Bước Gốc (rawSteps) Theo Ngày Bất Kỳ
         </h3>
         <p className="text-xs text-ink-muted">
-          Ghi trực tiếp vào nhật ký chính thức <span className="font-mono">dailyLogs</span> — tự động
-          cập nhật cả Biểu đồ Tiến Độ cá nhân lẫn Bảng điểm Đội (có áp trần 15.000 × hệ số).
+          Ghi trực tiếp vào nhật ký chính thức <span className="font-mono">dailyLogs</span> với cờ{' '}
+          <span className="font-mono">isValidForTeamScore: true</span> — tự động áp trần sau nhân hệ
+          số <span className="font-mono">min(round(rawSteps × hệ số), 15.000)</span>.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
           <select
@@ -738,39 +1030,54 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
         </div>
       </section>
 
-      {/* 5. Per-Member Team Transfer & Multiplier Matrix */}
+      {/* 6. Per-Member Team Transfer & Multiplier Matrix (All 21 Members) */}
       <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-ink">
-            👥 Điều Chuyển Đội ({activeStage === 'demo' ? '4 Đội Demo' : '3 Đội Main'}) &amp; Hệ Số
-            Nhân (×1.0 / ×1.3 / ×1.6)
+            👥 Phân Bổ Đội ({activeStage === 'demo' ? '4 Đội Demo' : '3 Đội Main × 7 Người'}) &amp;
+            Hệ Số Nhân (×1.0 / ×1.3 / ×1.6)
           </h3>
           <span className="text-xs font-mono text-ink-muted">
             {playableMembers.length} VĐV (đã ẩn admin_sys)
           </span>
         </div>
 
-        {/* Team Roster Quick Overview with Wacom Doodle Avatars */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {resolvedStageTeams.map((team) => (
-            <div
-              key={team.id}
-              className="px-2.5 py-2 rounded-xl bg-surface-card border border-line flex items-center justify-between gap-2 min-w-0"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <TeamAvatar teamId={team.id} teamName={team.name} size="xs" />
-                <span
-                  style={{ color: team.color }}
-                  className="text-xs font-bold truncate"
-                >
-                  {team.name}
-                </span>
+        {/* Team Roster Quick Overview with Wacom Doodle Avatars & Target Count */}
+        <div
+          className={`grid gap-2 ${
+            resolvedStageTeams.length <= 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
+          {resolvedStageTeams.map((team) => {
+            const targetSize = activeStage === 'main' ? 7 : 5;
+            const isFull = team.resolvedMembers.length === targetSize;
+            return (
+              <div
+                key={team.id}
+                style={{ borderColor: isFull ? `${team.color}66` : undefined }}
+                className="px-3 py-2.5 rounded-xl bg-surface-card border border-line space-y-1 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TeamAvatar teamId={team.id} teamName={team.name} size="xs" />
+                    <span style={{ color: team.color }} className="text-xs font-bold truncate">
+                      {team.name}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[11px] font-mono font-bold shrink-0 ${
+                      isFull ? 'text-brand-green' : 'text-brand-amber'
+                    }`}
+                  >
+                    {team.resolvedMembers.length}/{targetSize} TV
+                  </span>
+                </div>
+                {team.slogan && (
+                  <div className="text-[11px] text-ink-muted italic truncate">“{team.slogan}”</div>
+                )}
               </div>
-              <span className="text-[11px] font-mono text-ink-muted shrink-0">
-                {team.resolvedMembers.length} TV
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="divide-y divide-line">
@@ -811,7 +1118,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                       <option value="">-- Chưa xếp đội --</option>
                       {resolvedStageTeams.map((team) => (
                         <option key={team.id} value={team.id}>
-                          {team.name}
+                          {team.name} ({team.resolvedMembers.length}/{activeStage === 'main' ? 7 : 5})
                         </option>
                       ))}
                     </select>

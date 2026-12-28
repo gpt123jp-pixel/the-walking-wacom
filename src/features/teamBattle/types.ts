@@ -8,6 +8,18 @@ export type TeamBattleMultiplier = 1 | 1.3 | 1.6;
 
 export type TeamBattleFogOverride = 'auto' | 'force_open' | 'force_fog';
 
+export type BattleSeedRank = 'A' | 'B' | 'C' | 'D' | 'E';
+
+export interface OfficialMainDrawEntry {
+  canonicalName: string;
+  teamId: 'main_1' | 'main_2' | 'main_3';
+  teamNum: 1 | 2 | 3;
+  seedRank: BattleSeedRank;
+  gender: 'M' | 'F';
+  maritalStatus: 'single' | 'married';
+  teamMultiplier: TeamBattleMultiplier;
+}
+
 export interface TeamBattleTeamConfig {
   id: string;
   name: string;
@@ -227,6 +239,14 @@ export type BattleAwardKey =
   | 'backbone_bronze'
   | 'female_best_runner';
 
+export interface BattleTieBreakerPeer {
+  memberId: string;
+  name: string;
+  teamName: string;
+  totalEffectiveSteps: number;
+  totalRawSteps: number;
+}
+
 export interface BattleAwardWinner {
   awardKey: BattleAwardKey;
   title: string;
@@ -243,6 +263,10 @@ export interface BattleAwardWinner {
   teamRank: number;
   totalEffectiveSteps: number;
   totalRawSteps: number;
+  /** True when >=2 eligible candidates share identical totalEffectiveSteps and uncapped totalRawSteps breaks the tie */
+  tieBreakerApplied?: boolean;
+  /** Other eligible candidates tied on totalEffectiveSteps (for transparent tie-breaker display) */
+  tiedPeers?: BattleTieBreakerPeer[];
 }
 
 export interface BattleSeasonSummary {

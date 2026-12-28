@@ -28,15 +28,21 @@ import {
   createDefaultTeamBattleState,
   DEFAULT_PRIZE_POSTER_URL,
   isPureSystemAdmin,
+  matchesCanonicalRosterName,
   MISSING_4_ACCOUNTS,
   normalizeOfficialTeamConfigs,
+  normalizePlayerName,
+  OFFICIAL_BATTLE_TEAM_META,
+  OFFICIAL_MAIN_EVENT_DRAW,
 } from './rules';
 import {
   BattleSeasonSummary,
   BattleTeamStanding,
   BottomUpLineupDoc,
   BottomUpRepEntry,
+  TeamBattleMultiplier,
   TeamBattleStateConfig,
+  TeamBattleTeamConfig,
 } from './types';
 
 const SYSTEM_CONFIG_COLLECTION = 'systemConfig';
@@ -324,6 +330,7 @@ export async function ensureTeamBattleRosterSeeded(
         name: candidate.name,
         displayName: candidate.displayName,
         teamId: candidate.teamNum,
+        seedRank: candidate.seedRank,
         gender: candidate.gender,
         maritalStatus: candidate.maritalStatus,
         teamMultiplier: candidate.teamMultiplier,
@@ -373,6 +380,135 @@ export async function ensureBattleAccountsAdditive(
   todayDateKey: string
 ): Promise<RosterSeedResult> {
   return ensureTeamBattleRosterSeeded(todayDateKey);
+}
+
+export interface OfficialMainDrawSyncResult {
+  updatedUsers: number;
+  teamCounts: [number, number, number];
+  unmatchedNames: string[];
+  createdPlayers: string[];
+}
+
+/**
+ * Idempotently apply the official 28/12/2026 Main Event 3-Team × 7-Member draw to Cloud Firestore:
+ * 1) Ensures all 21 players (including Charlie, Kent, Richard, Leon) + admin_sys exist without duplicates.
+ * 2) Matches each of the 21 live Firestore `users` docs and updates ONLY `teamId`, `seedRank`, `gender`,
+ *    `maritalStatus`, `teamMultiplier` via `{ merge: true }` — strictly preserving `displayName`
+ *    (Peter Nguyen, Toàn Ròm, Luis Ngo, Tracy Le, Leon), `avatarUrl`, `totalPts`, `currentStreak`, `dailyLogs`, etc.
+ * 3) Persists the 3 official Main Event teams (`Thunders (Lôi Vũ)`, `Big Foot (Chân To)`,
+ *    `All Legs Clan (Toàn Chân Giáo)`) & `multipliersByMemberId` to `systemConfig/teamBattleState`.
+ */
+export async function applyOfficialMainEventDrawToFirestore(params: {
+  todayDateKey: string;
+}): Promise<OfficialMainDrawSyncResult> {
+  if (!db) {
+    return {
+      updatedUsers: 0,
+      teamCounts: [0, 0, 0],
+      unmatchedNames: [],
+      createdPlayers: [],
+    };
+  }
+
+  try {
+    const seedRes = await ensureTeamBattleRosterSeeded(params.todayDateKey);
+    const usersSnap = await getDocs(collection(db, 'users'));
+
+    const liveDocs = usersSnap.docs
+      .filter((d) => d.id !== ADMIN_SYS_ID)
+      .map((d) => {
+        const data = d.data() as Partial<FirestoreUserDoc>;
+        const resolvedName = (data.displayName || data.name || d.id).trim();
+        return { id: d.id, name: resolvedName, norm: normalizePlayerName(resolvedName) };
+      });
+
+    const usedDocIds = new Set<string>();
+    const teamBuckets: Record<'main_1' | 'main_2' | 'main_3', { ids: string[]; names: string[] }> = {
+      main_1: { ids: [], names: [] },
+      main_2: { ids: [], names: [] },
+      main_3: { ids: [], names: [] },
+    };
+    const multipliersByMemberId: Record<string, TeamBattleMultiplier> = {};
+    const unmatchedNames: string[] = [];
+
+    const batch = writeBatch(db);
+    let updatedUsers = 0;
+
+    for (const entry of OFFICIAL_MAIN_EVENT_DRAW) {
+      const targetNorm = normalizePlayerName(entry.canonicalName);
+      const candidates = liveDocs.filter((u) => !usedDocIds.has(u.id));
+      const matched =
+        candidates.find((u) => u.norm === targetNorm) ||
+        candidates.find((u) => matchesCanonicalRosterName(u.name, entry.canonicalName));
+
+      if (!matched) {
+        unmatchedNames.push(entry.canonicalName);
+        teamBuckets[entry.teamId].names.push(entry.canonicalName);
+        continue;
+      }
+
+      usedDocIds.add(matched.id);
+      teamBuckets[entry.teamId].ids.push(matched.id);
+      teamBuckets[entry.teamId].names.push(matched.name);
+      multipliersByMemberId[matched.id] = entry.teamMultiplier;
+
+      batch.set(
+        doc(db, 'users', matched.id),
+        {
+          teamId: entry.teamNum,
+          seedRank: entry.seedRank,
+          gender: entry.gender,
+          maritalStatus: entry.maritalStatus,
+          teamMultiplier: entry.teamMultiplier,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      updatedUsers += 1;
+    }
+
+    const mainTeams: TeamBattleTeamConfig[] = (['main_1', 'main_2', 'main_3'] as const).map(
+      (teamId) => {
+        const meta = OFFICIAL_BATTLE_TEAM_META[teamId];
+        return {
+          id: teamId,
+          name: meta.name,
+          color: meta.color,
+          slogan: meta.slogan,
+          memberIds: teamBuckets[teamId].ids,
+          memberNames: teamBuckets[teamId].names,
+        };
+      }
+    );
+
+    batch.set(
+      doc(db, SYSTEM_CONFIG_COLLECTION, TEAM_BATTLE_DOC_ID),
+      {
+        activeStage: 'main',
+        mainTeams,
+        multipliersByMemberId,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    invalidateFirestoreReadCaches();
+
+    return {
+      updatedUsers,
+      teamCounts: [
+        teamBuckets.main_1.ids.length,
+        teamBuckets.main_2.ids.length,
+        teamBuckets.main_3.ids.length,
+      ],
+      unmatchedNames,
+      createdPlayers: seedRes.createdPlayers,
+    };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, 'users/applyOfficialMainEventDraw');
+    throw err;
+  }
 }
 
 /**
@@ -594,7 +730,7 @@ export async function publishTeamBattleFinaleIfMissing(
       userId: ADMIN_SYS_ID,
       userName: `🏆 Tổng Kết Chung Cuộc · ${summary.stageLabel}`,
       eventType: 'cross_banter',
-      message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Happy Feets'} (${champ?.cumulativeRankPoints || 0}đ · ${(
+      message: `🏆 Wacom chân dẻo (Vô Địch): ${champ?.teamName || 'Thunders (Lôi Vũ)'} (${champ?.cumulativeRankPoints || 0}đ · ${(
         champ?.cumulativeEffectiveSteps || 0
       ).toLocaleString()} bước quy đổi). ${bootStr}${backboneStr ? ` · ${backboneStr}` : ''}${femaleStr}`,
       steps: champ?.cumulativeEffectiveSteps || 0,

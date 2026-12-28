@@ -162,6 +162,7 @@ export interface Member {
   adminUnlockedWeekKey?: string; // allows extra edit if Admin Alex unlocked this week
   // Team Battle seeded roster metadata
   teamId?: number;
+  seedRank?: 'A' | 'B' | 'C' | 'D' | 'E';
   gender?: 'M' | 'F';
   maritalStatus?: 'single' | 'married';
   teamMultiplier?: number;

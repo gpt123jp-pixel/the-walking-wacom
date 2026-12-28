@@ -136,6 +136,13 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   <strong className="text-ink">15,000 effective steps/day</strong> toward team
                   battles and individual awards.
                 </li>
+                <li>
+                  <strong className="text-ink">Tie-Breaker (Uncapped Raw Steps):</strong> Whenever
+                  ≥2 players tie on capped effective steps (e.g., hitting the 15,000/day cap), the
+                  single tie-breaker is higher uncapped{' '}
+                  <span className="font-mono text-ink">rawSteps</span> — applied to both the 5
+                  Individual Awards and daily Rank 1→7 Bottom-Up seeding.
+                </li>
               </>
             ) : (
               <>
@@ -150,6 +157,13 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   và Nữ) đóng góp tối đa đúng{' '}
                   <strong className="text-ink">15.000 bước quy đổi/ngày</strong> cho cả bảng đội lẫn
                   xét 5 giải thưởng cá nhân.
+                </li>
+                <li>
+                  <strong className="text-ink">Phân xử đồng hạng (Tie-Breaker):</strong> Khi có từ 2
+                  người bằng điểm quy đổi (đặc biệt khi cùng chạm trần 15.000/ngày), chỉ số phụ duy
+                  nhất là <strong className="text-ink">Tổng bước thô không trần</strong> (
+                  <span className="font-mono text-ink">rawSteps</span>) — ai bước thực tế cao hơn sẽ
+                  xếp trên (áp dụng cho cả 5 Giải cá nhân &amp; xếp Hạng 1→7 chọn nhóm Bottom-Up).
                 </li>
               </>
             )}
@@ -335,7 +349,9 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                 <li>
                   <strong className="text-ink">5 Non-Overlapping Individual Prizes:</strong> Grand
                   Prize (#1 Golden Boot), 1st (#2 Gold), 2nd (#3 Silver), 3rd (#4 Bronze), and 4th
-                  (Best Female Runner outside Top 4) — all ranked on cumulative capped effective steps.
+                  (Best Female Runner outside Top 4) — ranked by cumulative capped effective steps,
+                  with uncapped <span className="font-mono">rawSteps</span> as the transparent
+                  tie-breaker.
                 </li>
                 <li>
                   <strong className="text-ink">AI Vision Verification:</strong> Valid proof photos
@@ -351,7 +367,8 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                 <li>
                   <strong className="text-ink">5 Giải Cá Nhân (không trùng lặp):</strong> Giải Đặc
                   Biệt (Top #1 Chiếc Giày Vàng), Giải 1–2–3 (Top #2–3–4 Sống Lưng Vàng–Bạc–Đồng) và
-                  Giải 4 (Nữ Runner Xuất Sắc nhất ngoài Top 4).
+                  Giải 4 (Nữ Runner Xuất Sắc nhất ngoài Top 4) — nếu bằng điểm quy đổi, xét chỉ số phụ{' '}
+                  <strong className="text-ink">Tổng bước thô không trần</strong>.
                 </li>
                 <li>
                   <strong className="text-ink">Xác thực AI Vision:</strong> Ảnh minh chứng đồng hồ /

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, Crown, Gift, Lock, Trophy, X, ZoomIn } from 'lucide-react';
+import { Award, Crown, Gift, Lock, Scale, Trophy, X, ZoomIn } from 'lucide-react';
 import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
 import { Language, Member } from '../../types/wacom';
@@ -165,11 +165,21 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
               </span>
             </h3>
           </div>
-          <span className="text-xs font-mono text-ink-muted shrink-0">
-            {isEn
-              ? 'Ranked by cumulative capped steps (max 15,000/day)'
-              : 'Xét theo tổng bước quy đổi tích lũy (trần 15.000/ngày)'}
-          </span>
+          <div className="text-left sm:text-right space-y-0.5 shrink-0">
+            <div className="text-xs font-mono text-ink-muted">
+              {isEn
+                ? 'Primary: Cumulative capped steps (max 15,000/day)'
+                : 'Xét chính: Tổng bước quy đổi tích lũy (trần 15.000/ngày)'}
+            </div>
+            <div className="text-[11px] font-mono text-brand-cyan inline-flex items-center gap-1">
+              <Scale className="w-3 h-3 shrink-0" />
+              <span>
+                {isEn
+                  ? 'Tie-breaker: Higher uncapped raw steps'
+                  : 'Đồng hạng: Xét chỉ số phụ Tổng bước thô không trần'}
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Poster + Champion Team Hero Grid */}
@@ -338,6 +348,11 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
                             {winner.totalEffectiveSteps.toLocaleString('en-US')}{' '}
                             {isEn ? 'eff.' : 'bước QĐ'} · {winner.teamName}
                           </div>
+                          {winner.totalRawSteps !== winner.totalEffectiveSteps && (
+                            <div className="text-[10px] font-mono text-ink-muted">
+                              {isEn ? 'Raw:' : 'Thô:'} {winner.totalRawSteps.toLocaleString('en-US')}
+                            </div>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -346,6 +361,43 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
                       </span>
                     )}
                   </div>
+
+                  {/* Transparent Tie-Breaker Breakdown when >=2 players tie on totalEffectiveSteps */}
+                  {!hideWinnersForFog && winner?.tieBreakerApplied && (
+                    <div className="px-3 py-2 rounded-lg bg-brand-cyan/10 border border-brand-cyan/35 text-[11px] space-y-1">
+                      <div className="font-bold text-brand-cyan flex items-center gap-1.5 flex-wrap">
+                        <Scale className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isEn
+                            ? '(Tie-breaker applied: Uncapped raw steps)'
+                            : '(Xét chỉ số phụ: Tổng bước thô không trần)'}
+                        </span>
+                      </div>
+                      <div className="text-ink-muted font-mono leading-relaxed">
+                        <span className="text-ink font-semibold">
+                          {winner.name}: {winner.totalRawSteps.toLocaleString('en-US')}{' '}
+                          {isEn ? 'raw' : 'bước thô'}
+                        </span>
+                        {winner.tiedPeers && winner.tiedPeers.length > 0 && (
+                          <>
+                            {' '}
+                            vs{' '}
+                            {winner.tiedPeers
+                              .map(
+                                (p) =>
+                                  `${p.name} (${p.totalRawSteps.toLocaleString('en-US')} ${
+                                    isEn ? 'raw' : 'bước thô'
+                                  })`
+                              )
+                              .join(' · ')}
+                          </>
+                        )}{' '}
+                        — {isEn ? 'tied at' : 'cùng'}{' '}
+                        {winner.totalEffectiveSteps.toLocaleString('en-US')}{' '}
+                        {isEn ? 'eff. steps' : 'bước QĐ'}.
+                      </div>
+                    </div>
+                  )}
 
                   {/* Official Gift Description */}
                   <div className="flex items-start gap-2 pt-1.5 border-t border-line/60 text-xs text-ink-body">

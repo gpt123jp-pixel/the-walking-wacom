@@ -116,6 +116,7 @@ export interface FirestoreUserDoc {
   adminUnlockedWeekKey?: string;
   // Team Battle seeded roster fields
   teamId?: number;
+  seedRank?: 'A' | 'B' | 'C' | 'D' | 'E';
   gender?: 'M' | 'F';
   maritalStatus?: 'single' | 'married';
   teamMultiplier?: number;
@@ -457,6 +458,14 @@ export function mapFirestoreUserToMember(
     weeklyEditCount: Number(userDoc.weeklyEditCount) || 0,
     adminUnlockedWeekKey: userDoc.adminUnlockedWeekKey || undefined,
     teamId: typeof userDoc.teamId === 'number' ? userDoc.teamId : undefined,
+    seedRank:
+      userDoc.seedRank === 'A' ||
+      userDoc.seedRank === 'B' ||
+      userDoc.seedRank === 'C' ||
+      userDoc.seedRank === 'D' ||
+      userDoc.seedRank === 'E'
+        ? userDoc.seedRank
+        : undefined,
     gender: userDoc.gender === 'M' || userDoc.gender === 'F' ? userDoc.gender : undefined,
     maritalStatus:
       userDoc.maritalStatus === 'single' || userDoc.maritalStatus === 'married'

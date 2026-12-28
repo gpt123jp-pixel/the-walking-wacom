@@ -8,13 +8,16 @@ import {
   BattleMaskedTeamStanding,
   BattleMemberScore,
   BattleSeasonSummary,
+  BattleSeedRank,
   BattleTeamStanding,
+  BattleTieBreakerPeer,
   BottomUpDaySummary,
   BottomUpLineupDoc,
   BottomUpMaskedTeamStanding,
   BottomUpMemberStanding,
   BottomUpRepEntry,
   BottomUpTeamStanding,
+  OfficialMainDrawEntry,
   TeamBattleLifecycle,
   TeamBattleMultiplier,
   TeamBattleStage,
@@ -77,6 +80,7 @@ export interface SeededRosterCandidate {
   displayName: string;
   teamId: string;
   teamNum: number;
+  seedRank: BattleSeedRank;
   gender: 'M' | 'F';
   maritalStatus: 'single' | 'married';
   teamMultiplier: number;
@@ -84,55 +88,94 @@ export interface SeededRosterCandidate {
   chartColor: string;
 }
 
+/**
+ * Official Main Event Draw Roster (28/12/2026 – 20/01/2027) — 21 Members (3 Teams × 7 Members)
+ * Team 1 (main_1, #00ADE3): Thunders (Lôi Vũ)
+ * Team 2 (main_2, #E10E75): Big Foot (Chân To)
+ * Team 3 (main_3, #8FC341): All Legs Clan (Toàn Chân Giáo)
+ */
+export const OFFICIAL_MAIN_EVENT_DRAW: ReadonlyArray<OfficialMainDrawEntry> = [
+  // ⚡ TEAM 1 (team_1 / main_1 — #00ADE3): Thunders (Lôi Vũ)
+  { canonicalName: 'Luis Ngo', teamId: 'main_1', teamNum: 1, seedRank: 'A', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Ryan', teamId: 'main_1', teamNum: 1, seedRank: 'B', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Mia', teamId: 'main_1', teamNum: 1, seedRank: 'C', gender: 'F', maritalStatus: 'single', teamMultiplier: 1.3 },
+  { canonicalName: 'Lucy', teamId: 'main_1', teamNum: 1, seedRank: 'C', gender: 'F', maritalStatus: 'married', teamMultiplier: 1.6 },
+  { canonicalName: 'Jack', teamId: 'main_1', teamNum: 1, seedRank: 'D', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Charlie', teamId: 'main_1', teamNum: 1, seedRank: 'D', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Toàn Ròm', teamId: 'main_1', teamNum: 1, seedRank: 'E', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+
+  // 🦶 TEAM 2 (team_2 / main_2 — #E10E75): Big Foot (Chân To)
+  { canonicalName: 'Leon', teamId: 'main_2', teamNum: 2, seedRank: 'A', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Lewan', teamId: 'main_2', teamNum: 2, seedRank: 'B', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Brian', teamId: 'main_2', teamNum: 2, seedRank: 'C', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Tin', teamId: 'main_2', teamNum: 2, seedRank: 'C', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Kent', teamId: 'main_2', teamNum: 2, seedRank: 'D', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Tracy Le', teamId: 'main_2', teamNum: 2, seedRank: 'D', gender: 'F', maritalStatus: 'married', teamMultiplier: 1.6 },
+  { canonicalName: 'Richard', teamId: 'main_2', teamNum: 2, seedRank: 'E', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+
+  // ☯️ TEAM 3 (team_3 / main_3 — #8FC341): All Legs Clan (Toàn Chân Giáo)
+  { canonicalName: 'Peter Nguyen', teamId: 'main_3', teamNum: 3, seedRank: 'A', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Albert', teamId: 'main_3', teamNum: 3, seedRank: 'B', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Alex', teamId: 'main_3', teamNum: 3, seedRank: 'C', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Wendy', teamId: 'main_3', teamNum: 3, seedRank: 'C', gender: 'F', maritalStatus: 'married', teamMultiplier: 1.6 },
+  { canonicalName: 'Peppy', teamId: 'main_3', teamNum: 3, seedRank: 'D', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Noah', teamId: 'main_3', teamNum: 3, seedRank: 'D', gender: 'M', maritalStatus: 'single', teamMultiplier: 1 },
+  { canonicalName: 'Hannah', teamId: 'main_3', teamNum: 3, seedRank: 'E', gender: 'F', maritalStatus: 'married', teamMultiplier: 1.6 },
+];
+
 /** Strictly additive accounts (Charlie, Kent, Richard + 21st member Leon — zero duplicates!) */
 export const MISSING_4_ACCOUNTS: ReadonlyArray<SeededRosterCandidate> = [
   {
     id: 'charlie',
     name: 'Charlie',
     displayName: 'Charlie',
-    teamId: 'team_1',
-    teamNum: 1,
-    gender: 'M',
-    maritalStatus: 'single',
-    teamMultiplier: 1.0,
-    squad: 'cyan',
-    chartColor: '#7F479B',
-  },
-  {
-    id: 'kent',
-    name: 'Kent',
-    displayName: 'Kent',
-    teamId: 'team_4',
-    teamNum: 4,
-    gender: 'M',
-    maritalStatus: 'single',
-    teamMultiplier: 1.0,
-    squad: 'green',
-    chartColor: '#8FC341',
-  },
-  {
-    id: 'richard',
-    name: 'Richard',
-    displayName: 'Richard',
-    teamId: 'team_4',
-    teamNum: 4,
-    gender: 'M',
-    maritalStatus: 'single',
-    teamMultiplier: 1.0,
-    squad: 'magenta',
-    chartColor: '#7F479B',
-  },
-  {
-    id: 'leon',
-    name: 'Leon',
-    displayName: 'Leon',
     teamId: 'main_1',
     teamNum: 1,
+    seedRank: 'D',
     gender: 'M',
     maritalStatus: 'single',
     teamMultiplier: 1.0,
     squad: 'cyan',
     chartColor: '#00ADE3',
+  },
+  {
+    id: 'kent',
+    name: 'Kent',
+    displayName: 'Kent',
+    teamId: 'main_2',
+    teamNum: 2,
+    seedRank: 'D',
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'magenta',
+    chartColor: '#E10E75',
+  },
+  {
+    id: 'richard',
+    name: 'Richard',
+    displayName: 'Richard',
+    teamId: 'main_2',
+    teamNum: 2,
+    seedRank: 'E',
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'magenta',
+    chartColor: '#E10E75',
+  },
+  {
+    id: 'leon',
+    name: 'Leon',
+    displayName: 'Leon',
+    teamId: 'main_2',
+    teamNum: 2,
+    seedRank: 'A',
+    gender: 'M',
+    maritalStatus: 'single',
+    teamMultiplier: 1.0,
+    squad: 'magenta',
+    chartColor: '#E10E75',
   },
 ];
 
@@ -198,7 +241,7 @@ export function matchesCanonicalRosterName(memberName: string, canonicalName: st
   if (normMember === normTarget) return true;
 
   // Special canonical mapping for Toàn / Toàn Ròm (never duplicate as BaoToan)
-  if (normTarget === 'toan') {
+  if (normTarget === 'toan' || normTarget === 'toan rom') {
     return (
       normMember === 'toan' ||
       normMember === 'toan rom' ||
@@ -208,7 +251,7 @@ export function matchesCanonicalRosterName(memberName: string, canonicalName: st
     );
   }
 
-  // Exact first-token match (e.g., "Peter Nguyen" matches "Peter" and vice versa)
+  // Exact first-token match (e.g., "Peter Nguyen" ↔ "Peter", "Luis Ngo" ↔ "Luis", "Tracy Le" ↔ "Tracy")
   const memberFirst = normMember.split(' ')[0];
   const targetFirst = normTarget.split(' ')[0];
   return memberFirst === targetFirst;
@@ -225,6 +268,12 @@ export function findMemberByCanonicalName(
   return playable.find((m) => matchesCanonicalRosterName(m.name, canonicalName));
 }
 
+export function getOfficialMainDrawEntry(memberName: string): OfficialMainDrawEntry | undefined {
+  return OFFICIAL_MAIN_EVENT_DRAW.find((entry) =>
+    matchesCanonicalRosterName(memberName, entry.canonicalName)
+  );
+}
+
 export const OFFICIAL_BATTLE_TEAM_META: Record<
   string,
   { name: string; color: string; slogan: string }
@@ -233,15 +282,39 @@ export const OFFICIAL_BATTLE_TEAM_META: Record<
   team_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75', slogan: 'Vượt mọi hoàn cảnh — Chẳng ngại đường xa!' },
   team_3: { name: 'Toàn Chân Giáo', color: '#8FC341', slogan: 'Nội công thâm hậu — Bước nào chắc bước nấy!' },
   team_4: { name: 'Baby Sharks', color: '#7F479B', slogan: 'Nhỏ mà có võ — Tốc độ đại dương!' },
-  main_1: { name: 'Happy Feets', color: '#00ADE3', slogan: 'Bước chân vui vẻ — Bền bỉ tới đích!' },
-  main_2: { name: 'Hoàn Cảnh Tông', color: '#E10E75', slogan: 'Vượt mọi hoàn cảnh — Chẳng ngại đường xa!' },
-  main_3: { name: 'Toàn Chân Giáo', color: '#8FC341', slogan: 'Nội công thâm hậu — Bước nào chắc bước nấy!' },
+  main_1: {
+    name: 'Thunders (Lôi Vũ)',
+    color: '#00ADE3',
+    slogan: 'Nhanh như chớp — Bùng nổ từng bước chân!',
+  },
+  main_2: {
+    name: 'Big Foot (Chân To)',
+    color: '#E10E75',
+    slogan: 'Bước chân khổng lồ — Đạp đổ mọi kỷ lục!',
+  },
+  main_3: {
+    name: 'All Legs Clan (Toàn Chân Giáo)',
+    color: '#8FC341',
+    slogan: 'Nội công thâm hậu — Bước nào chắc bước nấy!',
+  },
 };
 
 const LEGACY_PLACEHOLDER_TEAM_NAME_RE = /^team\s*[1-4](?:\s*\(main\))?$/i;
 
+const LEGACY_PRE_DRAW_MAIN_NAMES: Record<string, string> = {
+  main_1: 'happy feets',
+  main_2: 'hoan canh tong',
+  main_3: 'toan chan giao',
+};
+
+const DEFAULT_MAIN_ROSTER_BY_TEAM: Record<'main_1' | 'main_2' | 'main_3', string[]> = {
+  main_1: OFFICIAL_MAIN_EVENT_DRAW.filter((e) => e.teamId === 'main_1').map((e) => e.canonicalName),
+  main_2: OFFICIAL_MAIN_EVENT_DRAW.filter((e) => e.teamId === 'main_2').map((e) => e.canonicalName),
+  main_3: OFFICIAL_MAIN_EVENT_DRAW.filter((e) => e.teamId === 'main_3').map((e) => e.canonicalName),
+};
+
 /**
- * Seamlessly upgrade legacy placeholder team names ("Team 1".."Team 4" / "Team 1 (Main)")
+ * Seamlessly upgrade legacy placeholder team names ("Team 1".."Team 4" / pre-draw Demo names on Main teams)
  * while strictly preserving any custom team Name, Color, and Slogan customized by Admin!
  */
 export function normalizeOfficialTeamConfigs(
@@ -251,14 +324,30 @@ export function normalizeOfficialTeamConfigs(
     const official = OFFICIAL_BATTLE_TEAM_META[team.id];
     if (!official) return team;
     const trimmedName = (team.name || '').trim();
-    const shouldUpgradeName = !trimmedName || LEGACY_PLACEHOLDER_TEAM_NAME_RE.test(trimmedName);
+    const normExisting = normalizePlayerName(trimmedName);
+    const legacyMainName = LEGACY_PRE_DRAW_MAIN_NAMES[team.id];
+    const shouldUpgradeName =
+      !trimmedName ||
+      LEGACY_PLACEHOLDER_TEAM_NAME_RE.test(trimmedName) ||
+      (Boolean(legacyMainName) && normExisting === legacyMainName);
     const trimmedColor = (team.color || '').trim();
     const validColor = /^#[0-9a-fA-F]{6}$/.test(trimmedColor) ? trimmedColor : official.color;
+
+    const defaultMainNames =
+      team.id === 'main_1' || team.id === 'main_2' || team.id === 'main_3'
+        ? DEFAULT_MAIN_ROSTER_BY_TEAM[team.id]
+        : null;
+    const hasRoster = (team.memberIds?.length || 0) > 0 || (team.memberNames?.length || 0) > 0;
+
     return {
       ...team,
       name: shouldUpgradeName ? official.name : trimmedName,
       color: validColor,
-      slogan: typeof team.slogan === 'string' ? team.slogan : official.slogan,
+      slogan:
+        shouldUpgradeName || typeof team.slogan !== 'string' || !team.slogan.trim()
+          ? official.slogan
+          : team.slogan,
+      memberNames: !hasRoster && defaultMainNames ? [...defaultMainNames] : team.memberNames || [],
     };
   });
 }
@@ -304,29 +393,69 @@ export function createDefaultMainTeams(): TeamBattleTeamConfig[] {
   return [
     {
       id: 'main_1',
-      name: 'Happy Feets',
-      color: '#00ADE3',
+      name: OFFICIAL_BATTLE_TEAM_META.main_1.name,
+      color: OFFICIAL_BATTLE_TEAM_META.main_1.color,
       slogan: OFFICIAL_BATTLE_TEAM_META.main_1.slogan,
-      memberNames: [],
+      memberNames: [...DEFAULT_MAIN_ROSTER_BY_TEAM.main_1],
       memberIds: [],
     },
     {
       id: 'main_2',
-      name: 'Hoàn Cảnh Tông',
-      color: '#E10E75',
+      name: OFFICIAL_BATTLE_TEAM_META.main_2.name,
+      color: OFFICIAL_BATTLE_TEAM_META.main_2.color,
       slogan: OFFICIAL_BATTLE_TEAM_META.main_2.slogan,
-      memberNames: [],
+      memberNames: [...DEFAULT_MAIN_ROSTER_BY_TEAM.main_2],
       memberIds: [],
     },
     {
       id: 'main_3',
-      name: 'Toàn Chân Giáo',
-      color: '#8FC341',
+      name: OFFICIAL_BATTLE_TEAM_META.main_3.name,
+      color: OFFICIAL_BATTLE_TEAM_META.main_3.color,
       slogan: OFFICIAL_BATTLE_TEAM_META.main_3.slogan,
-      memberNames: [],
+      memberNames: [...DEFAULT_MAIN_ROSTER_BY_TEAM.main_3],
       memberIds: [],
     },
   ];
+}
+
+/**
+ * Build the 3 official Main Event draw teams mapped cleanly onto live Firestore members
+ * (preserving real display names like Peter Nguyen, Toàn Ròm, Luis Ngo, Tracy Le, Leon with zero duplicates).
+ */
+export function buildOfficialMainDrawTeams(members: Member[]): TeamBattleTeamConfig[] {
+  const playable = members.filter((m) => !isPureSystemAdmin(m));
+  const usedIds = new Set<string>();
+  const teamIds: Array<'main_1' | 'main_2' | 'main_3'> = ['main_1', 'main_2', 'main_3'];
+
+  return teamIds.map((teamId) => {
+    const meta = OFFICIAL_BATTLE_TEAM_META[teamId];
+    const entries = OFFICIAL_MAIN_EVENT_DRAW.filter((e) => e.teamId === teamId);
+    const memberIds: string[] = [];
+    const memberNames: string[] = [];
+
+    for (const entry of entries) {
+      const matched = findMemberByCanonicalName(
+        playable.filter((m) => !usedIds.has(m.id)),
+        entry.canonicalName
+      );
+      if (matched) {
+        usedIds.add(matched.id);
+        memberIds.push(matched.id);
+        memberNames.push(matched.name);
+      } else {
+        memberNames.push(entry.canonicalName);
+      }
+    }
+
+    return {
+      id: teamId,
+      name: meta.name,
+      color: meta.color,
+      slogan: meta.slogan,
+      memberIds,
+      memberNames,
+    };
+  });
 }
 
 export function createDefaultTeamBattleState(): TeamBattleStateConfig {
@@ -981,8 +1110,13 @@ export function computeBattleStandings(params: {
         };
       });
 
-      // Sort descending: index 0 = highest contributor (placed at BOTTOM of stacked bar)
-      memberScores.sort((a, b) => b.effectiveSteps - a.effectiveSteps || a.name.localeCompare(b.name));
+      // Sort descending: primary effectiveSteps, tie-breaker uncapped rawSteps DESC
+      memberScores.sort(
+        (a, b) =>
+          b.effectiveSteps - a.effectiveSteps ||
+          b.rawSteps - a.rawSteps ||
+          a.name.localeCompare(b.name)
+      );
       const totalEff = memberScores.reduce((acc, s) => acc + s.effectiveSteps, 0);
       memberScores.forEach((s, idx) => {
         s.contributionPct = totalEff > 0 ? Math.round((s.effectiveSteps / totalEff) * 100) : 0;
@@ -1171,34 +1305,59 @@ export function computeBattleStandings(params: {
 
   const toAwardWinner = (
     entry: { team: BattleTeamStanding; member: BattleMemberScore },
-    meta: { awardKey: BattleAwardWinner['awardKey']; title: string; subtitle?: string; emoji: string }
-  ): BattleAwardWinner => ({
-    awardKey: meta.awardKey,
-    title: meta.title,
-    subtitle: meta.subtitle,
-    emoji: meta.emoji,
-    memberId: entry.member.memberId,
-    name: entry.member.name,
-    avatarUrl: entry.member.avatarUrl,
-    avatarColor: entry.member.avatarColor,
-    initials: entry.member.initials,
-    teamId: entry.team.teamId,
-    teamName: entry.team.teamName,
-    teamColor: entry.team.teamColor,
-    teamRank: entry.team.rank,
-    totalEffectiveSteps: entry.member.effectiveSteps,
-    totalRawSteps: entry.member.rawSteps,
-  });
+    meta: { awardKey: BattleAwardWinner['awardKey']; title: string; subtitle?: string; emoji: string },
+    candidatePool: Array<{ team: BattleTeamStanding; member: BattleMemberScore }>
+  ): BattleAwardWinner => {
+    const tiedPeers: BattleTieBreakerPeer[] = candidatePool
+      .filter(
+        (other) =>
+          other.member.memberId !== entry.member.memberId &&
+          other.member.effectiveSteps === entry.member.effectiveSteps &&
+          entry.member.effectiveSteps > 0
+      )
+      .slice(0, 4)
+      .map((other) => ({
+        memberId: other.member.memberId,
+        name: other.member.name,
+        teamName: other.team.teamName,
+        totalEffectiveSteps: other.member.effectiveSteps,
+        totalRawSteps: other.member.rawSteps,
+      }));
+
+    return {
+      awardKey: meta.awardKey,
+      title: meta.title,
+      subtitle: meta.subtitle,
+      emoji: meta.emoji,
+      memberId: entry.member.memberId,
+      name: entry.member.name,
+      avatarUrl: entry.member.avatarUrl,
+      avatarColor: entry.member.avatarColor,
+      initials: entry.member.initials,
+      teamId: entry.team.teamId,
+      teamName: entry.team.teamName,
+      teamColor: entry.team.teamColor,
+      teamRank: entry.team.rank,
+      totalEffectiveSteps: entry.member.effectiveSteps,
+      totalRawSteps: entry.member.rawSteps,
+      tieBreakerApplied: tiedPeers.length > 0,
+      tiedPeers: tiedPeers.length > 0 ? tiedPeers : undefined,
+    };
+  };
 
   if (stage === 'main') {
     const top1 = allSeasonPlayers[0];
     if (top1) {
-      goldenBoot = toAwardWinner(top1, {
-        awardKey: 'golden_boot',
-        title: 'Chiếc Giày Vàng Wacom',
-        subtitle: 'Giải Đặc Biệt · Top #1 Toàn Giải',
-        emoji: '👟',
-      });
+      goldenBoot = toAwardWinner(
+        top1,
+        {
+          awardKey: 'golden_boot',
+          title: 'Chiếc Giày Vàng Wacom',
+          subtitle: 'Giải Đặc Biệt · Top #1 Toàn Giải',
+          emoji: '👟',
+        },
+        allSeasonPlayers
+      );
     }
 
     const backboneMeta: ReadonlyArray<{
@@ -1213,12 +1372,16 @@ export function computeBattleStandings(params: {
     ];
 
     backboneAwards = allSeasonPlayers.slice(1, 4).map((entry, idx) =>
-      toAwardWinner(entry, {
-        awardKey: backboneMeta[idx].key,
-        title: backboneMeta[idx].title,
-        subtitle: backboneMeta[idx].subtitle,
-        emoji: backboneMeta[idx].emoji,
-      })
+      toAwardWinner(
+        entry,
+        {
+          awardKey: backboneMeta[idx].key,
+          title: backboneMeta[idx].title,
+          subtitle: backboneMeta[idx].subtitle,
+          emoji: backboneMeta[idx].emoji,
+        },
+        allSeasonPlayers
+      )
     );
 
     const top4WinnerIds = new Set<string>([
@@ -1226,16 +1389,21 @@ export function computeBattleStandings(params: {
       ...backboneAwards.map((a) => a.memberId),
     ]);
 
-    const bestFemale = allSeasonPlayers.find(
+    const femalePool = allSeasonPlayers.filter(
       (entry) => entry.member.isFemale && !top4WinnerIds.has(entry.member.memberId)
     );
+    const bestFemale = femalePool[0];
     if (bestFemale) {
-      femaleBestRunner = toAwardWinner(bestFemale, {
-        awardKey: 'female_best_runner',
-        title: 'Nữ Runner Xuất Sắc Wacom',
-        subtitle: 'Giải 4 · Nữ VĐV xuất sắc nhất ngoài Top 4',
-        emoji: '🌸',
-      });
+      femaleBestRunner = toAwardWinner(
+        bestFemale,
+        {
+          awardKey: 'female_best_runner',
+          title: 'Nữ Runner Xuất Sắc Wacom',
+          subtitle: 'Giải 4 · Nữ VĐV xuất sắc nhất ngoài Top 4',
+          emoji: '🌸',
+        },
+        femalePool
+      );
     }
   } else {
     // Demo Stage logic preserved
@@ -1243,6 +1411,10 @@ export function computeBattleStandings(params: {
       (team) => team.rank === 1 && team.cumulativeEffectiveSteps > 0
     );
     if (championTeam && championTeam.membersDescending[0]?.effectiveSteps > 0) {
+      const champPool = championTeam.membersDescending.map((member) => ({
+        team: championTeam,
+        member,
+      }));
       goldenBoot = toAwardWinner(
         { team: championTeam, member: championTeam.membersDescending[0] },
         {
@@ -1250,7 +1422,8 @@ export function computeBattleStandings(params: {
           title: 'Chiếc giày vàng Wacom',
           subtitle: 'Golden Boot · Đội Vô Địch',
           emoji: '👟',
-        }
+        },
+        champPool
       );
     }
 
@@ -1276,11 +1449,15 @@ export function computeBattleStandings(params: {
       { key: 'backbone_bronze' as const, title: 'Sống lưng Đồng Wacom', emoji: '🥉' },
     ];
     backboneAwards = backboneCandidates.slice(0, 3).map((entry, idx) =>
-      toAwardWinner(entry, {
-        awardKey: demoBackboneMeta[idx].key,
-        title: demoBackboneMeta[idx].title,
-        emoji: demoBackboneMeta[idx].emoji,
-      })
+      toAwardWinner(
+        entry,
+        {
+          awardKey: demoBackboneMeta[idx].key,
+          title: demoBackboneMeta[idx].title,
+          emoji: demoBackboneMeta[idx].emoji,
+        },
+        backboneCandidates
+      )
     );
   }
 

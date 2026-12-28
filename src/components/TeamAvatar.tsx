@@ -11,9 +11,9 @@ export interface OfficialTeamMeta {
 }
 
 export const OFFICIAL_TEAMS: Record<TeamSlotNumber, OfficialTeamMeta> = {
-  1: { slot: 1, id: 'team_1', name: 'Happy Feets', color: '#00ADE3' },
-  2: { slot: 2, id: 'team_2', name: 'Hoàn Cảnh Tông', color: '#E10E75' },
-  3: { slot: 3, id: 'team_3', name: 'Toàn Chân Giáo', color: '#8FC341' },
+  1: { slot: 1, id: 'team_1', name: 'Thunders (Lôi Vũ)', color: '#00ADE3' },
+  2: { slot: 2, id: 'team_2', name: 'Big Foot (Chân To)', color: '#E10E75' },
+  3: { slot: 3, id: 'team_3', name: 'All Legs Clan (Toàn Chân Giáo)', color: '#8FC341' },
   4: { slot: 4, id: 'team_4', name: 'Baby Sharks', color: '#7F479B' },
 };
 
@@ -52,92 +52,83 @@ export function resolveTeamSlotNumber(
     .replace(/đ/g, 'd')
     .trim()
     .toLowerCase();
-  if (nameRaw.includes('happy feet')) return 1;
-  if (nameRaw.includes('hoan canh tong')) return 2;
-  if (nameRaw.includes('toan chan giao')) return 3;
+  if (
+    nameRaw.includes('thunder') ||
+    nameRaw.includes('loi vu') ||
+    nameRaw.includes('happy feet')
+  ) {
+    return 1;
+  }
+  if (
+    nameRaw.includes('big foot') ||
+    nameRaw.includes('bigfoot') ||
+    nameRaw.includes('chan to') ||
+    nameRaw.includes('hoan canh tong')
+  ) {
+    return 2;
+  }
+  if (nameRaw.includes('all legs') || nameRaw.includes('toan chan giao')) {
+    return 3;
+  }
   if (nameRaw.includes('baby shark')) return 4;
 
   return null;
 }
 
 /**
- * Raw standalone SVG markup strings for all 4 Wacom Doodle team avatars (used for PNG Canvas exports).
+ * Raw standalone SVG markup strings for Wacom Doodle team avatars (used for PNG Canvas exports).
  */
 export const TEAM_AVATAR_SVG_STRINGS: Record<TeamSlotNumber, string> = {
   1: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg-t1" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#0284C7" />
+    <linearGradient id="bg-thunders" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#0369A1" />
     </linearGradient>
   </defs>
-  <circle cx="50" cy="50" r="50" fill="url(#bg-t1)" />
-  <path d="M50 7 C77 5 95 27 93 52 C91 79 70 94 46 92 C21 90 6 70 8 44 C10 21 26 9 50 7 Z" fill="none" stroke="#FEF08A" stroke-width="2.2" stroke-dasharray="6 4" stroke-linecap="round" />
-  <path d="M16 32 Q20 26 24 30" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
-  <path d="M76 26 Q81 22 84 28" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
-  <path d="M18 68 Q22 72 26 68" fill="none" stroke="#FEF08A" stroke-width="2" stroke-linecap="round" />
-  <g transform="translate(33,54) rotate(-14)">
-    <path d="M-9 -12 C-12 2 -9 14 -1 16 C7 18 11 10 9 -4 C8 -15 2 -20 -4 -19 C-7 -18 -8 -16 -9 -12 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8" stroke-linejoin="round" />
-    <circle cx="-6.5" cy="-21" r="2.9" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="-1" cy="-23.5" r="3.2" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="4.5" cy="-22" r="2.7" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="8.5" cy="-18" r="2.2" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <path d="M-5 -6 Q-3 -9 -1 -6" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" />
-    <path d="M2 -5 Q4 -8 6 -5" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" />
-    <path d="M-4 1 Q1 6 5 0" fill="#E10E75" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round" />
-  </g>
-  <g transform="translate(66,46) rotate(16)">
-    <path d="M-9 -12 C-11 2 -8 14 0 16 C8 18 11 9 9 -5 C8 -16 2 -20 -4 -19 C-7 -18 -8 -16 -9 -12 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8" stroke-linejoin="round" />
-    <circle cx="6.5" cy="-21" r="2.9" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="1" cy="-23.5" r="3.2" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="-4.5" cy="-22" r="2.7" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="-8.5" cy="-18" r="2.2" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
-    <circle cx="-3" cy="-5" r="1.6" fill="#0F172A" />
-    <path d="M2 -5 Q4 -8 6 -5" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" />
-    <path d="M-3 1 Q1 5 5 1" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" />
-  </g>
-  <path d="M75 73 L75 62 L83 60 L83 71" fill="none" stroke="#FEF08A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="72.5" cy="73" r="2.8" fill="#FEF08A" stroke="#0F172A" stroke-width="1.2" />
-  <circle cx="80.5" cy="71" r="2.8" fill="#FEF08A" stroke="#0F172A" stroke-width="1.2" />
+  <circle cx="50" cy="50" r="50" fill="url(#bg-thunders)" />
+  <path d="M50 7 C77 6 94 26 93 52 C92 78 71 94 47 93 C22 92 6 71 7 45 C8 22 25 8 50 7 Z" fill="none" stroke="#FEF08A" stroke-width="2.2" stroke-dasharray="7 4" stroke-linecap="round" />
+  <path d="M29 49 Q13 38 11 26 Q23 30 33 38 Q22 39 16 42 Q26 48 33 49 Z" fill="#E0F2FE" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M71 49 Q87 38 89 26 Q77 30 67 38 Q78 39 84 42 Q74 48 67 49 Z" fill="#E0F2FE" stroke="#0F172A" stroke-width="2.4" stroke-linejoin="round" />
+  <line x1="22" y1="68" x2="17" y2="79" stroke="#BAE6FD" stroke-width="2.4" stroke-linecap="round" />
+  <line x1="78" y1="68" x2="73" y2="79" stroke="#BAE6FD" stroke-width="2.4" stroke-linecap="round" />
+  <line x1="84" y1="58" x2="80" y2="66" stroke="#FEF08A" stroke-width="2.2" stroke-linecap="round" />
+  <polygon points="56,14 29,54 49,54 42,88 73,44 53,44" fill="#F9D00E" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round" />
+  <path d="M51 24 L39 44" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" />
+  <circle cx="31" cy="70" r="2.8" fill="#FEF08A" stroke="#0F172A" stroke-width="1.2" />
+  <circle cx="67" cy="24" r="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.2" />
 </svg>`,
   2: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg-t2" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-bigfoot" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#F43F5E" />
       <stop offset="100%" stop-color="#9D174D" />
     </linearGradient>
   </defs>
-  <circle cx="50" cy="50" r="50" fill="url(#bg-t2)" />
-  <path d="M22 28 L16 20 M34 18 L32 10 M66 18 L68 10 M78 28 L84 20" stroke="#FEF08A" stroke-width="2.5" stroke-linecap="round" />
-  <circle cx="50" cy="41" r="20" fill="#FFE4E6" stroke="#0F172A" stroke-width="2.8" />
-  <ellipse cx="50" cy="19" rx="7" ry="5" fill="#1E293B" stroke="#0F172A" stroke-width="2.2" />
-  <line x1="39" y1="19" x2="61" y2="19" stroke="#F9D00E" stroke-width="2.8" stroke-linecap="round" />
-  <path d="M38 35 L46 38" stroke="#0F172A" stroke-width="2.5" stroke-linecap="round" />
-  <path d="M62 35 L54 38" stroke="#0F172A" stroke-width="2.5" stroke-linecap="round" />
-  <circle cx="42" cy="41" r="2.2" fill="#0F172A" />
-  <circle cx="58" cy="41" r="2.2" fill="#0F172A" />
-  <path d="M68 29 Q72 36 68 39 Q64 36 68 29 Z" fill="#38BDF8" stroke="#0F172A" stroke-width="1.6" />
-  <path d="M40 44 L38 51" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round" />
-  <path d="M60 44 L62 51" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round" />
-  <path d="M50 78 L15 51 Q50 38 85 51 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8" stroke-linejoin="round" />
-  <line x1="50" y1="78" x2="27" y2="48" stroke="#E10E75" stroke-width="2" stroke-linecap="round" />
-  <line x1="50" y1="78" x2="39" y2="45" stroke="#E10E75" stroke-width="2" stroke-linecap="round" />
-  <line x1="50" y1="78" x2="50" y2="44" stroke="#E10E75" stroke-width="2" stroke-linecap="round" />
-  <line x1="50" y1="78" x2="61" y2="45" stroke="#E10E75" stroke-width="2" stroke-linecap="round" />
-  <line x1="50" y1="78" x2="73" y2="48" stroke="#E10E75" stroke-width="2" stroke-linecap="round" />
-  <rect x="42" y="51" width="16" height="14" rx="3" fill="#E10E75" stroke="#0F172A" stroke-width="2" />
-  <path d="M46 58 L54 58 M50 54 L50 62" stroke="#FEF08A" stroke-width="2.2" stroke-linecap="round" />
-  <circle cx="50" cy="78" r="4.5" fill="#F9D00E" stroke="#0F172A" stroke-width="2" />
-  <path d="M50 82 Q47 88 52 91" fill="none" stroke="#FEF08A" stroke-width="2.6" stroke-linecap="round" />
+  <circle cx="50" cy="50" r="50" fill="url(#bg-bigfoot)" />
+  <path d="M12 72 L24 68 M16 80 L28 74 M88 72 L76 68 M84 80 L72 74" stroke="#FEF08A" stroke-width="2.6" stroke-linecap="round" />
+  <ellipse cx="50" cy="79" rx="31" ry="8" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-dasharray="6 4" />
+  <g transform="translate(50,51) rotate(-8)">
+    <path d="M-19 -6 C-24 10 -15 26 0 26 C15 26 23 12 19 -6 C16 -20 8 -26 -2 -25 C-12 -24 -16 -17 -19 -6 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="3.2" stroke-linejoin="round" />
+    <ellipse cx="0" cy="14" rx="10" ry="7" fill="#FFE4E6" stroke="#E10E75" stroke-width="1.8" stroke-dasharray="3 2" />
+    <ellipse cx="-16" cy="-24" rx="5.5" ry="7" transform="rotate(-18 -16 -24)" fill="#F9D00E" stroke="#0F172A" stroke-width="2.5" />
+    <ellipse cx="-6" cy="-31" rx="5" ry="6.5" transform="rotate(-6 -6 -31)" fill="#FEF08A" stroke="#0F172A" stroke-width="2.3" />
+    <ellipse cx="5" cy="-31" rx="4.6" ry="6" transform="rotate(6 5 -31)" fill="#FEF08A" stroke="#0F172A" stroke-width="2.2" />
+    <ellipse cx="14" cy="-26" rx="4.1" ry="5.4" transform="rotate(18 14 -26)" fill="#FEF08A" stroke="#0F172A" stroke-width="2.1" />
+    <ellipse cx="21" cy="-19" rx="3.4" ry="4.5" transform="rotate(28 21 -19)" fill="#FEF08A" stroke="#0F172A" stroke-width="2" />
+    <path d="M-9 -6 L-2 -3 M9 -6 L2 -3" stroke="#0F172A" stroke-width="2.4" stroke-linecap="round" />
+    <circle cx="-5.5" cy="1" r="2" fill="#0F172A" />
+    <circle cx="5.5" cy="1" r="2" fill="#0F172A" />
+  </g>
 </svg>`,
   3: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg-t3" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-alllegs" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#A3E635" />
       <stop offset="100%" stop-color="#4D7C0F" />
     </linearGradient>
   </defs>
-  <circle cx="50" cy="50" r="50" fill="url(#bg-t3)" />
+  <circle cx="50" cy="50" r="50" fill="url(#bg-alllegs)" />
   <g transform="translate(50,39)">
     <circle cx="0" cy="0" r="24" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8" />
     <path d="M0 -24 A24 24 0 0 1 0 24 A12 12 0 0 1 0 0 A12 12 0 0 0 0 -24 Z" fill="#1E293B" />
@@ -217,11 +208,11 @@ export interface TeamAvatarProps {
 }
 
 /**
- * Hand-drawn Wacom Doodle SVG Team Avatar for the 4 official Team Battle squads:
- * 1: Happy Feets (#00ADE3)
- * 2: Hoàn Cảnh Tông (#E10E75)
- * 3: Toàn Chân Giáo (#8FC341)
- * 4: Baby Sharks (#7F479B)
+ * Hand-drawn Wacom Doodle SVG Team Avatar for the official Team Battle squads:
+ * 1: Thunders (Lôi Vũ) (#00ADE3)
+ * 2: Big Foot (Chân To) (#E10E75)
+ * 3: All Legs Clan (Toàn Chân Giáo) (#8FC341)
+ * 4: Baby Sharks (#7F479B) — Demo legacy slot
  */
 export const TeamAvatar: React.FC<TeamAvatarProps> = React.memo(
   ({ teamId, teamName, size = 'sm', showRing = false, className = '' }) => {
@@ -265,112 +256,46 @@ export const TeamAvatar: React.FC<TeamAvatarProps> = React.memo(
           >
             <defs>
               <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#38BDF8" />
-                <stop offset="100%" stopColor="#0284C7" />
+                <stop offset="0%" stopColor="#0EA5E9" />
+                <stop offset="100%" stopColor="#0369A1" />
               </linearGradient>
             </defs>
             <circle cx="50" cy="50" r="50" fill={`url(#${gradId})`} />
             <path
-              d="M50 7 C77 5 95 27 93 52 C91 79 70 94 46 92 C21 90 6 70 8 44 C10 21 26 9 50 7 Z"
+              d="M50 7 C77 6 94 26 93 52 C92 78 71 94 47 93 C22 92 6 71 7 45 C8 22 25 8 50 7 Z"
               fill="none"
               stroke="#FEF08A"
               strokeWidth="2.2"
-              strokeDasharray="6 4"
+              strokeDasharray="7 4"
               strokeLinecap="round"
             />
             <path
-              d="M16 32 Q20 26 24 30"
-              fill="none"
-              stroke="#FFFFFF"
+              d="M29 49 Q13 38 11 26 Q23 30 33 38 Q22 39 16 42 Q26 48 33 49 Z"
+              fill="#E0F2FE"
+              stroke="#0F172A"
               strokeWidth="2.4"
-              strokeLinecap="round"
-            />
-            <path
-              d="M76 26 Q81 22 84 28"
-              fill="none"
-              stroke="#FFFFFF"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-            />
-            <path
-              d="M18 68 Q22 72 26 68"
-              fill="none"
-              stroke="#FEF08A"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-            <g transform="translate(33,54) rotate(-14)">
-              <path
-                d="M-9 -12 C-12 2 -9 14 -1 16 C7 18 11 10 9 -4 C8 -15 2 -20 -4 -19 C-7 -18 -8 -16 -9 -12 Z"
-                fill="#FFFFFF"
-                stroke="#0F172A"
-                strokeWidth="2.8"
-                strokeLinejoin="round"
-              />
-              <circle cx="-6.5" cy="-21" r="2.9" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="-1" cy="-23.5" r="3.2" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="4.5" cy="-22" r="2.7" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="8.5" cy="-18" r="2.2" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <path
-                d="M-5 -6 Q-3 -9 -1 -6"
-                fill="none"
-                stroke="#0F172A"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <path
-                d="M2 -5 Q4 -8 6 -5"
-                fill="none"
-                stroke="#0F172A"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <path
-                d="M-4 1 Q1 6 5 0"
-                fill="#E10E75"
-                stroke="#0F172A"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </g>
-            <g transform="translate(66,46) rotate(16)">
-              <path
-                d="M-9 -12 C-11 2 -8 14 0 16 C8 18 11 9 9 -5 C8 -16 2 -20 -4 -19 C-7 -18 -8 -16 -9 -12 Z"
-                fill="#FFFFFF"
-                stroke="#0F172A"
-                strokeWidth="2.8"
-                strokeLinejoin="round"
-              />
-              <circle cx="6.5" cy="-21" r="2.9" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="1" cy="-23.5" r="3.2" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="-4.5" cy="-22" r="2.7" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="-8.5" cy="-18" r="2.2" fill="#FEF08A" stroke="#0F172A" strokeWidth="2" />
-              <circle cx="-3" cy="-5" r="1.6" fill="#0F172A" />
-              <path
-                d="M2 -5 Q4 -8 6 -5"
-                fill="none"
-                stroke="#0F172A"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <path
-                d="M-3 1 Q1 5 5 1"
-                fill="none"
-                stroke="#0F172A"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </g>
-            <path
-              d="M75 73 L75 62 L83 60 L83 71"
-              fill="none"
-              stroke="#FEF08A"
-              strokeWidth="2.2"
-              strokeLinecap="round"
               strokeLinejoin="round"
             />
-            <circle cx="72.5" cy="73" r="2.8" fill="#FEF08A" stroke="#0F172A" strokeWidth="1.2" />
-            <circle cx="80.5" cy="71" r="2.8" fill="#FEF08A" stroke="#0F172A" strokeWidth="1.2" />
+            <path
+              d="M71 49 Q87 38 89 26 Q77 30 67 38 Q78 39 84 42 Q74 48 67 49 Z"
+              fill="#E0F2FE"
+              stroke="#0F172A"
+              strokeWidth="2.4"
+              strokeLinejoin="round"
+            />
+            <line x1="22" y1="68" x2="17" y2="79" stroke="#BAE6FD" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="78" y1="68" x2="73" y2="79" stroke="#BAE6FD" strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="84" y1="58" x2="80" y2="66" stroke="#FEF08A" strokeWidth="2.2" strokeLinecap="round" />
+            <polygon
+              points="56,14 29,54 49,54 42,88 73,44 53,44"
+              fill="#F9D00E"
+              stroke="#0F172A"
+              strokeWidth="3.2"
+              strokeLinejoin="round"
+            />
+            <path d="M51 24 L39 44" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" />
+            <circle cx="31" cy="70" r="2.8" fill="#FEF08A" stroke="#0F172A" strokeWidth="1.2" />
+            <circle cx="67" cy="24" r="3" fill="#FFFFFF" stroke="#0F172A" strokeWidth="1.2" />
           </svg>
         )}
 
@@ -390,70 +315,98 @@ export const TeamAvatar: React.FC<TeamAvatarProps> = React.memo(
             </defs>
             <circle cx="50" cy="50" r="50" fill={`url(#${gradId})`} />
             <path
-              d="M22 28 L16 20 M34 18 L32 10 M66 18 L68 10 M78 28 L84 20"
-              stroke="#FEF08A"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-            />
-            <circle cx="50" cy="41" r="20" fill="#FFE4E6" stroke="#0F172A" strokeWidth="2.8" />
-            <ellipse cx="50" cy="19" rx="7" ry="5" fill="#1E293B" stroke="#0F172A" strokeWidth="2.2" />
-            <line
-              x1="39"
-              y1="19"
-              x2="61"
-              y2="19"
-              stroke="#F9D00E"
-              strokeWidth="2.8"
-              strokeLinecap="round"
-            />
-            <path d="M38 35 L46 38" stroke="#0F172A" strokeWidth="2.5" strokeLinecap="round" />
-            <path d="M62 35 L54 38" stroke="#0F172A" strokeWidth="2.5" strokeLinecap="round" />
-            <circle cx="42" cy="41" r="2.2" fill="#0F172A" />
-            <circle cx="58" cy="41" r="2.2" fill="#0F172A" />
-            <path
-              d="M68 29 Q72 36 68 39 Q64 36 68 29 Z"
-              fill="#38BDF8"
-              stroke="#0F172A"
-              strokeWidth="1.6"
-            />
-            <path d="M40 44 L38 51" stroke="#38BDF8" strokeWidth="2.5" strokeLinecap="round" />
-            <path d="M60 44 L62 51" stroke="#38BDF8" strokeWidth="2.5" strokeLinecap="round" />
-            <path
-              d="M50 78 L15 51 Q50 38 85 51 Z"
-              fill="#FFFFFF"
-              stroke="#0F172A"
-              strokeWidth="2.8"
-              strokeLinejoin="round"
-            />
-            <line x1="50" y1="78" x2="27" y2="48" stroke="#E10E75" strokeWidth="2" strokeLinecap="round" />
-            <line x1="50" y1="78" x2="39" y2="45" stroke="#E10E75" strokeWidth="2" strokeLinecap="round" />
-            <line x1="50" y1="78" x2="50" y2="44" stroke="#E10E75" strokeWidth="2" strokeLinecap="round" />
-            <line x1="50" y1="78" x2="61" y2="45" stroke="#E10E75" strokeWidth="2" strokeLinecap="round" />
-            <line x1="50" y1="78" x2="73" y2="48" stroke="#E10E75" strokeWidth="2" strokeLinecap="round" />
-            <rect
-              x="42"
-              y="51"
-              width="16"
-              height="14"
-              rx="3"
-              fill="#E10E75"
-              stroke="#0F172A"
-              strokeWidth="2"
-            />
-            <path
-              d="M46 58 L54 58 M50 54 L50 62"
-              stroke="#FEF08A"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-            />
-            <circle cx="50" cy="78" r="4.5" fill="#F9D00E" stroke="#0F172A" strokeWidth="2" />
-            <path
-              d="M50 82 Q47 88 52 91"
-              fill="none"
+              d="M12 72 L24 68 M16 80 L28 74 M88 72 L76 68 M84 80 L72 74"
               stroke="#FEF08A"
               strokeWidth="2.6"
               strokeLinecap="round"
             />
+            <ellipse
+              cx="50"
+              cy="79"
+              rx="31"
+              ry="8"
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth="2.2"
+              strokeDasharray="6 4"
+            />
+            <g transform="translate(50,51) rotate(-8)">
+              <path
+                d="M-19 -6 C-24 10 -15 26 0 26 C15 26 23 12 19 -6 C16 -20 8 -26 -2 -25 C-12 -24 -16 -17 -19 -6 Z"
+                fill="#FFFFFF"
+                stroke="#0F172A"
+                strokeWidth="3.2"
+                strokeLinejoin="round"
+              />
+              <ellipse
+                cx="0"
+                cy="14"
+                rx="10"
+                ry="7"
+                fill="#FFE4E6"
+                stroke="#E10E75"
+                strokeWidth="1.8"
+                strokeDasharray="3 2"
+              />
+              <ellipse
+                cx="-16"
+                cy="-24"
+                rx="5.5"
+                ry="7"
+                transform="rotate(-18 -16 -24)"
+                fill="#F9D00E"
+                stroke="#0F172A"
+                strokeWidth="2.5"
+              />
+              <ellipse
+                cx="-6"
+                cy="-31"
+                rx="5"
+                ry="6.5"
+                transform="rotate(-6 -6 -31)"
+                fill="#FEF08A"
+                stroke="#0F172A"
+                strokeWidth="2.3"
+              />
+              <ellipse
+                cx="5"
+                cy="-31"
+                rx="4.6"
+                ry="6"
+                transform="rotate(6 5 -31)"
+                fill="#FEF08A"
+                stroke="#0F172A"
+                strokeWidth="2.2"
+              />
+              <ellipse
+                cx="14"
+                cy="-26"
+                rx="4.1"
+                ry="5.4"
+                transform="rotate(18 14 -26)"
+                fill="#FEF08A"
+                stroke="#0F172A"
+                strokeWidth="2.1"
+              />
+              <ellipse
+                cx="21"
+                cy="-19"
+                rx="3.4"
+                ry="4.5"
+                transform="rotate(28 21 -19)"
+                fill="#FEF08A"
+                stroke="#0F172A"
+                strokeWidth="2"
+              />
+              <path
+                d="M-9 -6 L-2 -3 M9 -6 L2 -3"
+                stroke="#0F172A"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+              <circle cx="-5.5" cy="1" r="2" fill="#0F172A" />
+              <circle cx="5.5" cy="1" r="2" fill="#0F172A" />
+            </g>
           </svg>
         )}
 

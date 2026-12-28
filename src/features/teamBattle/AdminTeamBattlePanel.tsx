@@ -24,6 +24,7 @@ import { Member } from '../../types/wacom';
 import { compressProofOrMomentFile, getPreviousDateKey } from '../../utils/scoring';
 import {
   adminUpdateMemberBattleDayRawSteps,
+  applyOfficialMainEventDrawToFirestore,
   ensureTeamBattleRosterSeeded,
   publishBottomUpLineupIfMissing,
   publishTeamBattleFinaleIfMissing,
@@ -38,6 +39,7 @@ import {
   EXISTING_17_CANONICAL_NAMES,
   findMemberByCanonicalName,
   getMemberBattleMultiplier,
+  getOfficialMainDrawEntry,
   isPureSystemAdmin,
   MISSING_4_ACCOUNTS,
   resolveActiveBattleStage,
@@ -215,6 +217,20 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           `✅ Đã đồng bộ & tạo mới ${parts.join(' & ')} mà không ảnh hưởng dữ liệu cũ!`
         );
       }
+    });
+
+  const handleApplyOfficialMainDraw = () =>
+    runAction('apply_official_draw', async () => {
+      const res = await applyOfficialMainEventDrawToFirestore({ todayDateKey });
+      const [c1, c2, c3] = res.teamCounts;
+      const missingNote =
+        res.unmatchedNames.length > 0
+          ? ` (Chưa khớp: ${res.unmatchedNames.join(', ')})`
+          : '';
+      onNotify(
+        `✅ Đã áp dụng đội hình bốc thăm Main Event cho ${res.updatedUsers}/21 thành viên — Thunders (${c1}) · Big Foot (${c2}) · All Legs Clan (${c3})!${missingNote}`
+      );
+      await onRefreshBattleLogs();
     });
 
   const handleChangeStage = (stage: TeamBattleStage) =>
@@ -1032,14 +1048,30 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
 
       {/* 6. Per-Member Team Transfer & Multiplier Matrix (All 21 Members) */}
       <section className="p-5 rounded-2xl bg-surface-sub border border-line space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-ink">
-            👥 Phân Bổ Đội ({activeStage === 'demo' ? '4 Đội Demo' : '3 Đội Main × 7 Người'}) &amp;
-            Hệ Số Nhân (×1.0 / ×1.3 / ×1.6)
-          </h3>
-          <span className="text-xs font-mono text-ink-muted">
-            {playableMembers.length} VĐV (đã ẩn admin_sys)
-          </span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <h3 className="text-sm font-bold text-ink">
+              👥 Phân Bổ Đội ({activeStage === 'demo' ? '4 Đội Demo' : '3 Đội Main × 7 Người'}) &amp;
+              Hệ Số Nhân (×1.0 / ×1.3 / ×1.6)
+            </h3>
+            <p className="text-[11px] text-ink-muted mt-0.5">
+              {playableMembers.length} VĐV (đã ẩn admin_sys) · Giữ nguyên tên hiển thị gốc (Peter
+              Nguyen, Toàn Ròm, Luis Ngo, Tracy Le, Leon) &amp; toàn bộ dữ liệu Firestore.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey !== null}
+            onClick={handleApplyOfficialMainDraw}
+            className="min-h-[42px] px-3.5 rounded-xl bg-brand-cyan hover:opacity-90 disabled:opacity-50 text-white dark:text-[#0F1115] font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
+          >
+            <RefreshCw className={`w-4 h-4 ${busyKey === 'apply_official_draw' ? 'animate-spin' : ''}`} />
+            <span>
+              {busyKey === 'apply_official_draw'
+                ? 'Đang áp dụng phân đội...'
+                : '🔄 Áp Dụng Phân Đội Bốc Thăm Main Event (21 Người)'}
+            </span>
+          </button>
         </div>
 
         {/* Team Roster Quick Overview with Wacom Doodle Avatars & Target Count */}
@@ -1084,6 +1116,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           {playableMembers.map((m) => {
             const currentTeamId = memberCurrentTeamMap.get(m.id) || '';
             const currentMult = getMemberBattleMultiplier(m, config);
+            const seedRank = m.seedRank || getOfficialMainDrawEntry(m.name)?.seedRank;
 
             return (
               <div
@@ -1097,7 +1130,14 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
                     showRing={currentMult > 1}
                   />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-ink truncate">{m.name}</div>
+                    <div className="text-sm font-semibold text-ink flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">{m.name}</span>
+                      {seedRank && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-card border border-line text-[10px] font-mono font-bold text-ink-muted shrink-0">
+                          Rank {seedRank}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] font-mono text-ink-muted truncate">
                       Hôm nay: {m.todaySteps.toLocaleString('en-US')} bước gốc · Base:{' '}
                       {m.week1Capacity.toLocaleString('en-US')}

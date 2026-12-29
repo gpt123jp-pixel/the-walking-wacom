@@ -20,6 +20,7 @@ import {
   initializeFirestore,
   memoryLocalCache,
 } from 'firebase/firestore';
+import { formatFriendlyFirestoreError, isFirestoreQuotaError } from './firestoreQuota';
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyCjq7DDZViT57NuSlGRoiXPawGBa-sperI',
@@ -124,43 +125,44 @@ export async function ensureFirestoreOnline(): Promise<void> {
   }
 }
 
+let sessionConnectionVerified = false;
+
 /**
  * Startup connectivity validation against Cloud Firestore server.
- * Forces long-polling + retries once on transient cold-start offline errors.
+ * Runs at most once per browser session (zero extra reads on reconnects) and never retries on Quota Exceeded.
  */
 export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, error: 'Thiết bị đang ngoại tuyến (Offline).' };
   }
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await ensureFirestoreOnline();
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return { ok: true };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      const isOfflineErr =
-        msg.includes('the client is offline') ||
-        msg.toLowerCase().includes('network') ||
-        msg.toLowerCase().includes('unavailable');
-
-      if (!isOfflineErr) {
-        // Missing/permission-denied on test/connection confirms live server reachability
-        return { ok: true };
-      }
-
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-        continue;
-      }
-
-      console.warn('[Firebase] Cloud Firestore client appears offline after retry:', msg);
-      return { ok: false, error: msg };
-    }
+  if (sessionConnectionVerified) {
+    return { ok: true };
   }
 
-  return { ok: true };
+  try {
+    await ensureFirestoreOnline();
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    sessionConnectionVerified = true;
+    return { ok: true };
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      return { ok: false, error: formatFriendlyFirestoreError(error) };
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    const isOfflineErr =
+      msg.includes('the client is offline') ||
+      msg.toLowerCase().includes('network') ||
+      msg.toLowerCase().includes('unavailable');
+
+    if (!isOfflineErr) {
+      // Missing/permission-denied on test/connection confirms live server reachability
+      sessionConnectionVerified = true;
+      return { ok: true };
+    }
+
+    console.warn('[Firebase] Cloud Firestore client appears offline:', msg);
+    return { ok: false, error: msg };
+  }
 }
 
 export async function signInAnonymousUser(): Promise<User> {

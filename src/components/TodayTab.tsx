@@ -57,6 +57,7 @@ import { ResilientImage } from './WacomLogo';
 import { TeamBattleCountdownBanner } from '../features/teamBattle/TeamBattleCountdownBanner';
 import { getBattleBackfillRule } from '../features/teamBattle/rules';
 import { TeamBattleLifecycle, TeamBattleStateConfig } from '../features/teamBattle/types';
+import { PendingStepLogEntry } from '../lib/firestoreQuota';
 
 export interface StepSubmissionPayload {
   steps: number;
@@ -90,6 +91,10 @@ interface TodayTabProps {
   teamBattleLifecycle?: TeamBattleLifecycle;
   teamBattleConfig?: TeamBattleStateConfig;
   onOpenBattleTab?: () => void;
+  pendingStepLog?: PendingStepLogEntry | null;
+  retryingPendingStepLog?: boolean;
+  onRetryPendingStepLog?: () => Promise<void>;
+  onDismissPendingStepLog?: () => void;
 }
 
 export const TodayTab: React.FC<TodayTabProps> = React.memo(({
@@ -111,6 +116,10 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   teamBattleLifecycle = 'web_1_00',
   teamBattleConfig,
   onOpenBattleTab,
+  pendingStepLog,
+  retryingPendingStepLog = false,
+  onRetryPendingStepLog,
+  onDismissPendingStepLog,
 }) => {
   const yesterdayDateKey = getPreviousDateKey(localTime.dateKey);
   const yesterdayDisplayDM = formatDateKeyDM(yesterdayDateKey);
@@ -829,6 +838,61 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                   {localTime.displayDateDM} · {localTime.formattedTime}
                 </span>
               </div>
+
+              {/* Local Pending Step Draft Banner (shown when Firestore daily free-tier quota was exceeded) */}
+              {pendingStepLog && pendingStepLog.memberId === member.id && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-brand-amber/12 border border-brand-amber/45 text-xs space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-brand-amber shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-semibold text-ink-gold">
+                          Đã lưu nháp chờ nộp Cloud ({pendingStepLog.steps.toLocaleString('vi-VN')} bước)
+                        </div>
+                        <p className="text-ink-body leading-relaxed">
+                          Ngày{' '}
+                          <span className="font-mono font-semibold text-ink">
+                            {formatDateKeyDM(pendingStepLog.targetLogDate)}
+                          </span>{' '}
+                          · Kết quả đã được bảo toàn trên máy bạn khi máy chủ tạm hết lượt ghi miễn phí trong ngày.
+                        </p>
+                      </div>
+                    </div>
+                    {onDismissPendingStepLog && (
+                      <button
+                        type="button"
+                        onClick={onDismissPendingStepLog}
+                        aria-label="Đóng bản nháp"
+                        className="p-1 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-hover cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {onRetryPendingStepLog && (
+                    <button
+                      type="button"
+                      disabled={retryingPendingStepLog}
+                      onClick={() => {
+                        onRetryPendingStepLog().catch(() => {});
+                      }}
+                      className="w-full min-h-[40px] px-3.5 rounded-lg bg-brand-amber hover:opacity-90 disabled:opacity-60 text-[#14161A] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-opacity"
+                    >
+                      {retryingPendingStepLog ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {retryingPendingStepLog ? 'Đang gửi lại lên Cloud...' : '🔄 Nộp lại lên Cloud'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Today vs Yesterday 1-Day Backfill Quick Switcher */}
               <div

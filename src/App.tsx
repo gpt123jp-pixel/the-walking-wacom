@@ -35,6 +35,18 @@ import {
   testFirestoreConnection,
 } from './lib/firebase';
 import {
+  clearPendingStepLog,
+  formatFriendlyFirestoreError,
+  formatQuotaStepDraftMessage,
+  hasOnceFlag,
+  isFirestoreQuotaError,
+  loadPendingStepLog,
+  PendingStepLogEntry,
+  savePendingStepLog,
+  setOnceFlag,
+  WACOM_ROSTER_SEEDED_KEY,
+} from './lib/firestoreQuota';
+import {
   adminUpdateUserInFirestore,
   awardSpecialEventChampionsInFirestore,
   cleanupLegacyAlexNguyenInFirestore,
@@ -42,12 +54,14 @@ import {
   deleteMembersWithLogsInFirestore,
   deleteSpecialEventFromFirestore,
   exportFullFirestoreBackupJson,
+  fetchMomentsOnceCached,
+  fetchSpecialEventsOnceCached,
+  fetchUsersOnceCached,
   FirestoreDailyLogDoc,
   FirestoreUserDoc,
   isAlexAdminName,
   isProtectedRootAlexMember,
   mapFirestoreUserToMember,
-  postCrossBanterToFirestore,
   publishDailyChartSnapshotIfMissing,
   publishMemberJoinEvent,
   resetGlobalSeasonInFirestore,
@@ -58,9 +72,7 @@ import {
   seedSampleTeamToFirestore,
   submitFreezeRequestInFirestore,
   submitStepsToFirestore,
-  subscribeMomentsRealtime,
   subscribeRealtimeCollections,
-  subscribeSpecialEvents,
   toggleActivityReactionInFirestore,
   toggleMomentLikeInFirestore,
   updateUserChartColorInFirestore,
@@ -129,10 +141,10 @@ import {
 import {
   ensureTeamBattleRosterSeeded,
   fetchBattleLogsForDateRange,
+  fetchBottomUpLineupsCached,
   publishBottomUpLineupIfMissing,
   publishTeamBattleFinaleIfMissing,
   publishTeamBattleNightlyReportIfMissing,
-  subscribeBottomUpLineups,
   subscribeTeamBattleState,
   syncMondayAutoStepBaseDuringEvent,
 } from './features/teamBattle/firestoreBattleSync';
@@ -284,6 +296,10 @@ export default function App() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [pendingStepLog, setPendingStepLog] = useState<PendingStepLogEntry | null>(() =>
+    loadPendingStepLog()
+  );
+  const [retryingPendingStepLog, setRetryingPendingStepLog] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -294,7 +310,7 @@ export default function App() {
     };
   }, []);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 3600) => {
     setToastMsg(msg);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -302,7 +318,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMsg(null);
       toastTimerRef.current = null;
-    }, 3600);
+    }, durationMs);
   }, []);
 
   // Re-sync cleanly once when network connectivity returns
@@ -488,8 +504,38 @@ export default function App() {
     });
   }, []);
 
-  // Real-time Cloud Firestore core subscriptions (`users`, today `dailyLogs`, `activityFeed`)
-  // Separated from `momentsLimit` so paginating Moments never re-reads core collections
+  // Patch a single user record in memory immediately after local writes (0 extra Firestore reads!)
+  const patchLocalUserRecord = useCallback(
+    (userId: string, patch: Partial<FirestoreUserDoc>) => {
+      const idx = cloudUsersRef.current.findIndex((r) => r.id === userId);
+      if (idx >= 0) {
+        const next = [...cloudUsersRef.current];
+        next[idx] = { id: userId, data: { ...next[idx].data, ...patch } };
+        cloudUsersRef.current = next;
+        syncMembersFromCloudSnapshots();
+      }
+    },
+    [syncMembersFromCloudSnapshots]
+  );
+
+  // Force-refresh cached `users` list on demand (e.g. after Admin bulk mutations)
+  const refreshUsersFromCloud = useCallback(
+    async (forceRefresh = true) => {
+      try {
+        const rows = await fetchUsersOnceCached({ forceRefresh });
+        cloudUsersRef.current = rows;
+        syncMembersFromCloudSnapshots();
+      } catch {
+        // Non-fatal if offline or quota exhausted
+      }
+    },
+    [syncMembersFromCloudSnapshots]
+  );
+
+  // Quota-optimized core Cloud Firestore sync:
+  // - `users`: 1-time cached `getDocs` (10m TTL, limit 60)
+  // - `activityFeed`: 1-time cached `getDocs` (5m TTL, limit 30)
+  // - `dailyLogs`: single live `onSnapshot` strictly filtered to TODAY (`where('logDate', '==', dateKey)`, limit 60)
   useEffect(() => {
     if (!authReady) return;
     isCloudLiveRef.current = false;
@@ -499,6 +545,7 @@ export default function App() {
     const unsubscribe = subscribeRealtimeCollections({
       logDate: localTime.dateKey,
       skipMoments: true,
+      forceRefreshStatic: retryNonce > 0,
       onUsers: (rows) => {
         isCloudLiveRef.current = true;
         cloudUsersRef.current = rows;
@@ -517,25 +564,26 @@ export default function App() {
         setActivities(cloudActivities);
       },
       onError: (err, path) => {
-        const msg = err instanceof Error ? err.message : String(err);
         setSyncStatus('error');
-        setSyncError(`Firestore (${path}): ${msg}`);
+        setSyncError(formatFriendlyFirestoreError(err, `Firestore (${path})`));
         setInitialCloudLoaded(true);
       },
     });
 
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+    };
   }, [authReady, localTime.dateKey, retryNonce, syncMembersFromCloudSnapshots]);
 
-  // Note: `moments` (photo payloads) and `specialEvents` subscriptions are attached
-  // only after `isOnboarded` resolves below so unauthenticated / login views incur 0 extra reads.
-
-  // Real-time subscription to modular Team Battle state (`systemConfig/teamBattleState`)
+  // Real-time subscription to modular Team Battle config (`systemConfig/teamBattleState`, 1 tiny doc)
   useEffect(() => {
     if (!authReady) return;
-    return subscribeTeamBattleState((cfg) => {
+    const unsubscribe = subscribeTeamBattleState((cfg) => {
       setTeamBattleConfig(cfg);
     });
+    return () => {
+      unsubscribe();
+    };
   }, [authReady, retryNonce]);
 
   const teamBattleLifecycle = useMemo(
@@ -554,44 +602,57 @@ export default function App() {
     [members]
   );
 
-  // Lazy-fetch Team Battle date-range logs from official `dailyLogs` (zero duplication)
-  const refreshBattleLogs = useCallback(async () => {
-    const start = teamBattleConfig.demoStartDate || '2026-12-17';
-    const end = teamBattleConfig.mainEndDate || '2027-01-20';
-    const effectiveStart = localTime.dateKey < start ? localTime.dateKey : start;
-    const effectiveEnd = localTime.dateKey > end ? localTime.dateKey : end;
-    setLoadingBattleLogs(true);
-    try {
-      const logs = await fetchBattleLogsForDateRange(effectiveStart, effectiveEnd);
-      setBattleLogs(logs);
-      setBattleLogsLoaded(true);
-    } finally {
-      setLoadingBattleLogs(false);
-    }
-  }, [teamBattleConfig.demoStartDate, teamBattleConfig.mainEndDate, localTime.dateKey]);
+  // Lazy-fetch Team Battle date-range logs & Bottom-Up lineups (10–15 min localStorage cache)
+  const refreshBattleLogs = useCallback(
+    async (forceRefresh = false) => {
+      const start = teamBattleConfig.demoStartDate || '2026-12-17';
+      const end = teamBattleConfig.mainEndDate || '2027-01-20';
+      const effectiveStart = localTime.dateKey < start ? localTime.dateKey : start;
+      const effectiveEnd = localTime.dateKey > end ? localTime.dateKey : end;
+      setLoadingBattleLogs(true);
+      try {
+        const [logs, lineups] = await Promise.all([
+          fetchBattleLogsForDateRange(effectiveStart, effectiveEnd),
+          fetchBottomUpLineupsCached({ forceRefresh }),
+        ]);
+        setBattleLogs(logs);
+        setBottomUpLineups(lineups);
+        setBattleLogsLoaded(true);
+        if (forceRefresh) {
+          await refreshUsersFromCloud(true);
+        }
+      } finally {
+        setLoadingBattleLogs(false);
+      }
+    },
+    [
+      teamBattleConfig.demoStartDate,
+      teamBattleConfig.mainEndDate,
+      localTime.dateKey,
+      refreshUsersFromCloud,
+    ]
+  );
+
+  // Defer historical battle logs & bottom-up lineup reads until user actually visits Battle/Feed or opens Admin
+  const shouldLoadBattleData = Boolean(
+    (teamBattleLifecycle === 'live' &&
+      (prefs.activeTab === 'battle' || prefs.activeTab === 'feed')) ||
+      adminModalOpen
+  );
 
   useEffect(() => {
-    if (!authReady || !initialCloudLoaded) return;
-    if (teamBattleLifecycle === 'live' || adminModalOpen) {
-      refreshBattleLogs().catch(() => {});
-    }
-  }, [authReady, initialCloudLoaded, teamBattleLifecycle, adminModalOpen, refreshBattleLogs]);
+    if (!authReady || !initialCloudLoaded || !shouldLoadBattleData) return;
+    refreshBattleLogs(false).catch(() => {});
+  }, [authReady, initialCloudLoaded, shouldLoadBattleData, refreshBattleLogs]);
 
-  // Real-time subscription to published daily Bottom-Up 4v4v4 lineups (`bottomUpLineups/*`)
-  useEffect(() => {
-    if (!authReady || !initialCloudLoaded) return;
-    if (teamBattleLifecycle !== 'live' && !adminModalOpen) return;
-    return subscribeBottomUpLineups((lineups) => {
-      setBottomUpLineups(lineups);
-    });
-  }, [authReady, initialCloudLoaded, teamBattleLifecycle, adminModalOpen, retryNonce]);
-
-  // Auto-seed ONLY missing Team Battle accounts (Charlie, Kent, Richard, Leon) + admin_sys once on startup.
-  // Fast in-memory check against live `members` skips the Firestore collection scan completely when already seeded!
+  // Auto-seed ONLY missing Team Battle accounts once ever per browser via localStorage flag `wacom_roster_seeded_v2`
   const rosterSeedAttemptedRef = useRef(false);
   useEffect(() => {
     if (!authReady || !initialCloudLoaded || syncStatus !== 'live') return;
-    if (rosterSeedAttemptedRef.current) return;
+    if (rosterSeedAttemptedRef.current || hasOnceFlag(WACOM_ROSTER_SEEDED_KEY)) {
+      rosterSeedAttemptedRef.current = true;
+      return;
+    }
     rosterSeedAttemptedRef.current = true;
 
     const existingIds = new Set(members.map((m) => m.id.toLowerCase()));
@@ -610,10 +671,19 @@ export default function App() {
       ['charlie', 'kent', 'richard', 'leon'].every(
         (key) => existingIds.has(key) || existingIds.has(`tb_${key}`) || existingNames.has(key)
       );
-    if (allSeededPresent) return;
+    if (allSeededPresent) {
+      setOnceFlag(WACOM_ROSTER_SEEDED_KEY);
+      return;
+    }
 
-    ensureTeamBattleRosterSeeded(localTime.dateKey).catch(() => {});
-  }, [authReady, initialCloudLoaded, syncStatus, members, localTime.dateKey]);
+    ensureTeamBattleRosterSeeded(localTime.dateKey)
+      .then((res) => {
+        if (res.createdAdminSys || res.createdPlayers.length > 0) {
+          refreshUsersFromCloud(true).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [authReady, initialCloudLoaded, syncStatus, members, localTime.dateKey, refreshUsersFromCloud]);
 
   // Auto-redirect away from Battle tab if Admin returns the app to classic Web 1.00
   useEffect(() => {
@@ -623,6 +693,7 @@ export default function App() {
   }, [teamBattleLifecycle, prefs.activeTab]);
 
   // Idempotent Scheduled Team Chart Snapshots at 21:00, 22:00 & 23:59 (GMT+7)
+  // Strictly checked via localStorage flag before hitting Firestore; NEVER deletes guard on error (zero retry loops)
   const snapshotAttemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!authReady || !initialCloudLoaded || syncStatus !== 'live' || playableMembers.length === 0) {
@@ -632,11 +703,16 @@ export default function App() {
     if (!activeSlot) return;
 
     const docId = getChartSnapshotDocId(localTime.dateKey, activeSlot);
+    const flagKey = `wacom_chart_snap_v2_${docId}`;
     if (
       snapshotAttemptedRef.current.has(docId) ||
+      hasOnceFlag(flagKey) ||
       activities.some((act) => act.id === docId)
     ) {
       snapshotAttemptedRef.current.add(docId);
+      if (activities.some((act) => act.id === docId)) {
+        setOnceFlag(flagKey);
+      }
       return;
     }
 
@@ -659,7 +735,7 @@ export default function App() {
       teamBonusUnlocked: payload.teamBonusUnlocked,
       banterTexts: payload.banterTexts,
     }).catch(() => {
-      snapshotAttemptedRef.current.delete(docId);
+      // Do NOT remove from snapshotAttemptedRef — prevents infinite retry storms on Quota Exceeded
     });
   }, [
     authReady,
@@ -674,10 +750,11 @@ export default function App() {
     weather,
   ]);
 
-  // Team Battle Automated Jobs during Live Event (strictly idempotent):
-  // 1) Monday 00:00 GMT+7 Auto Step Base sync (prevWeekAvg raw steps, min 1,000, 0% growth)
-  // 2) 23:59 Nightly per-team internal snapshot (scoped per teamId)
-  // 3) 06:00 AM Next-Day Season Finale broadcast (27/12 Demo & 21/01 Main)
+  // Team Battle Automated Jobs during Live Event (strictly idempotent via localStorage flags + zero retry loops):
+  // 1) Monday 00:00 GMT+7 Auto Step Base sync
+  // 2) 09:00 AM GMT+7 Bottom-Up 4v4v4 Lineup Auto-Publish
+  // 3) 23:59 Nightly per-team internal snapshot
+  // 4) 06:00 AM Next-Day Season Finale broadcast
   const tbAutoTriggeredRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (
@@ -690,10 +767,12 @@ export default function App() {
       return;
     }
 
-    // 1. Monday 00:00 GMT+7 auto Step Base sync
+    // 1. Monday 00:00 GMT+7 auto Step Base sync (run-once localStorage guarded)
+    const mondayFlagKey = `wacom_monday_base_synced_v2_${localTime.weekKey}`;
     if (
       localTime.dayOfWeek === 1 &&
-      teamBattleConfig.lastMondayBaseSyncWeekKey !== localTime.weekKey
+      teamBattleConfig.lastMondayBaseSyncWeekKey !== localTime.weekKey &&
+      !hasOnceFlag(mondayFlagKey)
     ) {
       const key = `mon_${localTime.weekKey}`;
       if (!tbAutoTriggeredRef.current.has(key)) {
@@ -703,25 +782,24 @@ export default function App() {
           todayDateKey: localTime.dateKey,
           currentWeekKey: localTime.weekKey,
           config: teamBattleConfig,
-        }).catch(() => {
-          tbAutoTriggeredRef.current.delete(key);
-        });
+        }).catch(() => {});
       }
     }
 
-    // 2. 09:00 AM GMT+7 Bottom-Up 4v4v4 Lineup Auto-Publish (Main Event Day 2+: >= 2026-12-29)
-    // Wait strictly until battleLogs has finished its initial Firestore fetch so Rank 4–7 never calculates on []
+    // Remaining scheduled jobs require historical battle logs to be loaded (Battle/Feed/Admin open)
     if (!battleLogsLoaded || loadingBattleLogs) {
       return;
     }
 
     const bounds = getStageDateBounds(teamBattleConfig, activeBattleStage);
+    const buFlagKey = `wacom_bu_published_v2_${localTime.dateKey}`;
     if (
       activeBattleStage === 'main' &&
       localTime.dateKey > bounds.startDate &&
       localTime.dateKey <= bounds.endDate &&
       localTime.hour >= BATTLE_YESTERDAY_CUTOFF_HOUR &&
-      !bottomUpLineups[localTime.dateKey]
+      !bottomUpLineups[localTime.dateKey] &&
+      !hasOnceFlag(buFlagKey)
     ) {
       const buKey = `tb_bu_${localTime.dateKey}`;
       if (!tbAutoTriggeredRef.current.has(buKey)) {
@@ -741,9 +819,21 @@ export default function App() {
             dateKey: localTime.dateKey,
             sourceDateKey: getPreviousDateKey(localTime.dateKey),
             teams: computed.computedLineupForToday,
-          }).catch(() => {
-            tbAutoTriggeredRef.current.delete(buKey);
-          });
+          })
+            .then((published) => {
+              if (published && computed.computedLineupForToday) {
+                setBottomUpLineups((prev) => ({
+                  ...prev,
+                  [localTime.dateKey]: {
+                    dateKey: localTime.dateKey,
+                    sourceDateKey: getPreviousDateKey(localTime.dateKey),
+                    teams: computed.computedLineupForToday!,
+                    publishedAt: new Date().toISOString(),
+                  },
+                }));
+              }
+            })
+            .catch(() => {});
         }
       }
     }
@@ -771,9 +861,7 @@ export default function App() {
               team,
             })
           )
-        ).catch(() => {
-          tbAutoTriggeredRef.current.delete(nightlyKey);
-        });
+        ).catch(() => {});
       }
     }
 
@@ -781,7 +869,8 @@ export default function App() {
     const finaleDue =
       localTime.dateKey > bounds.finaleDate ||
       (localTime.dateKey === bounds.finaleDate && localTime.hour >= 6);
-    if (finaleDue) {
+    const finFlagKey = `wacom_tb_finale_v2_tb_finale_${activeBattleStage}_${bounds.endDate}`;
+    if (finaleDue && !hasOnceFlag(finFlagKey)) {
       const finKey = `tb_fin_${activeBattleStage}_${bounds.endDate}`;
       if (!tbAutoTriggeredRef.current.has(finKey)) {
         tbAutoTriggeredRef.current.add(finKey);
@@ -795,9 +884,7 @@ export default function App() {
           currentHour: localTime.hour,
           persistedBottomUpLineups: bottomUpLineups,
         });
-        publishTeamBattleFinaleIfMissing(computed.seasonSummary).catch(() => {
-          tbAutoTriggeredRef.current.delete(finKey);
-        });
+        publishTeamBattleFinaleIfMissing(computed.seasonSummary).catch(() => {});
       }
     }
   }, [
@@ -839,35 +926,44 @@ export default function App() {
     }
   }, [prefs.activeTab, momentsEverOpened]);
 
-  // Dedicated real-time subscription for Moments feed (deferred until Moments tab is first visited to avoid downloading ~30 Base64 photos on startup)
+  // One-time cached `getDocs` loader for Moments (deferred until Moments tab is first visited; 0 live listeners)
   useEffect(() => {
     if (!authReady || !isOnboarded || !momentsEverOpened) return;
-    return subscribeMomentsRealtime({
+    let cancelled = false;
+    fetchMomentsOnceCached({
       momentsLimit,
-      onMoments: (cloudMoments) => {
-        setMoments(cloudMoments);
-      },
-      onError: (err, path) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        setSyncStatus('error');
-        setSyncError(`Firestore (${path}): ${msg}`);
-      },
-    });
+      forceRefresh: retryNonce > 0,
+    })
+      .then((cloudMoments) => {
+        if (!cancelled) setMoments(cloudMoments);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSyncStatus('error');
+          setSyncError(formatFriendlyFirestoreError(err, 'Firestore (moments)'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [authReady, isOnboarded, momentsEverOpened, momentsLimit, retryNonce]);
 
-  // Real-time subscription to Special Events Arena (`specialEvents` collection, deferred until logged in)
+  // One-time cached `getDocs` loader for Special Events (deferred until Feed tab or Admin modal is opened)
+  const shouldLoadSpecialEvents = Boolean(prefs.activeTab === 'feed' || adminModalOpen);
   useEffect(() => {
-    if (!authReady || !isOnboarded) return;
-    const unsubscribe = subscribeSpecialEvents(
-      (cloudEvents) => {
-        setSpecialEvents(cloudEvents);
-      },
-      () => {
+    if (!authReady || !isOnboarded || !shouldLoadSpecialEvents) return;
+    let cancelled = false;
+    fetchSpecialEventsOnceCached({ forceRefresh: retryNonce > 0 })
+      .then((cloudEvents) => {
+        if (!cancelled) setSpecialEvents(cloudEvents);
+      })
+      .catch(() => {
         // Non-fatal if collection is empty or offline
-      }
-    );
-    return unsubscribe;
-  }, [authReady, isOnboarded, retryNonce]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isOnboarded, shouldLoadSpecialEvents, retryNonce]);
 
   // Strictly show 🛡️ Admin Panel only for canonical Root Admin Alex (evaluated on loggedInMember)
   const canAccessAdmin = Boolean(
@@ -1010,6 +1106,7 @@ export default function App() {
   const handleLoginExistingMember = async (memberId: string, newPinHashIfLegacy?: string) => {
     if (newPinHashIfLegacy) {
       await adminUpdateUserInFirestore(memberId, { pinHash: newPinHashIfLegacy });
+      patchLocalUserRecord(memberId, { pinHash: newPinHashIfLegacy });
     }
     setImpersonatedMemberId(null);
     setPrefs((prev) => ({
@@ -1047,6 +1144,7 @@ export default function App() {
     const updated: Member = { ...activeMember, avatarUrl };
     const totalPts = getMemberTotalPts(updated, weather, teamPassRate, localTime.dateKey);
     await saveUserProfileToFirestore(updated.id, updated, totalPts);
+    patchLocalUserRecord(updated.id, { avatarUrl });
     showToast('Đã cập nhật ảnh đại diện (240×240px) lên Cloud');
   };
 
@@ -1061,12 +1159,17 @@ export default function App() {
     };
     const totalPts = getMemberTotalPts(updated, weather, teamPassRate, localTime.dateKey);
     await saveUserProfileToFirestore(updated.id, updated, totalPts);
+    patchLocalUserRecord(updated.id, {
+      googleUid: user.uid,
+      googleEmail: user.email || undefined,
+    });
     showToast(`Đã liên kết Google (${user.email || user.displayName}) với ${activeMember.name}`);
   };
 
   const handleUpdateProfilePin = async (newPinHash: string) => {
     if (!activeMember) return;
     await adminUpdateUserInFirestore(activeMember.id, { pinHash: newPinHash });
+    patchLocalUserRecord(activeMember.id, { pinHash: newPinHash });
     showToast('Đã lưu Mã PIN 4 số mới lên Cloud');
   };
 
@@ -1076,14 +1179,37 @@ export default function App() {
     async (hex: string) => {
       if (!activeMemberIdForCallbacks) return;
       await updateUserChartColorInFirestore(activeMemberIdForCallbacks, hex);
+      patchLocalUserRecord(activeMemberIdForCallbacks, { chartColor: hex.trim().toUpperCase() });
       showToast('🎨 Đã cập nhật màu cột Wacom trên biểu đồ & ảnh Share');
     },
-    [activeMemberIdForCallbacks, showToast]
+    [activeMemberIdForCallbacks, patchLocalUserRecord, showToast]
   );
 
   const handleToggleActivityReaction = useCallback(
     async (activityId: string, emojiKey: ReactionEmojiKey, alreadyReacted: boolean) => {
       if (!activeMemberIdForCallbacks) return;
+      const applyOptimistic = (revert: boolean) => {
+        const shouldRemove = revert ? !alreadyReacted : alreadyReacted;
+        setActivities((prev) =>
+          prev.map((ev) => {
+            if (ev.id !== activityId) return ev;
+            const current = ev.reactions?.[emojiKey] || [];
+            const nextList = shouldRemove
+              ? current.filter((uid) => uid !== activeMemberIdForCallbacks)
+              : Array.from(new Set([...current, activeMemberIdForCallbacks]));
+            return {
+              ...ev,
+              reactions: {
+                laugh: ev.reactions?.laugh || [],
+                fire: ev.reactions?.fire || [],
+                clap: ev.reactions?.clap || [],
+                [emojiKey]: nextList,
+              },
+            };
+          })
+        );
+      };
+      applyOptimistic(false);
       try {
         await toggleActivityReactionInFirestore({
           activityId,
@@ -1091,8 +1217,9 @@ export default function App() {
           userId: activeMemberIdForCallbacks,
           alreadyReacted,
         });
-      } catch {
-        showToast('Không thể cập nhật biểu cảm lúc này');
+      } catch (err) {
+        applyOptimistic(true);
+        showToast(formatFriendlyFirestoreError(err, 'Không thể cập nhật biểu cảm lúc này'));
       }
     },
     [activeMemberIdForCallbacks, showToast]
@@ -1100,11 +1227,14 @@ export default function App() {
 
   const handleSaveSpecialEvent = async (event: SpecialEvent) => {
     await saveSpecialEventToFirestore(event);
+    const fresh = await fetchSpecialEventsOnceCached({ forceRefresh: true }).catch(() => null);
+    if (fresh) setSpecialEvents(fresh);
     showToast(`🎪 Đã lưu sự kiện "${event.name}" lên Cloud`);
   };
 
   const handleDeleteSpecialEvent = async (eventId: string) => {
     await deleteSpecialEventFromFirestore(eventId);
+    setSpecialEvents((prev) => prev.filter((e) => e.id !== eventId));
     showToast('Đã xóa Special Event khỏi Cloud');
   };
 
@@ -1120,13 +1250,18 @@ export default function App() {
     if (res.alreadyAwarded) {
       showToast('Sự kiện này đã được trao điểm thưởng trước đó');
     } else {
+      const [freshEvents] = await Promise.all([
+        fetchSpecialEventsOnceCached({ forceRefresh: true }).catch(() => null),
+        refreshUsersFromCloud(true),
+      ]);
+      if (freshEvents) setSpecialEvents(freshEvents);
       showToast(
         `🏆 Đã trao +${params.bonusPts} PTS vô địch cho ${res.awardedCount} thành viên ${params.winnerTeamName}!`
       );
     }
   };
 
-  // Idempotent Step Submission via Firestore runTransaction (supports Today & 1-Day Yesterday Backfill)
+  // Quota-Optimized Step Submission (strictly 2 Firestore writes max + local pending draft queue on Quota Exceeded)
   const handleSubmitSteps = async (payload: StepSubmissionPayload) => {
     if (!activeMember) return;
     const {
@@ -1144,6 +1279,32 @@ export default function App() {
 
     const yesterdayKey = getPreviousDateKey(localTime.dateKey);
     const isBackfill = Boolean(isYesterdayBackfill && targetLogDate === yesterdayKey);
+    const existingTodayLog =
+      cloudLogsRef.current.find((r) => r.data.userId === activeMember.id)?.data ?? null;
+
+    const handleQuotaFailure = (err: unknown, effectiveDateKey: string, label: string) => {
+      if (isFirestoreQuotaError(err)) {
+        const saved = savePendingStepLog({
+          memberId: activeMember.id,
+          memberName: activeMember.name,
+          steps,
+          targetLogDate: effectiveDateKey,
+          isYesterdayBackfill: isBackfill,
+          isValidForTeamScore: payloadIsValidForTeamScore,
+          proofImage: proofImage ?? activeMember.todayProofImage,
+          proofSizeKB: proofSizeKB ?? activeMember.todayProofSizeKB,
+          isDateVerified,
+          ocrDateStatus,
+          ocrDateText,
+          isManualEdited,
+          savedAtIso: new Date().toISOString(),
+        });
+        setPendingStepLog(saved);
+        showToast(formatQuotaStepDraftMessage(steps), 6500);
+        return;
+      }
+      showToast(formatFriendlyFirestoreError(err, label), 5000);
+    };
 
     if (isBackfill) {
       const target = getTodayTargetSteps(activeMember, weather);
@@ -1196,6 +1357,20 @@ export default function App() {
           penaltyApplied: false,
           newlyUnlockedBadges: [],
           nextUnlockedBadgeIds: activeMember.unlockedBadgeIds,
+          existingTodayLog,
+        });
+
+        clearPendingStepLog();
+        setPendingStepLog(null);
+
+        patchLocalUserRecord(activeMember.id, {
+          totalPts: txRes.totalPtsAfter,
+          monthlyPts: txRes.nextMonthlyPts,
+          currentStreak: txRes.nextStreak,
+          maxStreak: Math.max(activeMember.maxStreak ?? 0, txRes.nextStreak),
+          weekPassDays: txRes.nextWeekPassDays,
+          consecutiveMissedDays: steps > 0 ? 0 : activeMember.consecutiveMissedDays,
+          bestSingleDayPct: txRes.nextBestPct,
         });
 
         const dmLabel = formatDateKeyDM(yesterdayKey);
@@ -1216,13 +1391,11 @@ export default function App() {
         showToast(
           `⏪ Đã nộp bù ${dmLabel}: ${steps.toLocaleString()} bước (${percent}%)${deltaNote}${streakNote}${refundNote}${teamScoreNote}`
         );
-        if (teamBattleLifecycle === 'live') {
-          refreshBattleLogs().catch(() => {});
+        if (teamBattleLifecycle === 'live' && battleLogsLoaded) {
+          refreshBattleLogs(false).catch(() => {});
         }
       } catch (err) {
-        showToast(
-          err instanceof Error ? `Lỗi nộp bù Firestore: ${err.message}` : 'Lỗi đồng bộ nộp bù Cloud Firestore'
-        );
+        handleQuotaFailure(err, yesterdayKey, 'Lỗi nộp bù Firestore');
       }
       return;
     }
@@ -1329,9 +1502,42 @@ export default function App() {
         penaltyApplied: breakdown.penaltyPts < 0,
         newlyUnlockedBadges: newlyUnlocked,
         nextUnlockedBadgeIds: nextBadgeIds,
+        existingTodayLog,
       });
 
-      // Evaluate humorous cross-banter feed (15-min per-member cooldown, non-blocking)
+      // Clear any saved local draft once Cloud write succeeds
+      clearPendingStepLog();
+      setPendingStepLog(null);
+
+      // Update local user cache immediately (0 extra Firestore reads!)
+      patchLocalUserRecord(activeMember.id, {
+        totalPts: txRes.totalPtsAfter,
+        monthlyPts: txRes.nextMonthlyPts,
+        currentStreak: txRes.nextStreak,
+        maxStreak: Math.max(activeMember.maxStreak ?? 0, txRes.nextStreak),
+        weekPassDays: txRes.nextWeekPassDays,
+        consecutiveMissedDays: steps > 0 ? 0 : activeMember.consecutiveMissedDays,
+        bestSingleDayPct: txRes.nextBestPct,
+        unlockedBadgeIds: nextBadgeIds,
+      });
+
+      // Optimistically reflect step update & cross-banter in local Feed (0 extra Firestore writes!)
+      const localFeedItems: ActivityEvent[] = [
+        {
+          id: `local_step_${activeMember.id}_${Date.now()}`,
+          type: 'step_submit',
+          memberId: activeMember.id,
+          timestamp: nowIso,
+          steps,
+          percent,
+          pts: breakdown.totalTodayPts,
+          imageUrl: updatedDraft.todayProofImage,
+          isDateVerified: isDateVerified ?? true,
+          ocrDateStatus,
+          ocrDateText,
+          isManualEdited,
+        },
+      ];
       if (canMemberPostBanterNow(activeMember.id, activities)) {
         const generatedBanter = evaluateCrossBanter({
           actor: updatedDraft,
@@ -1348,14 +1554,20 @@ export default function App() {
         });
         if (generatedBanter) {
           markMemberBanterPosted(activeMember.id);
-          postCrossBanterToFirestore({
-            member: updatedDraft,
+          localFeedItems.unshift({
+            id: `local_banter_${activeMember.id}_${Date.now()}`,
+            type: 'cross_banter',
+            memberId: activeMember.id,
             targetMemberId: generatedBanter.targetMemberId,
-            scenario: generatedBanter.scenario,
+            timestamp: nowIso,
+            message: generatedBanter.banterTexts.VN,
             banterTexts: generatedBanter.banterTexts,
-          }).catch(() => {});
+            banterScenario: generatedBanter.scenario,
+            reactions: { laugh: [], fire: [], clap: [] },
+          });
         }
       }
+      setActivities((prev) => [...localFeedItems, ...prev].slice(0, 35));
 
       if (newlyUnlocked.length > 0) {
         showToast(
@@ -1376,15 +1588,39 @@ export default function App() {
       } else {
         showToast(`Đã đồng bộ ${steps.toLocaleString()} ${t.weather.stepsUnit} lên Cloud`);
       }
-      if (teamBattleLifecycle === 'live') {
-        refreshBattleLogs().catch(() => {});
+      if (teamBattleLifecycle === 'live' && battleLogsLoaded) {
+        refreshBattleLogs(false).catch(() => {});
       }
     } catch (err) {
-      showToast(
-        err instanceof Error ? `Lỗi ghi Firestore: ${err.message}` : 'Lỗi đồng bộ Cloud Firestore'
-      );
+      handleQuotaFailure(err, localTime.dateKey, 'Lỗi ghi Firestore');
     }
   };
+
+  const handleRetryPendingStepLog = async () => {
+    if (!pendingStepLog || !activeMember || pendingStepLog.memberId !== activeMember.id) return;
+    setRetryingPendingStepLog(true);
+    try {
+      await handleSubmitSteps({
+        steps: pendingStepLog.steps,
+        proofImage: pendingStepLog.proofImage,
+        proofSizeKB: pendingStepLog.proofSizeKB,
+        isDateVerified: pendingStepLog.isDateVerified,
+        ocrDateStatus: pendingStepLog.ocrDateStatus,
+        ocrDateText: pendingStepLog.ocrDateText,
+        isManualEdited: pendingStepLog.isManualEdited,
+        targetLogDate: pendingStepLog.targetLogDate,
+        isYesterdayBackfill: pendingStepLog.isYesterdayBackfill,
+        isValidForTeamScore: pendingStepLog.isValidForTeamScore,
+      });
+    } finally {
+      setRetryingPendingStepLog(false);
+    }
+  };
+
+  const handleDismissPendingStepLog = useCallback(() => {
+    clearPendingStepLog();
+    setPendingStepLog(null);
+  }, []);
 
   // Registration (either from Auth Gate with 1-Device lock, or from Admin Panel)
   const handleCreateMember = async (data: {
@@ -1466,6 +1702,7 @@ export default function App() {
     await saveUserProfileToFirestore(id, newMember, 0, { isNewUser: true });
     await publishMemberJoinEvent(newMember);
     setMembers((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, newMember]));
+    refreshUsersFromCloud(true).catch(() => {});
 
     if (!createdFromAdmin) {
       markDeviceCreatedAccountId(id);
@@ -1523,6 +1760,16 @@ export default function App() {
     };
     const totalPts = getMemberTotalPts(updatedMember, weather, teamPassRate, localTime.dateKey);
     await saveUserProfileToFirestore(updatedMember.id, updatedMember, totalPts);
+    patchLocalUserRecord(updatedMember.id, {
+      baseSteps: updatedMember.week1Capacity,
+      weeklyMode: updatedMember.currentTier,
+      tierGrowthPct: updatedMember.tierGrowthPct,
+      prevWeekAvgSteps: updatedMember.prevWeekAvgSteps,
+      avatarUrl: updatedMember.avatarUrl || '',
+      weeklyEditWeekKey: updatedMember.weeklyEditWeekKey,
+      weeklyEditCount: updatedMember.weeklyEditCount,
+      adminUnlockedWeekKey: '',
+    });
     saveMemberWeeklyConfigToFirestore({
       userId: updatedMember.id,
       isoYear: localTime.isoYear,
@@ -1555,8 +1802,10 @@ export default function App() {
       monthKey: localTime.monthKey,
     });
     if (res.autoApproved) {
+      patchLocalUserRecord(activeMember.id, { frozenDates: res.updatedFrozenDates });
       showToast(`❄️ Đã kích hoạt Đóng Băng ${params.dates.length} ngày thành công!`);
     } else {
+      await refreshUsersFromCloud(true);
       showToast('❄️ Yêu cầu vượt hạn mức tháng — Đã gửi tới Admin Alex phê duyệt!');
     }
     return { autoApproved: res.autoApproved };
@@ -1590,9 +1839,18 @@ export default function App() {
         stepsTag: data.stepsTag,
         totalPtsAfter,
       });
+      patchLocalUserRecord(updatedActor.id, {
+        totalPts: totalPtsAfter,
+        unlockedBadgeIds: updatedActor.unlockedBadgeIds,
+      });
+      const freshMoments = await fetchMomentsOnceCached({
+        momentsLimit,
+        forceRefresh: true,
+      }).catch(() => null);
+      if (freshMoments) setMoments(freshMoments);
       showToast('Đã đăng khoảnh khắc lên Cloud Firestore');
-    } catch {
-      showToast('Không thể đăng ảnh lên Cloud Firestore');
+    } catch (err) {
+      showToast(formatFriendlyFirestoreError(err, 'Không thể đăng ảnh lên Cloud Firestore'), 5000);
     }
   };
 
@@ -1602,6 +1860,19 @@ export default function App() {
     if (!targetPost) return;
     const alreadyLiked = targetPost.likedByIds.includes(activeMember.id);
 
+    setMoments((prev) =>
+      prev.map((m) =>
+        m.id === momentId
+          ? {
+              ...m,
+              likedByIds: alreadyLiked
+                ? m.likedByIds.filter((uid) => uid !== activeMember.id)
+                : Array.from(new Set([...m.likedByIds, activeMember.id])),
+            }
+          : m
+      )
+    );
+
     try {
       await toggleMomentLikeInFirestore({
         momentId,
@@ -1609,8 +1880,11 @@ export default function App() {
         actorId: activeMember.id,
         alreadyLiked,
       });
-    } catch {
-      showToast('Không thể cập nhật lượt thích');
+    } catch (err) {
+      setMoments((prev) =>
+        prev.map((m) => (m.id === momentId ? targetPost : m))
+      );
+      showToast(formatFriendlyFirestoreError(err, 'Không thể cập nhật lượt thích'));
     }
   };
 
@@ -1647,11 +1921,19 @@ export default function App() {
       currentStreak: patch.streakDays,
       shieldsCount: patch.shieldsRemaining,
     });
+    patchLocalUserRecord(memberId, {
+      role: safeRole,
+      baseSteps: patch.week1Capacity,
+      totalPts: patch.baseCareerPts,
+      currentStreak: patch.streakDays,
+      shieldsCount: patch.shieldsRemaining,
+    });
     showToast(`Đã lưu vai trò (${safeRole}) & chỉ số lên Cloud Firestore`);
   };
 
   const handleAdminResetPin = async (memberId: string, newPinHash: string) => {
     await adminUpdateUserInFirestore(memberId, { pinHash: newPinHash });
+    patchLocalUserRecord(memberId, { pinHash: newPinHash });
     showToast(
       newPinHash
         ? 'Đã cập nhật Mã PIN 4 số mới cho thành viên'
@@ -1669,11 +1951,13 @@ export default function App() {
     }
   ) => {
     await adminUpdateUserInFirestore(memberId, patch);
+    patchLocalUserRecord(memberId, patch);
     showToast('Đã cập nhật giới hạn đặc biệt lên Cloud Firestore');
   };
 
   const handleAdminSetFreezeDates = async (memberId: string, nextFrozenDates: string[]) => {
     await adminUpdateUserInFirestore(memberId, { frozenDates: nextFrozenDates });
+    patchLocalUserRecord(memberId, { frozenDates: nextFrozenDates });
     showToast('Đã cập nhật lịch Đóng Băng ❄️ lên Cloud Firestore');
   };
 
@@ -1687,6 +1971,10 @@ export default function App() {
       ? Array.from(new Set([...(member.frozenDates || []), ...request.dates])).sort()
       : member.frozenDates || [];
     await adminUpdateUserInFirestore(member.id, {
+      frozenDates: nextFrozen,
+      pendingFreezeRequests: nextPending,
+    });
+    patchLocalUserRecord(member.id, {
       frozenDates: nextFrozen,
       pendingFreezeRequests: nextPending,
     });
@@ -1741,8 +2029,11 @@ export default function App() {
       localTime.dateKey
     );
 
+    const existingTargetLog =
+      cloudLogsRef.current.find((r) => r.data.userId === targetMember.id)?.data ?? null;
+
     try {
-      await submitStepsToFirestore({
+      const txRes = await submitStepsToFirestore({
         member: { ...updatedDraft, unlockedBadgeIds: nextBadgeIds },
         logDate: localTime.dateKey,
         isoWeek: localTime.isoWeek,
@@ -1765,6 +2056,16 @@ export default function App() {
         } PTS)`,
         newlyUnlockedBadges: newlyUnlocked,
         nextUnlockedBadgeIds: nextBadgeIds,
+        existingTodayLog: existingTargetLog,
+      });
+
+      patchLocalUserRecord(targetMember.id, {
+        totalPts: txRes.totalPtsAfter,
+        monthlyPts: txRes.nextMonthlyPts,
+        currentStreak: txRes.nextStreak,
+        weekPassDays: txRes.nextWeekPassDays,
+        bestSingleDayPct: txRes.nextBestPct,
+        unlockedBadgeIds: nextBadgeIds,
       });
 
       showToast(
@@ -1772,15 +2073,11 @@ export default function App() {
           breakdown.totalTodayPts
         } PTS)`
       );
-      if (teamBattleLifecycle === 'live') {
-        refreshBattleLogs().catch(() => {});
+      if (teamBattleLifecycle === 'live' && battleLogsLoaded) {
+        refreshBattleLogs(false).catch(() => {});
       }
     } catch (err) {
-      showToast(
-        err instanceof Error
-          ? `Lỗi sửa bước Firestore: ${err.message}`
-          : 'Không thể cập nhật số bước lên Cloud Firestore'
-      );
+      showToast(formatFriendlyFirestoreError(err, 'Lỗi sửa bước Firestore'), 5000);
       throw err;
     }
   };
@@ -1806,13 +2103,10 @@ export default function App() {
       const { createInitialAppState } = await import('./data/seedData');
       const seed = createInitialAppState();
       await seedSampleTeamToFirestore(seed, localTime.dateKey);
+      await refreshUsersFromCloud(true);
       showToast('Đã khởi tạo danh sách thành viên mẫu lên Cloud Firestore!');
     } catch (err) {
-      showToast(
-        err instanceof Error
-          ? `Lỗi ghi Firestore: ${err.message}`
-          : 'Cloud Firestore từ chối ghi — kiểm tra Rules'
-      );
+      showToast(formatFriendlyFirestoreError(err, 'Lỗi ghi Firestore'), 5000);
     }
   };
 
@@ -1822,13 +2116,10 @@ export default function App() {
         todayDateKey: localTime.dateKey,
         deleteMoments: options.deleteMoments,
       });
+      await refreshUsersFromCloud(true);
       showToast('Đã Reset toàn bộ mùa giải & kích hoạt lại 3 ngày miễn trừ trên Cloud!');
     } catch (err) {
-      showToast(
-        err instanceof Error
-          ? `Lỗi Reset Toàn Hội: ${err.message}`
-          : 'Không thể Reset dữ liệu toàn hội'
-      );
+      showToast(formatFriendlyFirestoreError(err, 'Lỗi Reset Toàn Hội'), 5000);
       throw err;
     }
   };
@@ -1839,11 +2130,10 @@ export default function App() {
         userId: member.id,
         todayDateKey: localTime.dateKey,
       });
+      await refreshUsersFromCloud(true);
       showToast(`Đã Reset điểm của ${member.name} về 0 & bật lại 3 ngày miễn trừ!`);
     } catch (err) {
-      showToast(
-        err instanceof Error ? `Lỗi Reset cá nhân: ${err.message}` : 'Không thể Reset điểm thành viên'
-      );
+      showToast(formatFriendlyFirestoreError(err, 'Lỗi Reset cá nhân'), 5000);
       throw err;
     }
   };
@@ -1856,11 +2146,10 @@ export default function App() {
     }
     try {
       await deleteMembersWithLogsInFirestore(safeTargets.map((m) => m.id));
+      await refreshUsersFromCloud(true);
       showToast(`Đã xóa vĩnh viễn ${safeTargets.length} thành viên khỏi Cloud Firestore`);
     } catch (err) {
-      showToast(
-        err instanceof Error ? `Lỗi xóa thành viên: ${err.message}` : 'Không thể xóa thành viên'
-      );
+      showToast(formatFriendlyFirestoreError(err, 'Lỗi xóa thành viên'), 5000);
       throw err;
     }
   };
@@ -1914,17 +2203,23 @@ export default function App() {
   // Referentially stable delegates for React.memo tab components (zero stale closures, zero wasted re-renders)
   const latestTabHandlersRef = useRef({
     handleSubmitSteps,
+    handleRetryPendingStepLog,
     handleCreateMoment,
     handleToggleLike,
   });
   latestTabHandlersRef.current = {
     handleSubmitSteps,
+    handleRetryPendingStepLog,
     handleCreateMoment,
     handleToggleLike,
   };
 
   const stableSubmitSteps = useCallback(
     (payload: StepSubmissionPayload) => latestTabHandlersRef.current.handleSubmitSteps(payload),
+    []
+  );
+  const stableRetryPendingStepLog = useCallback(
+    () => latestTabHandlersRef.current.handleRetryPendingStepLog(),
     []
   );
   const stableCreateMoment = useCallback(
@@ -1940,6 +2235,10 @@ export default function App() {
   const stableToggleLike = useCallback(
     (momentId: string) => latestTabHandlersRef.current.handleToggleLike(momentId),
     []
+  );
+  const handleAdminRefreshBattleLogs = useCallback(
+    () => refreshBattleLogs(true),
+    [refreshBattleLogs]
   );
 
   const feedTeamBattleProps = useMemo(
@@ -2326,6 +2625,10 @@ export default function App() {
                 teamBattleLifecycle={teamBattleLifecycle}
                 teamBattleConfig={teamBattleConfig}
                 onOpenBattleTab={openBattleTab}
+                pendingStepLog={pendingStepLog}
+                retryingPendingStepLog={retryingPendingStepLog}
+                onRetryPendingStepLog={stableRetryPendingStepLog}
+                onDismissPendingStepLog={handleDismissPendingStepLog}
               />
             )}
 
@@ -2560,7 +2863,7 @@ export default function App() {
             teamBattleConfig={teamBattleConfig}
             teamBattleLifecycle={teamBattleLifecycle}
             battleLogs={battleLogs}
-            onRefreshBattleLogs={refreshBattleLogs}
+            onRefreshBattleLogs={handleAdminRefreshBattleLogs}
             onNotify={showToast}
           />
         )}

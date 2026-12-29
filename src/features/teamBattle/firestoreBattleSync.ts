@@ -3,7 +3,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   Unsubscribe,
@@ -11,10 +13,23 @@ import {
 } from 'firebase/firestore';
 import { db, logFirestoreError, OperationType } from '../../lib/firebase';
 import {
+  CACHE_KEYS,
+  CACHE_TTL_MS,
+  hasOnceFlag,
+  readLocalCache,
+  removeLocalCache,
+  setOnceFlag,
+  WACOM_MAIN_TEAMS_SYNCED_KEY,
+  WACOM_ROSTER_SEEDED_KEY,
+  writeLocalCache,
+} from '../../lib/firestoreQuota';
+import {
   fetchTeamDailyLogsForRange,
   FirestoreDailyLogDoc,
   FirestoreUserDoc,
+  invalidateActivityFeedCache,
   invalidateFirestoreReadCaches,
+  invalidateUsersCache,
 } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
 import {
@@ -130,20 +145,48 @@ export async function saveTeamBattleState(
   }
 }
 
+let bottomUpMemoryCache: {
+  expiresAt: number;
+  data: Record<string, BottomUpLineupDoc>;
+} | null = null;
+let bottomUpInFlight: Promise<Record<string, BottomUpLineupDoc>> | null = null;
+
+export function invalidateBottomUpLineupsCache(): void {
+  bottomUpMemoryCache = null;
+  removeLocalCache(CACHE_KEYS.BOTTOM_UP_LINEUPS);
+}
+
 /**
- * Subscribe in real time to published daily Bottom-Up 4v4v4 lineups (`bottomUpLineups/*`).
+ * Fetch published daily Bottom-Up 4v4v4 lineups once via `getDocs` + `limit(30)`
+ * with 15-minute memory + localStorage cache (zero continuous `onSnapshot` listeners).
  */
-export function subscribeBottomUpLineups(
-  onUpdate: (lineups: Record<string, BottomUpLineupDoc>) => void
-): Unsubscribe {
-  if (!db) {
-    onUpdate({});
-    return () => {};
+export async function fetchBottomUpLineupsCached(options?: {
+  forceRefresh?: boolean;
+}): Promise<Record<string, BottomUpLineupDoc>> {
+  if (!db) return {};
+  const force = Boolean(options?.forceRefresh);
+  const now = Date.now();
+
+  if (!force) {
+    if (bottomUpMemoryCache && bottomUpMemoryCache.expiresAt > now) {
+      return bottomUpMemoryCache.data;
+    }
+    const stored = readLocalCache<Record<string, BottomUpLineupDoc>>(
+      CACHE_KEYS.BOTTOM_UP_LINEUPS
+    );
+    if (stored) {
+      bottomUpMemoryCache = { expiresAt: now + CACHE_TTL_MS.BOTTOM_UP_LINEUPS, data: stored };
+      return stored;
+    }
   }
 
-  return onSnapshot(
-    collection(db, BOTTOM_UP_LINEUPS_COLLECTION),
-    (snap) => {
+  if (bottomUpInFlight && !force) {
+    return bottomUpInFlight;
+  }
+
+  const run = (async (): Promise<Record<string, BottomUpLineupDoc>> => {
+    try {
+      const snap = await getDocs(query(collection(db, BOTTOM_UP_LINEUPS_COLLECTION), limit(30)));
       const next: Record<string, BottomUpLineupDoc> = {};
       snap.forEach((docSnap) => {
         const data = docSnap.data() as Partial<BottomUpLineupDoc>;
@@ -156,17 +199,44 @@ export function subscribeBottomUpLineups(
           publishedAt: data.publishedAt,
         };
       });
-      onUpdate(next);
-    },
-    (err) => {
+      bottomUpMemoryCache = {
+        expiresAt: Date.now() + CACHE_TTL_MS.BOTTOM_UP_LINEUPS,
+        data: next,
+      };
+      writeLocalCache(CACHE_KEYS.BOTTOM_UP_LINEUPS, next, CACHE_TTL_MS.BOTTOM_UP_LINEUPS);
+      return next;
+    } catch (err) {
       logFirestoreError(err, OperationType.LIST, BOTTOM_UP_LINEUPS_COLLECTION);
+      return {};
+    } finally {
+      bottomUpInFlight = null;
     }
-  );
+  })();
+
+  bottomUpInFlight = run;
+  return run;
+}
+
+/**
+ * Compatibility wrapper: fetches cached Bottom-Up lineups once without keeping an `onSnapshot` open.
+ */
+export function subscribeBottomUpLineups(
+  onUpdate: (lineups: Record<string, BottomUpLineupDoc>) => void
+): Unsubscribe {
+  let cancelled = false;
+  fetchBottomUpLineupsCached()
+    .then((lineups) => {
+      if (!cancelled) onUpdate(lineups);
+    })
+    .catch(() => {});
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
  * Idempotently persist the 09:00 AM daily Bottom-Up 4v4v4 lineup to `bottomUpLineups/${dateKey}`.
- * Writes ONLY if the document does not exist yet (prevents overwriting locked lineups).
+ * Strictly checks localStorage flag `wacom_bu_published_v2_${dateKey}` BEFORE touching Firestore.
  */
 export async function publishBottomUpLineupIfMissing(params: {
   dateKey: string;
@@ -179,11 +249,19 @@ export async function publishBottomUpLineupIfMissing(params: {
   const hasAnyMember = Object.values(teams).some((arr) => arr.length > 0);
   if (!hasAnyMember) return false;
 
+  const flagKey = `wacom_bu_published_v2_${dateKey}`;
+  if (!forceOverwrite && hasOnceFlag(flagKey)) {
+    return false;
+  }
+
   const ref = doc(db, BOTTOM_UP_LINEUPS_COLLECTION, dateKey);
   try {
     if (!forceOverwrite) {
       const existing = await getDoc(ref);
-      if (existing.exists()) return false;
+      if (existing.exists()) {
+        setOnceFlag(flagKey);
+        return false;
+      }
     }
 
     const payload: BottomUpLineupDoc = {
@@ -193,6 +271,8 @@ export async function publishBottomUpLineupIfMissing(params: {
       publishedAt: new Date().toISOString(),
     };
     await setDoc(ref, payload);
+    setOnceFlag(flagKey);
+    invalidateBottomUpLineupsCache();
     return true;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `${BOTTOM_UP_LINEUPS_COLLECTION}/${dateKey}`);
@@ -209,17 +289,24 @@ export interface RosterSeedResult {
 
 /**
  * ADDITIVE-ONLY automatic & manual roster check (`ensureTeamBattleRosterSeeded`):
- * 1) Queries the live `users` collection from Cloud Firestore and normalizes every doc's
- *    `name` / `displayName` to diacritic-free lowercase to prevent duplicates.
- * 2) Strictly preserves ALL existing accounts (including Peter Nguyen, Toàn / Toàn Ròm) —
- *    NEVER overwrites displayName, totalPts, currentStreak, baseSteps, avatar, or PIN.
- * 3) Creates via `setDoc` ONLY the missing accounts among Charlie, Kent, Richard, Leon
- *    (21st member), plus dedicated Admin (`admin_sys`, teamId: 0).
+ * - Strictly checks `localStorage` flag `wacom_roster_seeded_v2` BEFORE calling Firestore
+ *   (unless explicitly invoked with `{ force: true }` by Admin).
+ * - Creates ONLY missing accounts among Charlie, Kent, Richard, Leon + `admin_sys`.
  */
 export async function ensureTeamBattleRosterSeeded(
-  todayDateKey: string
+  todayDateKey: string,
+  options?: { force?: boolean }
 ): Promise<RosterSeedResult> {
   if (!db) {
+    return {
+      createdAdminSys: false,
+      createdPlayers: [],
+      skippedExisting: [],
+      totalUsersAfterSeed: 0,
+    };
+  }
+
+  if (!options?.force && hasOnceFlag(WACOM_ROSTER_SEEDED_KEY)) {
     return {
       createdAdminSys: false,
       createdPlayers: [],
@@ -233,7 +320,7 @@ export async function ensureTeamBattleRosterSeeded(
   const skippedExisting: string[] = [];
 
   try {
-    const usersSnap = await getDocs(collection(db, 'users'));
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(60)));
     const existingIds = new Set<string>();
     const existingNormalizedNames = new Set<string>();
 
@@ -365,6 +452,11 @@ export async function ensureTeamBattleRosterSeeded(
     const totalUsersAfterSeed =
       usersSnap.size + (createdAdminSys ? 1 : 0) + createdPlayers.length;
 
+    setOnceFlag(WACOM_ROSTER_SEEDED_KEY);
+    if (createdAdminSys || createdPlayers.length > 0) {
+      invalidateUsersCache();
+    }
+
     return { createdAdminSys, createdPlayers, skippedExisting, totalUsersAfterSeed };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, 'users/ensureTeamBattleRosterSeeded');
@@ -400,6 +492,7 @@ export interface OfficialMainDrawSyncResult {
  */
 export async function applyOfficialMainEventDrawToFirestore(params: {
   todayDateKey: string;
+  force?: boolean;
 }): Promise<OfficialMainDrawSyncResult> {
   if (!db) {
     return {
@@ -410,9 +503,20 @@ export async function applyOfficialMainEventDrawToFirestore(params: {
     };
   }
 
+  if (!params.force && hasOnceFlag(WACOM_MAIN_TEAMS_SYNCED_KEY)) {
+    return {
+      updatedUsers: 0,
+      teamCounts: [7, 7, 7],
+      unmatchedNames: [],
+      createdPlayers: [],
+    };
+  }
+
   try {
-    const seedRes = await ensureTeamBattleRosterSeeded(params.todayDateKey);
-    const usersSnap = await getDocs(collection(db, 'users'));
+    const seedRes = await ensureTeamBattleRosterSeeded(params.todayDateKey, {
+      force: Boolean(params.force),
+    });
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(60)));
 
     const liveDocs = usersSnap.docs
       .filter((d) => d.id !== ADMIN_SYS_ID)
@@ -493,6 +597,7 @@ export async function applyOfficialMainEventDrawToFirestore(params: {
     );
 
     await batch.commit();
+    setOnceFlag(WACOM_MAIN_TEAMS_SYNCED_KEY);
     invalidateFirestoreReadCaches();
 
     return {
@@ -581,7 +686,11 @@ export async function syncMondayAutoStepBaseDuringEvent(params: {
   if (!db) return { updatedCount: 0, skipped: true };
   const { members, todayDateKey, currentWeekKey, config, forceRun } = params;
 
-  if (!forceRun && config.lastMondayBaseSyncWeekKey === currentWeekKey) {
+  const mondayFlagKey = `wacom_monday_base_synced_v2_${currentWeekKey}`;
+  if (
+    !forceRun &&
+    (config.lastMondayBaseSyncWeekKey === currentWeekKey || hasOnceFlag(mondayFlagKey))
+  ) {
     return { updatedCount: 0, skipped: true };
   }
 
@@ -612,6 +721,8 @@ export async function syncMondayAutoStepBaseDuringEvent(params: {
       const stat = totalsByUser.get(mem.id);
       if (!stat || stat.sum <= 0) continue;
       const avgRaw = Math.max(1000, Math.round(stat.sum / 7));
+      // Value comparison guard: skip writing users whose baseSteps & tierGrowthPct already match
+      if (mem.week1Capacity === avgRaw && mem.tierGrowthPct === 0) continue;
       batch.set(
         doc(db, 'users', mem.id),
         {
@@ -635,6 +746,7 @@ export async function syncMondayAutoStepBaseDuringEvent(params: {
     );
 
     await batch.commit();
+    setOnceFlag(mondayFlagKey);
     invalidateFirestoreReadCaches();
     return { updatedCount, skipped: false };
   } catch (err) {
@@ -653,10 +765,16 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
 }): Promise<boolean> {
   if (!db) return false;
   const docId = `tb_nightly_${params.dateKey}_${params.team.teamId}`;
+  const flagKey = `wacom_tb_nightly_v2_${docId}`;
+  if (hasOnceFlag(flagKey)) return false;
+
   const ref = doc(db, 'activityFeed', docId);
   try {
     const existing = await getDoc(ref);
-    if (existing.exists()) return false;
+    if (existing.exists()) {
+      setOnceFlag(flagKey);
+      return false;
+    }
 
     const topNames = params.team.membersDescending
       .slice(0, 3)
@@ -678,7 +796,7 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
       snapshotBars: params.team.membersDescending.map((m) => ({
         memberId: m.memberId,
         name: m.name,
-        avatarUrl: m.avatarUrl || '',
+        avatarUrl: '',
         chartColor: m.segmentColor,
         steps: m.effectiveSteps,
         targetSteps: 15000,
@@ -692,6 +810,8 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
       teamBonusUnlocked: false,
       createdAt: serverTimestamp(),
     });
+    setOnceFlag(flagKey);
+    invalidateActivityFeedCache();
     return true;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
@@ -707,10 +827,16 @@ export async function publishTeamBattleFinaleIfMissing(
 ): Promise<boolean> {
   if (!db) return false;
   const docId = `tb_finale_${summary.stage}_${summary.endDate}`;
+  const flagKey = `wacom_tb_finale_v2_${docId}`;
+  if (hasOnceFlag(flagKey)) return false;
+
   const ref = doc(db, 'activityFeed', docId);
   try {
     const existing = await getDoc(ref);
-    if (existing.exists()) return false;
+    if (existing.exists()) {
+      setOnceFlag(flagKey);
+      return false;
+    }
 
     const champ = summary.standings[0];
     if (!champ || champ.cumulativeEffectiveSteps <= 0) {
@@ -737,6 +863,8 @@ export async function publishTeamBattleFinaleIfMissing(
       pts: champ?.cumulativeRankPoints || 0,
       createdAt: serverTimestamp(),
     });
+    setOnceFlag(flagKey);
+    invalidateActivityFeedCache();
     return true;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);

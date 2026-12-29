@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { TeamAvatar } from '../../components/TeamAvatar';
 import { UserAvatar } from '../../components/UserAvatar';
+import { formatFriendlyFirestoreError } from '../../lib/firestoreQuota';
 import { FirestoreDailyLogDoc } from '../../lib/firestoreSync';
 import { Member } from '../../types/wacom';
 import { compressProofOrMomentFile, getPreviousDateKey } from '../../utils/scoring';
@@ -171,7 +172,7 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       await fn();
     } catch (err) {
       console.error(err);
-      onNotify('Có lỗi khi lưu Cloud Firestore. Vui lòng thử lại.');
+      onNotify(formatFriendlyFirestoreError(err, 'Có lỗi khi lưu Cloud Firestore'));
     } finally {
       setBusyKey(null);
     }
@@ -198,11 +199,12 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
       onNotify(
         `🔄 Đã trở về Web 1.00 nguyên bản & đồng bộ bước chân cá nhân cho ${syncedMembers} thành viên (Zero Data Loss)!`
       );
+      await onRefreshBattleLogs();
     });
 
   const handleProvisionMissingAccounts = () =>
     runAction('provision', async () => {
-      const res = await ensureTeamBattleRosterSeeded(todayDateKey);
+      const res = await ensureTeamBattleRosterSeeded(todayDateKey, { force: true });
       const parts: string[] = [];
       if (res.createdAdminSys) parts.push('tài khoản Admin (admin_sys)');
       if (res.createdPlayers.length > 0) {
@@ -217,11 +219,12 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
           `✅ Đã đồng bộ & tạo mới ${parts.join(' & ')} mà không ảnh hưởng dữ liệu cũ!`
         );
       }
+      await onRefreshBattleLogs();
     });
 
   const handleApplyOfficialMainDraw = () =>
     runAction('apply_official_draw', async () => {
-      const res = await applyOfficialMainEventDrawToFirestore({ todayDateKey });
+      const res = await applyOfficialMainEventDrawToFirestore({ todayDateKey, force: true });
       const [c1, c2, c3] = res.teamCounts;
       const missingNote =
         res.unmatchedNames.length > 0

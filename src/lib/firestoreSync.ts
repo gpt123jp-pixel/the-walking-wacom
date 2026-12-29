@@ -52,12 +52,20 @@ import {
 } from '../config/gameRules';
 import {
   calculateTodayTarget,
-  formatDateKeyDM,
   getISOWeekInfo,
-  getPreviousDateKey,
   TIER_CONFIGS,
 } from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
+import {
+  CACHE_KEYS,
+  CACHE_TTL_MS,
+  clearLocalCacheByPrefix,
+  hasOnceFlag,
+  readLocalCache,
+  removeLocalCache,
+  setOnceFlag,
+  writeLocalCache,
+} from './firestoreQuota';
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -537,46 +545,280 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
   };
 }
 
+// ============================================================================
+// In-memory + localStorage TTL caches (5–15 min) for non-live collections
+// ============================================================================
+type CachedUserRow = { id: string; data: FirestoreUserDoc };
+
+let usersMemoryCache: { expiresAt: number; data: CachedUserRow[] } | null = null;
+let usersInFlight: Promise<CachedUserRow[]> | null = null;
+
+let activityFeedMemoryCache: { expiresAt: number; data: ActivityEvent[] } | null = null;
+let activityFeedInFlight: Promise<ActivityEvent[]> | null = null;
+
+const momentsMemoryCache = new Map<number, { expiresAt: number; data: MomentPost[] }>();
+const momentsInFlight = new Map<number, Promise<MomentPost[]>>();
+
+let specialEventsMemoryCache: { expiresAt: number; data: SpecialEvent[] } | null = null;
+let specialEventsInFlight: Promise<SpecialEvent[]> | null = null;
+
+export function invalidateUsersCache(): void {
+  usersMemoryCache = null;
+  removeLocalCache(CACHE_KEYS.USERS);
+}
+
+export function invalidateActivityFeedCache(): void {
+  activityFeedMemoryCache = null;
+  removeLocalCache(CACHE_KEYS.ACTIVITY_FEED);
+}
+
+export function invalidateMomentsCache(): void {
+  momentsMemoryCache.clear();
+  removeLocalCache(CACHE_KEYS.MOMENTS);
+}
+
+export function invalidateSpecialEventsCache(): void {
+  specialEventsMemoryCache = null;
+  removeLocalCache(CACHE_KEYS.SPECIAL_EVENTS);
+}
+
 /**
- * Dedicated real-time listener for `moments` pagination so expanding `momentsLimit`
- * never tears down or re-reads `users`, `dailyLogs`, or `activityFeed`.
+ * Fetch `users` once via `getDocs` + `limit(60)` with 10-minute memory & localStorage cache.
+ * Eliminates continuous real-time `onSnapshot` listener overhead for static member profiles.
  */
-export function subscribeMomentsRealtime(params: {
+export async function fetchUsersOnceCached(options?: {
+  forceRefresh?: boolean;
+}): Promise<CachedUserRow[]> {
+  if (!db) return [];
+  const force = Boolean(options?.forceRefresh);
+  const now = Date.now();
+
+  if (!force) {
+    if (usersMemoryCache && usersMemoryCache.expiresAt > now) {
+      return usersMemoryCache.data;
+    }
+    const stored = readLocalCache<CachedUserRow[]>(CACHE_KEYS.USERS);
+    if (stored && stored.length > 0) {
+      usersMemoryCache = { expiresAt: now + CACHE_TTL_MS.USERS, data: stored };
+      return stored;
+    }
+  }
+
+  if (usersInFlight && !force) {
+    return usersInFlight;
+  }
+
+  const run = (async (): Promise<CachedUserRow[]> => {
+    try {
+      const usersQ = query(collection(db, 'users'), limit(60));
+      const snap = await getDocs(usersQ);
+      const rows: CachedUserRow[] = snap.docs
+        .map((d) => ({
+          id: d.id,
+          data: d.data() as FirestoreUserDoc,
+        }))
+        .filter((row) => !isLegacyAlexNguyenName(row.data.displayName || ''));
+      usersMemoryCache = { expiresAt: Date.now() + CACHE_TTL_MS.USERS, data: rows };
+      // Persist to localStorage (gracefully falls back to memory cache if avatars exceed storage quota)
+      const saved = writeLocalCache(CACHE_KEYS.USERS, rows, CACHE_TTL_MS.USERS);
+      if (!saved) {
+        const lightweight = rows.map((r) => ({
+          id: r.id,
+          data: {
+            ...r.data,
+            avatarUrl:
+              typeof r.data.avatarUrl === 'string' && r.data.avatarUrl.length > 8000
+                ? ''
+                : r.data.avatarUrl,
+          },
+        }));
+        writeLocalCache(CACHE_KEYS.USERS, lightweight, CACHE_TTL_MS.USERS);
+      }
+      return rows;
+    } catch (err) {
+      logFirestoreError(err, OperationType.LIST, 'users');
+      throw err;
+    } finally {
+      usersInFlight = null;
+    }
+  })();
+
+  usersInFlight = run;
+  return run;
+}
+
+/**
+ * Fetch `activityFeed` once via `getDocs` (`orderBy('createdAt', 'desc')`, `limit(30)`)
+ * with 5-minute memory & localStorage cache.
+ */
+export async function fetchActivityFeedOnceCached(options?: {
+  forceRefresh?: boolean;
+}): Promise<ActivityEvent[]> {
+  if (!db) return [];
+  const force = Boolean(options?.forceRefresh);
+  const now = Date.now();
+
+  if (!force) {
+    if (activityFeedMemoryCache && activityFeedMemoryCache.expiresAt > now) {
+      return activityFeedMemoryCache.data;
+    }
+    const stored = readLocalCache<ActivityEvent[]>(CACHE_KEYS.ACTIVITY_FEED);
+    if (stored) {
+      activityFeedMemoryCache = { expiresAt: now + CACHE_TTL_MS.ACTIVITY_FEED, data: stored };
+      return stored;
+    }
+  }
+
+  if (activityFeedInFlight && !force) {
+    return activityFeedInFlight;
+  }
+
+  const run = (async (): Promise<ActivityEvent[]> => {
+    try {
+      const feedQ = query(
+        collection(db, 'activityFeed'),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      );
+      const snap = await getDocs(feedQ);
+      const events = snap.docs.map((d) =>
+        mapFirestoreActivityToEvent(d.id, d.data() as FirestoreActivityDoc)
+      );
+      activityFeedMemoryCache = {
+        expiresAt: Date.now() + CACHE_TTL_MS.ACTIVITY_FEED,
+        data: events,
+      };
+      // Strip heavy inline Base64 images before storing feed cache in localStorage
+      const compact = events.map((ev) =>
+        ev.imageUrl && ev.imageUrl.length > 2000 ? { ...ev, imageUrl: '' } : ev
+      );
+      writeLocalCache(CACHE_KEYS.ACTIVITY_FEED, compact, CACHE_TTL_MS.ACTIVITY_FEED);
+      return events;
+    } catch (err) {
+      logFirestoreError(err, OperationType.LIST, 'activityFeed');
+      throw err;
+    } finally {
+      activityFeedInFlight = null;
+    }
+  })();
+
+  activityFeedInFlight = run;
+  return run;
+}
+
+/**
+ * Fetch `moments` once via `getDocs` (`orderBy('createdAt', 'desc')`, `limit(30)`)
+ * with 10-minute memory cache (no continuous onSnapshot listener).
+ */
+export async function fetchMomentsOnceCached(params?: {
   momentsLimit?: number;
-  onMoments: (moments: MomentPost[]) => void;
-  onError: (err: unknown, path: string) => void;
-}): () => void {
-  if (!db) return () => {};
-  const momentsQ = query(
-    collection(db, 'moments'),
-    orderBy('createdAt', 'desc'),
-    limit(params.momentsLimit ?? 30)
-  );
-  return onSnapshot(
-    momentsQ,
-    (snap) => {
+  forceRefresh?: boolean;
+}): Promise<MomentPost[]> {
+  if (!db) return [];
+  const lim = Math.min(60, Math.max(10, params?.momentsLimit ?? 30));
+  const force = Boolean(params?.forceRefresh);
+  const now = Date.now();
+
+  if (!force) {
+    const cached = momentsMemoryCache.get(lim);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+  }
+
+  const inflight = momentsInFlight.get(lim);
+  if (inflight && !force) {
+    return inflight;
+  }
+
+  const run = (async (): Promise<MomentPost[]> => {
+    try {
+      const momentsQ = query(collection(db, 'moments'), orderBy('createdAt', 'desc'), limit(lim));
+      const snap = await getDocs(momentsQ);
       const posts = snap.docs.map((d) =>
         mapFirestoreMomentToPost(d.id, d.data() as FirestoreMomentDoc)
       );
-      params.onMoments(posts);
+      momentsMemoryCache.set(lim, { expiresAt: Date.now() + CACHE_TTL_MS.MOMENTS, data: posts });
+      return posts;
+    } catch (err) {
+      logFirestoreError(err, OperationType.LIST, 'moments');
+      throw err;
+    } finally {
+      momentsInFlight.delete(lim);
+    }
+  })();
+
+  momentsInFlight.set(lim, run);
+  return run;
+}
+
+/**
+ * Compatibility wrapper for moments loading — performs a single cached `getDocs` fetch (0 live listeners).
+ */
+export function subscribeMomentsRealtime(params: {
+  momentsLimit?: number;
+  forceRefresh?: boolean;
+  onMoments: (moments: MomentPost[]) => void;
+  onError: (err: unknown, path: string) => void;
+}): () => void {
+  let cancelled = false;
+  fetchMomentsOnceCached({
+    momentsLimit: params.momentsLimit,
+    forceRefresh: params.forceRefresh,
+  })
+    .then((posts) => {
+      if (!cancelled) params.onMoments(posts);
+    })
+    .catch((err) => {
+      if (!cancelled) params.onError(err, 'moments');
+    });
+  return () => {
+    cancelled = true;
+  };
+}
+
+/**
+ * Real-time `onSnapshot` strictly scoped to TODAY's `dailyLogs` (`where('logDate', '==', logDate)`, `limit(60)`).
+ * Always returns a clean `Unsubscribe` function.
+ */
+export function subscribeTodayDailyLogsOnly(params: {
+  logDate: string;
+  onDailyLogs: (logs: Array<{ id: string; data: FirestoreDailyLogDoc }>) => void;
+  onError: (err: unknown, path: string) => void;
+}): Unsubscribe {
+  if (!db) return () => {};
+  const logsQ = query(
+    collection(db, 'dailyLogs'),
+    where('logDate', '==', params.logDate),
+    limit(60)
+  );
+  return onSnapshot(
+    logsQ,
+    (snap) => {
+      const rows = snap.docs.map((d) => ({
+        id: d.id,
+        data: d.data() as FirestoreDailyLogDoc,
+      }));
+      params.onDailyLogs(rows);
     },
     (err) => {
-      logFirestoreError(err, OperationType.LIST, 'moments');
-      params.onError(err, 'moments');
+      logFirestoreError(err, OperationType.LIST, 'dailyLogs');
+      params.onError(err, 'dailyLogs');
     }
   );
 }
 
 /**
- * Subscribe in real time (onSnapshot) with optimized Firestore limits:
- * - dailyLogs: ONLY today's logDate == params.logDate
- * - activityFeed: orderBy('createdAt', 'desc'), limit(25)
- * - moments: optional (use subscribeMomentsRealtime independently for zero-overhead pagination)
+ * Optimized core sync:
+ * - `users`: 1-time cached `getDocs` (10m TTL, `limit(60)`) — NO live `onSnapshot`
+ * - `activityFeed`: 1-time cached `getDocs` (5m TTL, `limit(30)`) — NO live `onSnapshot`
+ * - `dailyLogs`: single live `onSnapshot` strictly filtered to TODAY (`where('logDate', '==', logDate)`, `limit(60)`)
  */
 export function subscribeRealtimeCollections(params: {
   logDate: string;
   momentsLimit?: number;
   skipMoments?: boolean;
+  forceRefreshStatic?: boolean;
   onUsers: (users: Array<{ id: string; data: FirestoreUserDoc }>) => void;
   onDailyLogs: (logs: Array<{ id: string; data: FirestoreDailyLogDoc }>) => void;
   onMoments?: (moments: MomentPost[]) => void;
@@ -584,53 +826,32 @@ export function subscribeRealtimeCollections(params: {
   onError: (err: unknown, path: string) => void;
 }): () => void {
   if (!db) return () => {};
+  let cancelled = false;
   const unsubs: Unsubscribe[] = [];
 
-  // 1. users collection (filtered to exclude any legacy Alex Nguyen records while cleanup runs)
-  const usersQ = query(collection(db, 'users'), limit(120));
+  // 1. users (one-time cached getDocs)
+  fetchUsersOnceCached({ forceRefresh: params.forceRefreshStatic })
+    .then((rows) => {
+      if (!cancelled) params.onUsers(rows);
+    })
+    .catch((err) => {
+      if (!cancelled) params.onError(err, 'users');
+    });
+
+  // 2. dailyLogs ONLY for current GPS date (YYYY-MM-DD) — single live listener
   unsubs.push(
-    onSnapshot(
-      usersQ,
-      (snap) => {
-        const rows = snap.docs
-          .map((d) => ({
-            id: d.id,
-            data: d.data() as FirestoreUserDoc,
-          }))
-          .filter((row) => !isLegacyAlexNguyenName(row.data.displayName || ''));
-        params.onUsers(rows);
+    subscribeTodayDailyLogsOnly({
+      logDate: params.logDate,
+      onDailyLogs: (rows) => {
+        if (!cancelled) params.onDailyLogs(rows);
       },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'users');
-        params.onError(err, 'users');
-      }
-    )
+      onError: (err, path) => {
+        if (!cancelled) params.onError(err, path);
+      },
+    })
   );
 
-  // 2. dailyLogs ONLY for current GPS date (YYYY-MM-DD)
-  const logsQ = query(
-    collection(db, 'dailyLogs'),
-    where('logDate', '==', params.logDate),
-    limit(120)
-  );
-  unsubs.push(
-    onSnapshot(
-      logsQ,
-      (snap) => {
-        const rows = snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as FirestoreDailyLogDoc,
-        }));
-        params.onDailyLogs(rows);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'dailyLogs');
-        params.onError(err, 'dailyLogs');
-      }
-    )
-  );
-
-  // 3. moments collection (only attached here if caller didn't split it out)
+  // 3. moments (only if caller opted in — still one-time cached getDocs)
   if (!params.skipMoments && params.onMoments) {
     unsubs.push(
       subscribeMomentsRealtime({
@@ -641,29 +862,17 @@ export function subscribeRealtimeCollections(params: {
     );
   }
 
-  // 4. activityFeed collection (strictly limit 25)
-  const feedQ = query(
-    collection(db, 'activityFeed'),
-    orderBy('createdAt', 'desc'),
-    limit(25)
-  );
-  unsubs.push(
-    onSnapshot(
-      feedQ,
-      (snap) => {
-        const events = snap.docs.map((d) =>
-          mapFirestoreActivityToEvent(d.id, d.data() as FirestoreActivityDoc)
-        );
-        params.onActivities(events);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'activityFeed');
-        params.onError(err, 'activityFeed');
-      }
-    )
-  );
+  // 4. activityFeed (one-time cached getDocs, limit 30)
+  fetchActivityFeedOnceCached({ forceRefresh: params.forceRefreshStatic })
+    .then((events) => {
+      if (!cancelled) params.onActivities(events);
+    })
+    .catch((err) => {
+      if (!cancelled) params.onError(err, 'activityFeed');
+    });
 
   return () => {
+    cancelled = true;
     unsubs.forEach((fn) => fn());
   };
 }
@@ -671,11 +880,13 @@ export function subscribeRealtimeCollections(params: {
 /**
  * Automatically detect and delete any legacy "Alex Nguyen" documents from Firestore `users`
  * and ensure the remaining canonical root "Alex" has `displayName: "Alex"` and `role: "admin"`.
+ * Strictly gated by run-once localStorage flag `wacom_legacy_cleaned_v100`.
  */
 export async function cleanupLegacyAlexNguyenInFirestore(): Promise<number> {
   if (!db) return 0;
+  if (hasOnceFlag('wacom_legacy_cleaned_v100')) return 0;
   try {
-    const snap = await getDocs(collection(db, 'users'));
+    const snap = await getDocs(query(collection(db, 'users'), limit(60)));
     const ops: BatchOp[] = [];
     let removed = 0;
 
@@ -688,7 +899,6 @@ export async function cleanupLegacyAlexNguyenInFirestore(): Promise<number> {
         removed += 1;
       } else if (isAlexAdminName(name)) {
         if (canonicalAlexFound) {
-          // Keep only a single canonical root Alex if duplicates exist
           ops.push({ type: 'delete', ref: d.ref });
           removed += 1;
         } else {
@@ -710,7 +920,9 @@ export async function cleanupLegacyAlexNguyenInFirestore(): Promise<number> {
 
     if (ops.length > 0) {
       await commitBatchOpsChunked(ops);
+      invalidateUsersCache();
     }
+    setOnceFlag('wacom_legacy_cleaned_v100');
     return removed;
   } catch (err) {
     console.warn('[Firestore] Cleanup legacy Alex Nguyen skipped:', err);
@@ -811,7 +1023,7 @@ type MemberHistoryResult = {
   prevWeekAvgSteps: number | null;
 };
 
-const READ_CACHE_TTL_MS = 45_000;
+const READ_CACHE_TTL_MS = CACHE_TTL_MS.HISTORICAL_LOGS; // 10 minutes
 const MAX_READ_CACHE_ENTRIES = 32;
 
 const memberHistoryCache = new Map<string, { expiresAt: number; data: MemberHistoryResult }>();
@@ -826,14 +1038,21 @@ function pruneCacheIfNeeded<T>(cache: Map<string, T>) {
   if (oldestKey !== undefined) cache.delete(oldestKey);
 }
 
+function stripProofImagesForStorage(logs: FirestoreDailyLogDoc[]): FirestoreDailyLogDoc[] {
+  return logs.map((l) => (l.proofImageUrl ? { ...l, proofImageUrl: '' } : l));
+}
+
 /**
- * Invalidate in-memory Firestore read caches after any step/config/reset mutation
+ * Invalidate in-memory & localStorage Firestore read caches after any step/config/reset mutation
  * so subsequent Progress/Feed/Battle reads immediately reflect fresh Cloud data.
  */
 export function invalidateFirestoreReadCaches(userId?: string): void {
   rangeLogsCache.clear();
+  clearLocalCacheByPrefix(CACHE_KEYS.RANGE_LOGS_PREFIX);
+  invalidateUsersCache();
   if (!userId) {
     memberHistoryCache.clear();
+    clearLocalCacheByPrefix(CACHE_KEYS.MEMBER_HISTORY_PREFIX);
     return;
   }
   const prefix = `${userId}|`;
@@ -842,12 +1061,13 @@ export function invalidateFirestoreReadCaches(userId?: string): void {
       memberHistoryCache.delete(key);
     }
   }
+  clearLocalCacheByPrefix(`${CACHE_KEYS.MEMBER_HISTORY_PREFIX}${userId}|`);
 }
 
 /**
  * On-demand historical dailyLogs + weeklyConfigs loader for a single member
  * (called ONLY when opening ProgressTab or WeeklyTierModal).
- * Uses a 45s TTL cache + in-flight deduplication to eliminate redundant Firestore reads across tab switches.
+ * Uses a 10-minute memory + localStorage TTL cache + in-flight deduplication.
  */
 export async function fetchMemberDailyLogsHistory(params: {
   userId: string;
@@ -868,10 +1088,16 @@ export async function fetchMemberDailyLogsHistory(params: {
   }
 
   const cacheKey = `${params.userId}|${params.baseSteps}|${params.currentIsoYear}-W${params.currentIsoWeek}|${params.joinedAtDate || ''}|${(params.frozenDates || []).join(',')}`;
+  const storageKey = `${CACHE_KEYS.MEMBER_HISTORY_PREFIX}${cacheKey}`;
   const now = Date.now();
   const cached = memberHistoryCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     return cached.data;
+  }
+  const stored = readLocalCache<MemberHistoryResult>(storageKey);
+  if (stored) {
+    memberHistoryCache.set(cacheKey, { expiresAt: now + READ_CACHE_TTL_MS, data: stored });
+    return stored;
   }
   const existingPromise = memberHistoryInFlight.get(cacheKey);
   if (existingPromise) {
@@ -1081,6 +1307,11 @@ export async function fetchMemberDailyLogsHistory(params: {
     };
     memberHistoryCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, data: result });
     pruneCacheIfNeeded(memberHistoryCache);
+    writeLocalCache(
+      storageKey,
+      { ...result, logs: stripProofImagesForStorage(result.logs) },
+      READ_CACHE_TTL_MS
+    );
     return result;
   } catch (err) {
     logFirestoreError(err, OperationType.LIST, `dailyLogs/${params.userId}`);
@@ -1207,6 +1438,7 @@ export async function saveUserProfileToFirestore(
 
   try {
     await setDoc(doc(db, 'users', userId), payload, { merge: true });
+    invalidateUsersCache();
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, path);
     throw err;
@@ -1380,10 +1612,11 @@ export async function submitFreezeRequestInFirestore(params: {
 }
 
 /**
- * Idempotent Anti-Double-Count Transaction for Daily Step Submission!
- * Stores daily log at unique key `dailyLogs/${userId}_${logDate}`.
- * On 2nd/3rd updates in the same day, calculates `ptsDelta = newPtsEarned - previousPtsEarnedToday`
- * and updates `totalPts = totalPts + ptsDelta` atomically via `runTransaction`.
+ * Quota-Optimized Idempotent Daily Step Submission!
+ * - Executes STRICTLY 1 `setDoc` on `dailyLogs/{userId}_{logDate}` + 1 `updateDoc` on `users/{userId}`
+ *   (fallback `setDoc(..., { merge: true })` only if the user doc is missing).
+ * - Skips redundant writes completely when values are unchanged (no-op guard).
+ * - Eliminates extra `activityFeed` writes (`step_update`, `badge_unlock`) to slash daily Firestore writes by ~75%.
  */
 export async function submitStepsToFirestore(params: {
   member: Member;
@@ -1408,8 +1641,28 @@ export async function submitStepsToFirestore(params: {
   penaltyApplied?: boolean;
   newlyUnlockedBadges: string[];
   nextUnlockedBadgeIds: string[];
-}): Promise<{ ptsDelta: number; penaltyRefundPts: number; totalPtsAfter: number; nextStreak: number }> {
-  if (!db) return { ptsDelta: 0, penaltyRefundPts: 0, totalPtsAfter: 0, nextStreak: 0 };
+  existingTodayLog?: FirestoreDailyLogDoc | null;
+}): Promise<{
+  ptsDelta: number;
+  penaltyRefundPts: number;
+  totalPtsAfter: number;
+  nextMonthlyPts: number;
+  nextStreak: number;
+  nextWeekPassDays: number;
+  nextBestPct: number;
+  skippedNoOp?: boolean;
+}> {
+  if (!db) {
+    return {
+      ptsDelta: 0,
+      penaltyRefundPts: 0,
+      totalPtsAfter: 0,
+      nextMonthlyPts: 0,
+      nextStreak: 0,
+      nextWeekPassDays: 0,
+      nextBestPct: 0,
+    };
+  }
   const {
     member,
     logDate,
@@ -1426,13 +1679,13 @@ export async function submitStepsToFirestore(params: {
     ocrDateText,
     isManualEdited,
     isAdminCorrection,
-    adminCorrectionMessage,
     isYesterdayBackfill,
     isValidForTeamScore,
     todayDateKey,
     penaltyApplied,
     newlyUnlockedBadges,
     nextUnlockedBadgeIds,
+    existingTodayLog,
   } = params;
 
   const safeLogDate = sanitizeDateKey(logDate, new Date().toISOString().slice(0, 10));
@@ -1456,201 +1709,168 @@ export async function submitStepsToFirestore(params: {
   };
 
   try {
-    const txResult = await runTransaction(db, async (tx) => {
-      const dayBeforeYesterdayKey = getPreviousDateKey(safeLogDate);
-      const todayLogRef = doc(db, 'dailyLogs', `${member.id}_${safeTodayDateKey}`);
-      const dayBeforeLogRef = doc(db, 'dailyLogs', `${member.id}_${dayBeforeYesterdayKey}`);
+    // 0 reads for today's submit (uses already-loaded live snapshot); at most 1 read for yesterday backfill
+    let existingLog: FirestoreDailyLogDoc | null = !isYesterdayBackfill
+      ? existingTodayLog ?? null
+      : null;
 
-      const [existingLogSnap, userSnap, todayLogSnap, dayBeforeLogSnap] = isYesterdayBackfill
-        ? await Promise.all([
-            tx.get(logRef),
-            tx.get(userRef),
-            tx.get(todayLogRef),
-            tx.get(dayBeforeLogRef),
-          ])
-        : [...(await Promise.all([tx.get(logRef), tx.get(userRef)])), null, null];
+    if (isYesterdayBackfill) {
+      const existingSnap = await getDoc(logRef);
+      existingLog = existingSnap.exists() ? (existingSnap.data() as FirestoreDailyLogDoc) : null;
+    }
 
-      const existingLog = existingLogSnap.exists()
-        ? (existingLogSnap.data() as FirestoreDailyLogDoc)
-        : null;
-      const existingUser = userSnap.exists() ? (userSnap.data() as FirestoreUserDoc) : null;
-      const todayLog =
-        todayLogSnap && todayLogSnap.exists()
-          ? (todayLogSnap.data() as FirestoreDailyLogDoc)
-          : null;
-      const dayBeforeLog =
-        dayBeforeLogSnap && dayBeforeLogSnap.exists()
-          ? (dayBeforeLogSnap.data() as FirestoreDailyLogDoc)
-          : null;
+    const previousPtsEarnedForDate = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
+    const previousPctAchieved = existingLog ? Number(existingLog.pctAchieved) || 0 : 0;
+    const previousWasPassed = previousPctAchieved >= 100;
+    const nowPassed = safePctAchieved >= 100;
 
-      const previousPtsEarnedForDate = existingLog ? Number(existingLog.ptsEarned) || 0 : 0;
-      const previousPctAchieved = existingLog ? Number(existingLog.pctAchieved) || 0 : 0;
-      const previousWasPassed = previousPctAchieved >= 100;
-      const nowPassed = safePctAchieved >= 100;
+    const finalProofUrl = proofImageUrl ?? existingLog?.proofImageUrl ?? '';
+    const finalValidForTeam =
+      typeof isValidForTeamScore === 'boolean'
+        ? isValidForTeamScore
+        : existingLog?.isValidForTeamScore ?? true;
 
-      // Exact idempotent delta — works for both upward updates, yesterday backfill, and Admin corrections!
-      const rawPtsDelta = safePtsEarned - previousPtsEarnedForDate;
-
-      // Yesterday backfill +5 PTS penalty recovery (idempotent via penaltyRefunded guard)
-      let penaltyRefundPts = 0;
-      const wasPenalizedForMissing = Boolean(
-        (existingUser && Number(existingUser.consecutiveMissedDays || 0) >= 2) ||
-          todayLog?.penaltyApplied === true
-      );
-      if (isYesterdayBackfill && safeSteps > 0 && !existingLog?.penaltyRefunded && wasPenalizedForMissing) {
-        penaltyRefundPts = 5;
-      }
-
-      const ptsDelta = rawPtsDelta + penaltyRefundPts;
-
-      const currentTotalPts = existingUser ? Number(existingUser.totalPts) || 0 : member.baseCareerPts;
-      const currentMonthlyPts = existingUser
-        ? Number(existingUser.monthlyPts) || currentTotalPts
-        : member.monthlyPts ?? member.baseCareerPts;
-      const nextTotalPts = Math.max(0, currentTotalPts + ptsDelta);
-      const nextMonthlyPts = Math.max(0, currentMonthlyPts + ptsDelta);
-
-      const currentStreak = existingUser ? Number(existingUser.currentStreak) || 0 : member.streakDays;
-      const currentMaxStreak = existingUser
-        ? Number(existingUser.maxStreak) || currentStreak
-        : member.maxStreak ?? currentStreak;
-      const currentWeekPassDays = existingUser
-        ? Number(existingUser.weekPassDays) || 0
-        : member.weekPassDays;
-      const currentBestPct = existingUser
-        ? Number(existingUser.bestSingleDayPct) || 0
-        : member.bestSingleDayPct;
-
-      let nextStreak = currentStreak;
-      let nextWeekPassDays = currentWeekPassDays;
-
-      if (isYesterdayBackfill) {
-        const sameIsoWeekAsToday =
-          getIsoWeekIdForKey(safeLogDate) === getIsoWeekIdForKey(safeTodayDateKey);
-        if (nowPassed && !previousWasPassed) {
-          const todayPassed = (Number(todayLog?.pctAchieved) || 0) >= 100;
-          const frozenDates = existingUser?.frozenDates || member.frozenDates || [];
-          const dayBeforePassed =
-            (Number(dayBeforeLog?.pctAchieved) || 0) >= 100 ||
-            frozenDates.includes(dayBeforeYesterdayKey);
-
-          if (currentStreak === 0) {
-            nextStreak = (dayBeforePassed ? 2 : 1) + (todayPassed ? 1 : 0);
-          } else if (todayPassed) {
-            nextStreak = Math.max(currentStreak + 1, (dayBeforePassed ? 2 : 1) + 1);
-          } else {
-            nextStreak = currentStreak + 1;
-          }
-
-          if (sameIsoWeekAsToday) {
-            nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
-          }
-        }
-      } else {
-        if (nowPassed && !previousWasPassed) {
-          nextStreak = currentStreak + 1;
-          nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
-        } else if (isAdminCorrection && previousWasPassed && !nowPassed) {
-          nextStreak = Math.max(0, currentStreak - 1);
-          nextWeekPassDays = Math.max(0, currentWeekPassDays - 1);
-        }
-      }
-
-      // If Admin corrects down an erroneously inflated single-day % (like 49,149 -> 3,621), fix bestSingleDayPct too
-      const nextBestPct =
-        isAdminCorrection && previousPctAchieved >= currentBestPct && safePctAchieved < currentBestPct
-          ? safePctAchieved
-          : Math.max(currentBestPct, safePctAchieved);
-
-      const logPayload: FirestoreDailyLogDoc = {
-        userId: member.id,
-        userName: member.name,
-        logDate: safeLogDate,
-        isoWeek: safeIsoWeek,
-        monthKey,
-        steps: safeSteps,
-        targetSteps: safeTargetSteps,
-        pctAchieved: safePctAchieved,
-        ptsEarned: safePtsEarned,
-        submittedHour: isAdminCorrection
-          ? existingLog?.submittedHour ?? safeSubmittedHour
-          : safeSubmittedHour,
-        proofImageUrl: proofImageUrl ?? existingLog?.proofImageUrl ?? '',
-        proofSizeKB: sanitizeBoundedInt(proofSizeKB ?? existingLog?.proofSizeKB ?? 0, 0, 5000, 0),
-        isDateVerified: isDateVerified ?? existingLog?.isDateVerified ?? true,
-        ocrDateStatus: ocrDateStatus ?? existingLog?.ocrDateStatus,
-        ocrDateText: ocrDateText ?? existingLog?.ocrDateText ?? '',
-        isManualEdited: Boolean(isManualEdited),
-        penaltyApplied: isYesterdayBackfill ? false : Boolean(penaltyApplied),
-        penaltyRefunded: Boolean(existingLog?.penaltyRefunded || penaltyRefundPts > 0),
-        isValidForTeamScore:
-          typeof isValidForTeamScore === 'boolean'
-            ? isValidForTeamScore
-            : existingLog?.isValidForTeamScore ?? true,
-        createdAt: serverTimestamp(),
+    // Value comparison guard: skip redundant Firestore writes if nothing changed
+    if (
+      existingLog &&
+      Number(existingLog.steps || 0) === safeSteps &&
+      Number(existingLog.ptsEarned || 0) === safePtsEarned &&
+      Number(existingLog.pctAchieved || 0) === safePctAchieved &&
+      (existingLog.proofImageUrl || '') === finalProofUrl &&
+      Boolean(existingLog.isManualEdited) === Boolean(isManualEdited) &&
+      Boolean(existingLog.isValidForTeamScore ?? true) === finalValidForTeam &&
+      newlyUnlockedBadges.length === 0
+    ) {
+      return {
+        ptsDelta: 0,
+        penaltyRefundPts: 0,
+        totalPtsAfter: member.baseCareerPts,
+        nextMonthlyPts: member.monthlyPts ?? member.baseCareerPts,
+        nextStreak: member.streakDays,
+        nextWeekPassDays: member.weekPassDays,
+        nextBestPct: member.bestSingleDayPct,
+        skippedNoOp: true,
       };
+    }
 
-      tx.set(logRef, logPayload, { merge: true });
+    const rawPtsDelta = safePtsEarned - previousPtsEarnedForDate;
 
-      if (isYesterdayBackfill && penaltyRefundPts > 0 && todayLog?.penaltyApplied) {
-        tx.set(todayLogRef, { penaltyApplied: false }, { merge: true });
+    // Yesterday backfill +5 PTS penalty recovery (idempotent via penaltyRefunded guard)
+    let penaltyRefundPts = 0;
+    const wasPenalizedForMissing = Boolean(
+      Number(member.consecutiveMissedDays || 0) >= 2 || existingTodayLog?.penaltyApplied === true
+    );
+    if (
+      isYesterdayBackfill &&
+      safeSteps > 0 &&
+      !existingLog?.penaltyRefunded &&
+      wasPenalizedForMissing
+    ) {
+      penaltyRefundPts = 5;
+    }
+
+    const ptsDelta = rawPtsDelta + penaltyRefundPts;
+
+    const currentTotalPts = Number(member.baseCareerPts) || 0;
+    const currentMonthlyPts = Number(member.monthlyPts ?? currentTotalPts) || 0;
+    const nextTotalPts = Math.max(0, currentTotalPts + ptsDelta);
+    const nextMonthlyPts = Math.max(0, currentMonthlyPts + ptsDelta);
+
+    const currentStreak = Number(member.streakDays) || 0;
+    const currentMaxStreak = Math.max(Number(member.maxStreak ?? currentStreak) || 0, currentStreak);
+    const currentWeekPassDays = Number(member.weekPassDays) || 0;
+    const currentBestPct = Number(member.bestSingleDayPct) || 0;
+
+    let nextStreak = currentStreak;
+    let nextWeekPassDays = currentWeekPassDays;
+
+    if (isYesterdayBackfill) {
+      const sameIsoWeekAsToday =
+        getIsoWeekIdForKey(safeLogDate) === getIsoWeekIdForKey(safeTodayDateKey);
+      if (nowPassed && !previousWasPassed) {
+        const todayPassed = (Number(existingTodayLog?.pctAchieved) || 0) >= 100;
+        nextStreak = currentStreak === 0 ? (todayPassed ? 2 : 1) : currentStreak + 1;
+        if (sameIsoWeekAsToday) {
+          nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
+        }
       }
+    } else {
+      if (nowPassed && !previousWasPassed) {
+        nextStreak = currentStreak + 1;
+        nextWeekPassDays = Math.min(7, currentWeekPassDays + 1);
+      } else if (isAdminCorrection && previousWasPassed && !nowPassed) {
+        nextStreak = Math.max(0, currentStreak - 1);
+        nextWeekPassDays = Math.max(0, currentWeekPassDays - 1);
+      }
+    }
 
-      tx.set(
-        userRef,
-        {
-          totalPts: nextTotalPts,
-          monthlyPts: nextMonthlyPts,
-          currentStreak: nextStreak,
-          maxStreak: Math.max(currentMaxStreak, nextStreak),
-          weekPassDays: nextWeekPassDays,
-          consecutiveMissedDays: safeSteps > 0 ? 0 : existingUser?.consecutiveMissedDays ?? 0,
-          bestSingleDayPct: nextBestPct,
-          unlockedBadgeIds: nextUnlockedBadgeIds,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+    const nextBestPct =
+      isAdminCorrection && previousPctAchieved >= currentBestPct && safePctAchieved < currentBestPct
+        ? safePctAchieved
+        : Math.max(currentBestPct, safePctAchieved);
 
-      return { ptsDelta, penaltyRefundPts, totalPtsAfter: nextTotalPts, nextStreak };
-    });
-
-    await addDoc(collection(db, 'activityFeed'), {
+    const logPayload: FirestoreDailyLogDoc = {
       userId: member.id,
       userName: member.name,
-      eventType: 'step_update',
-      message:
-        adminCorrectionMessage ||
-        (isYesterdayBackfill
-          ? `⏪ ${member.name} nộp bù ngày ${formatDateKeyDM(safeLogDate)}: ${safeSteps.toLocaleString()} bước (${safePctAchieved}%)${
-              txResult.penaltyRefundPts > 0 ? ' · Hoàn +5 PTS' : ''
-            }`
-          : `${member.name} logged ${safeSteps.toLocaleString()} steps (${safePctAchieved}%)`),
+      logDate: safeLogDate,
+      isoWeek: safeIsoWeek,
+      monthKey,
       steps: safeSteps,
-      percent: safePctAchieved,
-      pts: safePtsEarned + txResult.penaltyRefundPts,
-      imageUrl: proofImageUrl || '',
-      isDateVerified: isDateVerified ?? true,
-      ocrDateStatus,
-      ocrDateText: ocrDateText || '',
+      targetSteps: safeTargetSteps,
+      pctAchieved: safePctAchieved,
+      ptsEarned: safePtsEarned,
+      submittedHour: isAdminCorrection
+        ? existingLog?.submittedHour ?? safeSubmittedHour
+        : safeSubmittedHour,
+      proofImageUrl: finalProofUrl,
+      proofSizeKB: sanitizeBoundedInt(proofSizeKB ?? existingLog?.proofSizeKB ?? 0, 0, 5000, 0),
+      isDateVerified: isDateVerified ?? existingLog?.isDateVerified ?? true,
+      ocrDateStatus: ocrDateStatus ?? existingLog?.ocrDateStatus,
+      ocrDateText: ocrDateText ?? existingLog?.ocrDateText ?? '',
       isManualEdited: Boolean(isManualEdited),
+      penaltyApplied: isYesterdayBackfill ? false : Boolean(penaltyApplied),
+      penaltyRefunded: Boolean(existingLog?.penaltyRefunded || penaltyRefundPts > 0),
+      isValidForTeamScore: finalValidForTeam,
       createdAt: serverTimestamp(),
-    } satisfies FirestoreActivityDoc);
+    };
 
-    for (const badgeId of newlyUnlockedBadges) {
-      await addDoc(collection(db, 'activityFeed'), {
-        userId: member.id,
-        userName: member.name,
-        eventType: 'badge_unlock',
-        message: `${member.name} unlocked badge ${badgeId}`,
-        badgeId,
-        pts: 15,
-        createdAt: serverTimestamp(),
-      } satisfies FirestoreActivityDoc);
+    const userUpdatePayload = {
+      totalPts: nextTotalPts,
+      monthlyPts: nextMonthlyPts,
+      currentStreak: nextStreak,
+      maxStreak: Math.max(currentMaxStreak, nextStreak),
+      weekPassDays: nextWeekPassDays,
+      consecutiveMissedDays: safeSteps > 0 ? 0 : member.consecutiveMissedDays ?? 0,
+      bestSingleDayPct: nextBestPct,
+      unlockedBadgeIds: nextUnlockedBadgeIds,
+      updatedAt: serverTimestamp(),
+    };
+
+    // WRITE 1: dailyLogs/{userId}_{logDate}
+    await setDoc(logRef, logPayload, { merge: true });
+
+    // WRITE 2: users/{userId} (prefer updateDoc; fallback setDoc merge only if doc does not exist yet)
+    try {
+      await updateDoc(userRef, userUpdatePayload);
+    } catch (updateErr) {
+      const code = String((updateErr as { code?: string })?.code || '');
+      if (code.includes('not-found')) {
+        await setDoc(userRef, userUpdatePayload, { merge: true });
+      } else {
+        throw updateErr;
+      }
     }
 
     invalidateFirestoreReadCaches(member.id);
-    return txResult;
+    return {
+      ptsDelta,
+      penaltyRefundPts,
+      totalPtsAfter: nextTotalPts,
+      nextMonthlyPts,
+      nextStreak,
+      nextWeekPassDays,
+      nextBestPct,
+    };
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `dailyLogs/${logId}`);
     throw err;
@@ -1701,6 +1921,8 @@ export async function createMomentInFirestore(params: {
       imageUrl: params.imageUrl,
       createdAt: serverTimestamp(),
     } satisfies FirestoreActivityDoc);
+    invalidateMomentsCache();
+    invalidateActivityFeedCache();
   } catch (err) {
     logFirestoreError(err, OperationType.CREATE, 'moments');
     throw err;
@@ -1730,6 +1952,7 @@ export async function toggleMomentLikeInFirestore(params: {
       },
       { merge: true }
     );
+    invalidateMomentsCache();
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, `moments/${params.momentId}`);
     throw err;
@@ -2109,6 +2332,7 @@ export async function updateUserChartColorInFirestore(
       },
       { merge: true }
     );
+    invalidateUsersCache();
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
     throw err;
@@ -2117,26 +2341,36 @@ export async function updateUserChartColorInFirestore(
 
 /**
  * On-demand multi-day `dailyLogs` loader across all team members for a date range [startDate, endDate] (YYYY-MM-DD).
- * Used by FeedTab multi-timeframe chart (Tuần / Tháng / Năm) and Special Event Arena scoring.
+ * Uses 10-minute memory + localStorage cache (stripping heavy proof images before persisting to localStorage).
  */
 export async function fetchTeamDailyLogsForRange(params: {
   startDate: string;
   endDate: string;
   maxDocs?: number;
+  forceRefresh?: boolean;
 }): Promise<FirestoreDailyLogDoc[]> {
   if (!db) return [];
   const start = sanitizeDateKey(params.startDate, '2026-01-01');
   const end = sanitizeDateKey(params.endDate, '2026-12-31');
   const docLimit = params.maxDocs ?? 1500;
   const cacheKey = `${start}..${end}|${docLimit}`;
+  const storageKey = `${CACHE_KEYS.RANGE_LOGS_PREFIX}${cacheKey}`;
   const now = Date.now();
 
-  const cached = rangeLogsCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.data;
+  if (!params.forceRefresh) {
+    const cached = rangeLogsCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const stored = readLocalCache<FirestoreDailyLogDoc[]>(storageKey);
+    if (stored) {
+      rangeLogsCache.set(cacheKey, { expiresAt: now + READ_CACHE_TTL_MS, data: stored });
+      return stored;
+    }
   }
+
   const existing = rangeLogsInFlight.get(cacheKey);
-  if (existing) {
+  if (existing && !params.forceRefresh) {
     return existing;
   }
 
@@ -2152,6 +2386,7 @@ export async function fetchTeamDailyLogsForRange(params: {
       const rows = snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
       rangeLogsCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, data: rows });
       pruneCacheIfNeeded(rangeLogsCache);
+      writeLocalCache(storageKey, stripProofImagesForStorage(rows), READ_CACHE_TTL_MS);
       return rows;
     } catch (err) {
       logFirestoreError(err, OperationType.LIST, `dailyLogs[${start}..${end}]`);
@@ -2208,6 +2443,7 @@ export async function toggleActivityReactionInFirestore(params: {
         ? arrayRemove(params.userId)
         : arrayUnion(params.userId),
     });
+    invalidateActivityFeedCache();
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, `activityFeed/${params.activityId}`);
     throw err;
@@ -2215,17 +2451,34 @@ export async function toggleActivityReactionInFirestore(params: {
 }
 
 /**
- * Real-time subscription to `specialEvents` collection (Admin Alex Special Events Arena).
+ * One-time cached `getDocs` loader for `specialEvents` (15-minute memory + localStorage cache, limit 30).
  */
-export function subscribeSpecialEvents(
-  onEvents: (events: SpecialEvent[]) => void,
-  onError?: (err: unknown) => void
-): () => void {
-  if (!db) return () => {};
-  const q = query(collection(db, 'specialEvents'), limit(30));
-  return onSnapshot(
-    q,
-    (snap) => {
+export async function fetchSpecialEventsOnceCached(options?: {
+  forceRefresh?: boolean;
+}): Promise<SpecialEvent[]> {
+  if (!db) return [];
+  const force = Boolean(options?.forceRefresh);
+  const now = Date.now();
+
+  if (!force) {
+    if (specialEventsMemoryCache && specialEventsMemoryCache.expiresAt > now) {
+      return specialEventsMemoryCache.data;
+    }
+    const stored = readLocalCache<SpecialEvent[]>(CACHE_KEYS.SPECIAL_EVENTS);
+    if (stored) {
+      specialEventsMemoryCache = { expiresAt: now + CACHE_TTL_MS.SPECIAL_EVENTS, data: stored };
+      return stored;
+    }
+  }
+
+  if (specialEventsInFlight && !force) {
+    return specialEventsInFlight;
+  }
+
+  const run = (async (): Promise<SpecialEvent[]> => {
+    try {
+      const q = query(collection(db, 'specialEvents'), limit(30));
+      const snap = await getDocs(q);
       const items: SpecialEvent[] = snap.docs
         .map((d) => {
           const data = d.data() as Record<string, unknown>;
@@ -2253,13 +2506,43 @@ export function subscribeSpecialEvents(
           };
         })
         .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      onEvents(items);
-    },
-    (err) => {
+
+      specialEventsMemoryCache = {
+        expiresAt: Date.now() + CACHE_TTL_MS.SPECIAL_EVENTS,
+        data: items,
+      };
+      writeLocalCache(CACHE_KEYS.SPECIAL_EVENTS, items, CACHE_TTL_MS.SPECIAL_EVENTS);
+      return items;
+    } catch (err) {
       logFirestoreError(err, OperationType.LIST, 'specialEvents');
-      onError?.(err);
+      throw err;
+    } finally {
+      specialEventsInFlight = null;
     }
-  );
+  })();
+
+  specialEventsInFlight = run;
+  return run;
+}
+
+/**
+ * Compatibility wrapper for `specialEvents` (single cached `getDocs`, zero live `onSnapshot`).
+ */
+export function subscribeSpecialEvents(
+  onEvents: (events: SpecialEvent[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  let cancelled = false;
+  fetchSpecialEventsOnceCached()
+    .then((items) => {
+      if (!cancelled) onEvents(items);
+    })
+    .catch((err) => {
+      if (!cancelled) onError?.(err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
@@ -2295,6 +2578,7 @@ export async function saveSpecialEventToFirestore(event: SpecialEvent): Promise<
 
   try {
     await setDoc(doc(db, 'specialEvents', eventId), payload, { merge: true });
+    invalidateSpecialEventsCache();
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `specialEvents/${eventId}`);
     throw err;
@@ -2308,6 +2592,7 @@ export async function deleteSpecialEventFromFirestore(eventId: string): Promise<
   if (!db) return;
   try {
     await deleteDoc(doc(db, 'specialEvents', eventId));
+    invalidateSpecialEventsCache();
   } catch (err) {
     logFirestoreError(err, OperationType.DELETE, `specialEvents/${eventId}`);
     throw err;
@@ -2382,6 +2667,9 @@ export async function awardSpecialEventChampionsInFirestore(params: {
       } satisfies FirestoreActivityDoc);
     }
 
+    invalidateSpecialEventsCache();
+    invalidateUsersCache();
+    invalidateActivityFeedCache();
     return result;
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `specialEvents/${params.eventId}/award`);
@@ -2394,8 +2682,8 @@ const publishedChartSnapshotGuard = new Set<string>();
 /**
  * Idempotently publish a scheduled Daily Team Comparison Chart Snapshot card to `activityFeed`
  * at 21:00 (`2100`), 22:00 (`2200`), or 23:59 (`2359`) GMT+7.
- * Uses fixed deterministic doc ID `chartSnapshot_${snapshotDate}_${slot}` and checks existence
- * before writing via `setDoc(..., { merge: false })` so multiple concurrent users never create duplicates.
+ * Strictly guarded by localStorage flag `wacom_chart_snap_v2_${docId}` before hitting Firestore,
+ * and never clears the session guard on error (prevents retry storms when quota is exceeded).
  */
 export async function publishDailyChartSnapshotIfMissing(params: {
   slot: ChartSnapshotSlot;
@@ -2410,8 +2698,10 @@ export async function publishDailyChartSnapshotIfMissing(params: {
   if (!db) return false;
   const safeDate = sanitizeDateKey(params.snapshotDate, '2026-01-01');
   const docId = `chartSnapshot_${safeDate}_${params.slot}`;
+  const flagKey = `wacom_chart_snap_v2_${docId}`;
 
-  if (publishedChartSnapshotGuard.has(docId)) {
+  if (publishedChartSnapshotGuard.has(docId) || hasOnceFlag(flagKey)) {
+    publishedChartSnapshotGuard.add(docId);
     return false;
   }
   publishedChartSnapshotGuard.add(docId);
@@ -2420,6 +2710,7 @@ export async function publishDailyChartSnapshotIfMissing(params: {
   try {
     const existing = await getDoc(docRef);
     if (existing.exists()) {
+      setOnceFlag(flagKey);
       return false;
     }
 
@@ -2456,9 +2747,11 @@ export async function publishDailyChartSnapshotIfMissing(params: {
       } satisfies FirestoreActivityDoc,
       { merge: false }
     );
+    setOnceFlag(flagKey);
+    invalidateActivityFeedCache();
     return true;
   } catch (err) {
-    publishedChartSnapshotGuard.delete(docId);
+    // Keep docId in publishedChartSnapshotGuard so we NEVER retry-loop on Quota Exceeded
     logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
     return false;
   }

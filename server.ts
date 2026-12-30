@@ -320,16 +320,18 @@ async function createServer() {
       }
 
       const systemInstruction =
-        'Fast precision OCR for "The Walking Wacom" step challenge. Never merge clock or date digits into steps. Classify watch_photo vs app_screenshot, extract the exact daily step count integer, and verify visible date against TODAY or YESTERDAY. Output ONLY valid JSON.';
+        'Fast precision OCR for "The Walking Wacom" step challenge. Never merge clock or date digits into steps. Classify watch_photo vs app_screenshot, extract the exact daily step count integer, ALWAYS read the phone top Status Bar clock (screenshotTime in 24h HH:mm), and verify visible date label against TODAY or YESTERDAY. Output ONLY valid JSON.';
 
       const prompt = [
         `VALID DATES (${timezone}) — BOTH MATCH:`,
         `TODAY ("today"): ${todayDate} | ${dmy} | ${dm} | ${md} | ${todayDay}/${todayMonth} | ${todayMonth}/${todayDay} | Hôm nay | Today | 今日 | 今天 | ${todayDay} thg ${todayMonth} | ${viWeekdayFull} ${todayDay} | ${viWeekdayShort} ${todayDay} | ${viWeekdayAlt} | ${enWeekday} ${todayDay} | ${enMonth} ${todayDay} | ${todayDay}日 ${jaWeekday} | ${zhWeekday} ${todayDay}`,
         `YESTERDAY ("yesterday"): ${yesterdayDate} | ${ydmy} | ${ydm} | ${ymd} | ${yDay}/${yMonth} | ${yMonth}/${yDay} | Hôm qua | Yesterday | 昨日 | 昨天 | ${yDay} thg ${yMonth} | ${yViWeekdayFull} ${yDay} | ${yViWeekdayShort} ${yDay} | ${yViWeekdayAlt} | ${yEnWeekday} ${yDay} | ${yEnMonth} ${yDay} | ${yDay}日 ${yJaWeekday} | ${yZhWeekday} ${yDay}`,
         '',
-        'PHONE STATUS BAR CLOCK (screenshotTime):',
-        '- Look at the very top-left or top-right Status Bar of the phone screenshot (next to Wi-Fi/5G/battery icons) and read the exact clock time in 24-hour "HH:mm" format (e.g. "23:14", "09:21"; convert 12h AM/PM to 24h).',
-        '- Set screenshotTime to null if the status bar clock is cropped out, unreadable, or this is a watch_photo without a phone status bar.',
+        'PHONE STATUS BAR CLOCK (screenshotTime — CRITICAL, DO NOT MISS):',
+        '- Look at the VERY TOP EDGE (Status Bar) at the top-left or top-right corner of the phone screenshot (same row as signal bars, 5G/Wi-Fi, Dynamic Island/notch, battery icon).',
+        '- Read that exact system clock in 24-hour "HH:mm" format (e.g. "23:14", "08:05", "09:21"; convert 12h AM/PM to 24h, e.g. "11:14 PM" -> "23:14").',
+        '- STRICT RULE: NEVER confuse screenshotTime with chart X-axis hour ticks ("00", "06", "12", "18", "00:00", "06:00", "12:00", "18:00", "12 AM", "6 AM", "12 PM", "6 PM") along the step graph.',
+        '- Only return null if the phone status bar is completely cropped out or this is a physical watch_photo.',
         '',
         'WATCH PHOTO (deviceType="watch_photo") — including Garmin/smartwatch with custom photo or galaxy wallpaper:',
         '- Ignore giant digital clock at bottom/center (e.g. "21:04", "06:48", "19:14", stacked "20"/"47"); record in detectedClockTime ONLY, NEVER in steps.',
@@ -342,7 +344,7 @@ async function createServer() {
         '- 2-number stacked ring (e.g. 6.517 above 4.700): TOP bright number -> steps, bottom smaller goal -> appGoalSteps, "% mục tiêu" -> goalPercent.',
         '- Fraction (5.662/10.000): numerator BEFORE "/" -> steps, denominator -> appGoalSteps.',
         '- Apple Health: number under "TỔNG"/"TOTAL" -> steps; ignore "Điểm nổi bật"/"Highlights" averages & sub-sessions.',
-        '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k).',
+        '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k) and chart X-axis ticks (00, 06, 12, 18).',
         '',
         'DATE & dateLabel:',
         '- Never read "3.16 km" as date.',
@@ -376,16 +378,34 @@ async function createServer() {
             type: Type.STRING,
             enum: ['watch_photo', 'app_screenshot'],
           },
-          detectedClockTime: { type: Type.STRING },
-          screenshotTime: { type: Type.STRING, nullable: true },
+          detectedClockTime: {
+            type: Type.STRING,
+            description: 'Large watch-face clock for watch_photo, or empty string.',
+          },
+          screenshotTime: {
+            type: Type.STRING,
+            nullable: true,
+            description:
+              'Exact 24h phone Status Bar clock (HH:mm, e.g. "23:14", "08:05") at the very top-left or top-right corner of the screenshot next to Wi-Fi/5G/battery icons. NEVER read chart X-axis hour ticks (00, 06, 12, 18). Null only if status bar is absent/cropped or watch_photo.',
+          },
           dateLabel: {
             type: Type.STRING,
             enum: ['TODAY', 'YESTERDAY', 'SPECIFIC_DATE', 'UNKNOWN'],
+            description:
+              'TODAY if image literally displays "Hôm nay"/"Today"/"今日"/"今天"; YESTERDAY if "Hôm qua"/"Yesterday"; SPECIFIC_DATE if an explicit calendar date is shown; otherwise UNKNOWN.',
           },
-          specificDate: { type: Type.STRING, nullable: true },
+          specificDate: {
+            type: Type.STRING,
+            nullable: true,
+            description: 'Explicit calendar date string if dateLabel is SPECIFIC_DATE, otherwise null.',
+          },
           appGoalSteps: { type: Type.INTEGER, nullable: true },
           goalPercent: { type: Type.NUMBER, nullable: true },
-          steps: { type: Type.INTEGER, nullable: true },
+          steps: {
+            type: Type.INTEGER,
+            nullable: true,
+            description: 'Exact total daily step count integer (e.g. 19142).',
+          },
           detectedDateText: { type: Type.STRING },
           dateStatus: {
             type: Type.STRING,
@@ -402,6 +422,7 @@ async function createServer() {
           'detectedClockTime',
           'screenshotTime',
           'dateLabel',
+          'specificDate',
           'steps',
           'detectedDateText',
           'dateStatus',
@@ -459,7 +480,7 @@ async function createServer() {
               config: {
                 systemInstruction,
                 temperature: 0,
-                maxOutputTokens: 220,
+                maxOutputTokens: 260,
                 ...(attempt.model.startsWith('gemini-2.5-')
                   ? { thinkingConfig: { thinkingBudget: 0 } }
                   : {}),

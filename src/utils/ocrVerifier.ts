@@ -28,14 +28,27 @@ function getCurrentClockInTz(timezone: string): { hour: number; minute: number }
   return { hour: now.getHours(), minute: now.getMinutes() };
 }
 
-function parseClockMinutes(hhmm?: string | null): number | null {
-  if (!hhmm || typeof hhmm !== 'string') return null;
-  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+function parseClockTimeHHMM(raw?: string | null): { formatted: string; minutes: number } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!cleaned || cleaned === 'NULL' || cleaned === 'NONE' || cleaned === 'N/A') return null;
+  const m = /^(\d{1,2})[:h.](\d{2})(?:\s*(AM|PM|SA|CH))?$/i.exec(cleaned);
   if (!m) return null;
-  const h = Number(m[1]);
+  let h = Number(m[1]);
   const min = Number(m[2]);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
+  const meridiem = m[3]?.toUpperCase();
+  if (!Number.isFinite(h) || !Number.isFinite(min) || min < 0 || min > 59) return null;
+  if (meridiem) {
+    if (h < 1 || h > 12) return null;
+    if ((meridiem === 'PM' || meridiem === 'CH') && h < 12) h += 12;
+    if ((meridiem === 'AM' || meridiem === 'SA') && h === 12) h = 0;
+  } else if (h < 0 || h > 23) {
+    return null;
+  }
+  return {
+    formatted: `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
+    minutes: h * 60 + min,
+  };
 }
 
 interface GeminiFetchResult {
@@ -889,10 +902,8 @@ function parseGeminiOcrData(
       ? data.specificDate.trim()
       : null;
 
-  const screenshotTime =
-    typeof data.screenshotTime === 'string' && /^\d{1,2}:\d{2}$/.test(data.screenshotTime.trim())
-      ? data.screenshotTime.trim()
-      : null;
+  const parsedStatusBarClock = parseClockTimeHHMM(data.screenshotTime);
+  const screenshotTime = parsedStatusBarClock ? parsedStatusBarClock.formatted : null;
 
   let inferredYesterdayFromClock = Boolean(data.inferredYesterdayFromClock);
 
@@ -919,21 +930,30 @@ function parseGeminiOcrData(
     }
   }
 
-  // Client safety cross-check for Status Bar screenshotTime > uploadTime + 5 mins on "TODAY" screenshots
-  const imgMinutes = parseClockMinutes(screenshotTime);
+  // Client safety cross-check (Asia/Ho_Chi_Minh, active ALL day including after 09:00 AM):
+  // If screenshot says "TODAY" ("Hôm nay"/"Today") and Status Bar time > uploadTime + 5 mins,
+  // screenshot cannot come from the future -> strictly belongs to yesterdayDate!
   const normDate = stripDiacritics(detectedDateText).toLowerCase();
   const isRelativeToday =
     dateLabel === 'TODAY' ||
-    ((normDate.includes('hom nay') || normDate.includes('today')) && dateLabel !== 'SPECIFIC_DATE');
-  if (isRelativeToday && imgMinutes !== null) {
-    if (imgMinutes > uploadMinutes + 5) {
-      dateStatus = 'MATCH';
-      matchedDay = 'yesterday';
-      inferredYesterdayFromClock = true;
-    } else if (!inferredYesterdayFromClock) {
-      dateStatus = 'MATCH';
-      matchedDay = 'today';
-    }
+    ((normDate.includes('hom nay') ||
+      normDate.includes('today') ||
+      normDate.includes('今日') ||
+      normDate.includes('今天')) &&
+      dateLabel !== 'SPECIFIC_DATE');
+
+  const isYesterdayByTime = (() => {
+    if (!isRelativeToday || !parsedStatusBarClock) return false;
+    return parsedStatusBarClock.minutes > uploadMinutes + 5;
+  })();
+
+  if (isYesterdayByTime) {
+    dateStatus = 'MATCH';
+    matchedDay = 'yesterday';
+    inferredYesterdayFromClock = true;
+  } else if (isRelativeToday && parsedStatusBarClock && !inferredYesterdayFromClock) {
+    dateStatus = 'MATCH';
+    matchedDay = 'today';
   }
 
   const targetLogDate =
@@ -988,7 +1008,7 @@ async function executeVerificationFlow(params: {
   onStatusChange?: (statusText: string) => void;
 }): Promise<OcrVerificationResult> {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-  const uploadClock = getCurrentClockInTz(params.timezone);
+  const uploadClock = getCurrentClockInTz(params.timezone || 'Asia/Ho_Chi_Minh');
   const uploadMinutes = uploadClock.hour * 60 + uploadClock.minute;
 
   let lastErrorDetail = 'Lỗi mạng: Thiết bị đang ngoại tuyến';

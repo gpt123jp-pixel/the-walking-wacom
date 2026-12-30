@@ -21,11 +21,17 @@ interface VercelLikeResponse {
   setHeader?: (name: string, value: string) => void;
 }
 
+type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'UNKNOWN';
+
 interface OcrVerifyResponse {
   deviceType: 'watch_photo' | 'app_screenshot';
   steps: number | null;
   detectedDateText: string;
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  dateLabel?: OcrDateLabel;
+  specificDate?: string | null;
+  screenshotTime?: string | null;
+  inferredYesterdayFromClock?: boolean;
   targetLogDate?: string;
   matchedDay?: 'today' | 'yesterday';
   confidence: number;
@@ -34,6 +40,9 @@ interface OcrVerifyResponse {
 interface RawGeminiOcrPayload {
   deviceType?: 'watch_photo' | 'app_screenshot';
   detectedClockTime?: string;
+  screenshotTime?: string | null;
+  dateLabel?: OcrDateLabel;
+  specificDate?: string | null;
   appGoalSteps?: number | null;
   goalPercent?: number | null;
   steps?: number | null;
@@ -41,6 +50,49 @@ interface RawGeminiOcrPayload {
   dateStatus?: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
   matchedDay?: 'today' | 'yesterday' | 'other' | 'unknown';
   confidence?: number;
+}
+
+function parseClockTimeHHMM(raw: unknown): { formatted: string; minutes: number } | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!cleaned || cleaned === 'NULL' || cleaned === 'NONE' || cleaned === 'N/A') return null;
+  const m = /^(\d{1,2})[:h.](\d{2})(?:\s*(AM|PM|SA|CH))?$/i.exec(cleaned);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2]);
+  const meridiem = m[3]?.toUpperCase();
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) return null;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null;
+    if ((meridiem === 'PM' || meridiem === 'CH') && hour < 12) hour += 12;
+    if ((meridiem === 'AM' || meridiem === 'SA') && hour === 12) hour = 0;
+  } else if (hour < 0 || hour > 23) {
+    return null;
+  }
+  return {
+    formatted: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    minutes: hour * 60 + minute,
+  };
+}
+
+function getCurrentClockMinutesInTz(timezone: string): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone || 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    if (Number.isFinite(h) && Number.isFinite(m)) {
+      return h * 60 + m;
+    }
+  } catch {
+    // Fallback to Asia/Ho_Chi_Minh UTC+7
+  }
+  const nowUtc = new Date();
+  return ((nowUtc.getUTCHours() + 7) % 24) * 60 + nowUtc.getUTCMinutes();
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -156,6 +208,8 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const imageDataUrl = rawBody.imageDataUrl;
     const rawTodayDate = rawBody.todayDate;
     const rawTimezone = rawBody.timezone;
+    const rawUploadHour = rawBody.uploadHour;
+    const rawUploadMinute = rawBody.uploadMinute;
 
     if (typeof imageDataUrl !== 'string' || !imageDataUrl.startsWith('data:image/')) {
       res.status(400).json({ error: 'Invalid image payload', code: 'INVALID_PAYLOAD' });
@@ -200,6 +254,19 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       typeof rawTimezone === 'string' && rawTimezone.length <= 64
         ? rawTimezone
         : 'Asia/Ho_Chi_Minh';
+
+    const hasValidClientClock =
+      typeof rawUploadHour === 'number' &&
+      Number.isInteger(rawUploadHour) &&
+      rawUploadHour >= 0 &&
+      rawUploadHour <= 23 &&
+      typeof rawUploadMinute === 'number' &&
+      Number.isInteger(rawUploadMinute) &&
+      rawUploadMinute >= 0 &&
+      rawUploadMinute <= 59;
+    const uploadNowMinutes = hasValidClientClock
+      ? (rawUploadHour as number) * 60 + (rawUploadMinute as number)
+      : getCurrentClockMinutesInTz(timezone);
 
     const [yearStr, monthStr, dayStr] = todayDate.split('-');
     const todayYear = Number(yearStr);
@@ -260,12 +327,18 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const ymd = `${yMonthStr}/${yDayStr}`;
 
     const systemInstruction =
-      'Fast precision OCR for "The Walking Wacom" step challenge. Never merge clock or date digits into steps. Classify watch_photo vs app_screenshot, extract the exact daily step count integer, and verify visible date against TODAY or YESTERDAY. Output ONLY valid JSON.';
+      'Fast precision OCR for "The Walking Wacom" step challenge. Never merge clock or date digits into steps. Classify watch_photo vs app_screenshot, extract the exact daily step count integer, ALWAYS read the phone top Status Bar clock (screenshotTime in 24h HH:mm), and verify visible date label against TODAY or YESTERDAY. Output ONLY valid JSON.';
 
     const prompt = [
       `VALID DATES (${timezone}) — BOTH MATCH:`,
       `TODAY ("today"): ${todayDate} | ${dmy} | ${dm} | ${md} | ${todayDay}/${todayMonth} | ${todayMonth}/${todayDay} | Hôm nay | Today | 今日 | 今天 | ${todayDay} thg ${todayMonth} | ${viWeekdayFull} ${todayDay} | ${viWeekdayShort} ${todayDay} | ${viWeekdayAlt} | ${enWeekday} ${todayDay} | ${enMonth} ${todayDay} | ${todayDay}日 ${jaWeekday} | ${zhWeekday} ${todayDay}`,
       `YESTERDAY ("yesterday"): ${yesterdayDate} | ${ydmy} | ${ydm} | ${ymd} | ${yDay}/${yMonth} | ${yMonth}/${yDay} | Hôm qua | Yesterday | 昨日 | 昨天 | ${yDay} thg ${yMonth} | ${yViWeekdayFull} ${yDay} | ${yViWeekdayShort} ${yDay} | ${yViWeekdayAlt} | ${yEnWeekday} ${yDay} | ${yEnMonth} ${yDay} | ${yDay}日 ${yJaWeekday} | ${yZhWeekday} ${yDay}`,
+      '',
+      'PHONE STATUS BAR CLOCK (screenshotTime — CRITICAL, DO NOT MISS):',
+      '- Look at the VERY TOP EDGE (Status Bar) at the top-left or top-right corner of the phone screenshot (same row as signal bars, 5G/Wi-Fi, Dynamic Island/notch, battery icon).',
+      '- Read that exact system clock in 24-hour "HH:mm" format (e.g. "23:14", "08:05", "09:21"; convert 12h AM/PM to 24h, e.g. "11:14 PM" -> "23:14").',
+      '- STRICT RULE: NEVER confuse screenshotTime with chart X-axis hour ticks ("00", "06", "12", "18", "00:00", "06:00", "12:00", "18:00", "12 AM", "6 AM", "12 PM", "6 PM") along the step graph.',
+      '- Only return null if the phone status bar is completely cropped out or this is a physical watch_photo.',
       '',
       'WATCH PHOTO (deviceType="watch_photo") — including Garmin/smartwatch with custom photo or galaxy wallpaper:',
       '- Ignore giant digital clock at bottom/center (e.g. "21:04", "06:48", "19:14", stacked "20"/"47"); record in detectedClockTime ONLY, NEVER in steps.',
@@ -278,9 +351,15 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       '- 2-number stacked ring (e.g. 6.517 above 4.700): TOP bright number -> steps, bottom smaller goal -> appGoalSteps, "% mục tiêu" -> goalPercent.',
       '- Fraction (5.662/10.000): numerator BEFORE "/" -> steps, denominator -> appGoalSteps.',
       '- Apple Health: number under "TỔNG"/"TOTAL" -> steps; ignore "Điểm nổi bật"/"Highlights" averages & sub-sessions.',
-      '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k).',
+      '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k) and chart X-axis ticks (00, 06, 12, 18).',
       '',
-      'DATE: Never read "3.16 km" as date. TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
+      'DATE & dateLabel:',
+      '- Never read "3.16 km" as date.',
+      '- If image literally displays "Hôm nay"/"Today"/"今日"/"今天": dateLabel="TODAY", specificDate=null.',
+      '- If image literally displays "Hôm qua"/"Yesterday"/"昨日"/"昨天": dateLabel="YESTERDAY", specificDate=null.',
+      '- If image displays an explicit calendar date (e.g. "28/12", "Dec 28", "2026-12-28"): dateLabel="SPECIFIC_DATE", specificDate="<date string>".',
+      '- Otherwise: dateLabel="UNKNOWN", specificDate=null.',
+      '- TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
     ].join('\n');
 
     const responseSchema = {
@@ -290,10 +369,34 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
           type: Type.STRING,
           enum: ['watch_photo', 'app_screenshot'],
         },
-        detectedClockTime: { type: Type.STRING },
+        detectedClockTime: {
+          type: Type.STRING,
+          description: 'Large watch-face clock for watch_photo, or empty string.',
+        },
+        screenshotTime: {
+          type: Type.STRING,
+          nullable: true,
+          description:
+            'Exact 24h phone Status Bar clock (HH:mm, e.g. "23:14", "08:05") at the very top-left or top-right corner of the screenshot next to Wi-Fi/5G/battery icons. NEVER read chart X-axis hour ticks (00, 06, 12, 18). Null only if status bar is absent/cropped or watch_photo.',
+        },
+        dateLabel: {
+          type: Type.STRING,
+          enum: ['TODAY', 'YESTERDAY', 'SPECIFIC_DATE', 'UNKNOWN'],
+          description:
+            'TODAY if image literally displays "Hôm nay"/"Today"/"今日"/"今天"; YESTERDAY if "Hôm qua"/"Yesterday"; SPECIFIC_DATE if an explicit calendar date is shown; otherwise UNKNOWN.',
+        },
+        specificDate: {
+          type: Type.STRING,
+          nullable: true,
+          description: 'Explicit calendar date string if dateLabel is SPECIFIC_DATE, otherwise null.',
+        },
         appGoalSteps: { type: Type.INTEGER, nullable: true },
         goalPercent: { type: Type.NUMBER, nullable: true },
-        steps: { type: Type.INTEGER, nullable: true },
+        steps: {
+          type: Type.INTEGER,
+          nullable: true,
+          description: 'Exact total daily step count integer (e.g. 19142).',
+        },
         detectedDateText: { type: Type.STRING },
         dateStatus: {
           type: Type.STRING,
@@ -308,6 +411,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       required: [
         'deviceType',
         'detectedClockTime',
+        'screenshotTime',
+        'dateLabel',
+        'specificDate',
         'steps',
         'detectedDateText',
         'dateStatus',
@@ -365,7 +471,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
             config: {
               systemInstruction,
               temperature: 0,
-              maxOutputTokens: 150,
+              maxOutputTokens: 260,
               ...(attempt.model.startsWith('gemini-2.5-')
                 ? { thinkingConfig: { thinkingBudget: 0 } }
                 : {}),
@@ -471,14 +577,41 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     const detectedDateText =
       typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
+    const parsedStatusBarClock = parseClockTimeHHMM(parsed.screenshotTime);
+    const screenshotTime = parsedStatusBarClock ? parsedStatusBarClock.formatted : null;
+
+    let dateLabel: OcrDateLabel =
+      parsed.dateLabel === 'TODAY' ||
+      parsed.dateLabel === 'YESTERDAY' ||
+      parsed.dateLabel === 'SPECIFIC_DATE' ||
+      parsed.dateLabel === 'UNKNOWN'
+        ? parsed.dateLabel
+        : 'UNKNOWN';
+
+    const specificDate =
+      typeof parsed.specificDate === 'string' && parsed.specificDate.trim().length > 0
+        ? parsed.specificDate.trim().slice(0, 40)
+        : null;
+
+    let isRelativeTodayKeyword = false;
     if (detectedDateText) {
       const norm = detectedDateText.toLowerCase();
-      const matchesToday =
+      isRelativeTodayKeyword =
         norm.includes('hôm nay') ||
         norm.includes('hom nay') ||
         norm.includes('today') ||
         norm.includes('今日') ||
-        norm.includes('今天') ||
+        norm.includes('今天');
+
+      const isRelativeYesterdayKeyword =
+        norm.includes('hôm qua') ||
+        norm.includes('hom qua') ||
+        norm.includes('yesterday') ||
+        norm.includes('昨日') ||
+        norm.includes('昨天');
+
+      const matchesToday =
+        isRelativeTodayKeyword ||
         norm.includes(todayDate) ||
         norm.includes(`${todayDay}/${todayMonth}`) ||
         norm.includes(`${todayMonth}/${todayDay}`) ||
@@ -493,11 +626,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
 
       const matchesYesterday =
-        norm.includes('hôm qua') ||
-        norm.includes('hom qua') ||
-        norm.includes('yesterday') ||
-        norm.includes('昨日') ||
-        norm.includes('昨天') ||
+        isRelativeYesterdayKeyword ||
         norm.includes(yesterdayDate) ||
         norm.includes(`${yDay}/${yMonth}`) ||
         norm.includes(`${yMonth}/${yDay}`) ||
@@ -511,12 +640,35 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
           (norm.includes(String(yDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
         (norm.includes(yViWeekdayShort.toLowerCase()) && norm.includes(String(yDay)));
 
+      if (isRelativeTodayKeyword && dateLabel === 'UNKNOWN') {
+        dateLabel = 'TODAY';
+      } else if (isRelativeYesterdayKeyword && dateLabel === 'UNKNOWN') {
+        dateLabel = 'YESTERDAY';
+      }
+
       if (matchesToday) {
         validStatus = 'MATCH';
         matchedDay = 'today';
       } else if (matchesYesterday) {
         validStatus = 'MATCH';
         matchedDay = 'yesterday';
+      }
+    }
+
+    // Status Bar Clock Inference (Asia/Ho_Chi_Minh) — active ALL day (even after 09:00 AM):
+    // If screenshot displays "Hôm nay"/"Today" (dateLabel === 'TODAY') AND Status Bar clock
+    // is > uploadTime + 5 mins (e.g. 23:14 uploaded at 13:16), screenshot was taken yesterday!
+    let inferredYesterdayFromClock = false;
+    const isTodayRelativeScreenshot =
+      dateLabel === 'TODAY' || (isRelativeTodayKeyword && dateLabel !== 'SPECIFIC_DATE');
+    if (isTodayRelativeScreenshot && parsedStatusBarClock) {
+      if (parsedStatusBarClock.minutes > uploadNowMinutes + 5) {
+        validStatus = 'MATCH';
+        matchedDay = 'yesterday';
+        inferredYesterdayFromClock = true;
+      } else {
+        validStatus = 'MATCH';
+        matchedDay = 'today';
       }
     }
 
@@ -537,6 +689,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       steps: validSteps,
       detectedDateText,
       dateStatus: validStatus,
+      dateLabel,
+      specificDate,
+      screenshotTime,
+      inferredYesterdayFromClock,
       ...(targetLogDate ? { targetLogDate } : {}),
       ...(validStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
       confidence: validConfidence,

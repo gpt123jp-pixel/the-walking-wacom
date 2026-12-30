@@ -155,6 +155,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   const [pendingAiImageInfo, setPendingAiImageInfo] = useState<{
     sizeKB: number;
     width: number;
+    height: number;
   } | null>(null);
   const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -352,24 +353,50 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     if (isScanningAiRef.current) return;
     isScanningAiRef.current = true;
     setIsScanningOcr(true);
-    setOcrStatusText('Đang nén 768px & quét siêu tốc với Gemini AI Vision...');
+    setOcrStatusText('Đang nén 1024px HD & quét siêu tốc với Gemini AI Vision...');
     setOcrResult(null);
     setOcrDetectedSteps(null);
     setOcrFailedUnreadable(false);
     setAnomalyConfirmed(false);
     setStepsInput('');
     try {
-      const verification = await verifyStepScreenshot({
+      const rawVerification = await verifyStepScreenshot({
         imageDataUrl: aiImageDataUrl,
         todayDate: localTime.dateKey,
-        timezone: weather.timezone,
+        timezone: weather.timezone || 'Asia/Ho_Chi_Minh',
         onStatusChange: (msg) => setOcrStatusText(msg),
       });
+
+      // Client-side Asia/Ho_Chi_Minh safety comparison (active all day, including after 09:00 AM)
+      const isYesterdayByTime = (() => {
+        if (!rawVerification.screenshotTime) return false;
+        const isTodayLabel =
+          rawVerification.dateLabel === 'TODAY' ||
+          Boolean(rawVerification.inferredYesterdayFromClock);
+        if (!isTodayLabel) return false;
+        const [imgH, imgM] = rawVerification.screenshotTime.split(':').map(Number);
+        if (Number.isNaN(imgH) || Number.isNaN(imgM)) return false;
+        const imgMinutes = imgH * 60 + imgM;
+        const nowMinutes = localTime.hour * 60 + localTime.minute;
+        return imgMinutes > nowMinutes + 5;
+      })();
+
+      const verification: OcrVerificationResult = isYesterdayByTime
+        ? {
+            ...rawVerification,
+            dateStatus: 'MATCH',
+            matchedDay: 'yesterday',
+            targetLogDate: yesterdayDateKey,
+            inferredYesterdayFromClock: true,
+          }
+        : rawVerification;
+
       setOcrResult(verification);
-      // Auto-switch target day toggle when AI detects Today vs Yesterday on the photo (respect Final Day lock)
+      // Auto-switch target day toggle when AI detects Today vs Yesterday (including post-09:00 AM clock inference)
       if (
-        verification.dateStatus === 'MATCH' &&
-        verification.matchedDay === 'yesterday' &&
+        (isYesterdayByTime ||
+          verification.inferredYesterdayFromClock ||
+          (verification.dateStatus === 'MATCH' && verification.matchedDay === 'yesterday')) &&
         !backfillRule.isFinalEventDay
       ) {
         setSelectedLogDay('yesterday');
@@ -400,7 +427,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
     }
   };
 
-  // STEP 1: Resize via <canvas> to maxDimension 768px JPEG 0.78 (~75-100KB) for ultra-fast 4G/5G & Zalo upload
+  // STEP 1: Resize via <canvas> to maxHeight 1024px JPEG 0.82 (~60-95KB) so Status Bar clock (e.g. 23:14) stays sharp
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || isScanningAiRef.current || isCompressing) return;
@@ -419,6 +446,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
       setPendingAiImageInfo({
         sizeKB: preparedForAi.sizeKB,
         width: preparedForAi.width,
+        height: preparedForAi.height,
       });
       setIsCompressing(false);
 
@@ -994,7 +1022,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                   </span>
                   {pendingAiImageInfo ? (
                     <span className="font-mono tabular-nums text-brand-cyan">
-                      {pendingAiImageInfo.width}px HD · {pendingAiImageInfo.sizeKB} KB → Nén 600px khi lưu
+                      {pendingAiImageInfo.width}×{pendingAiImageInfo.height}px HD · {pendingAiImageInfo.sizeKB} KB → Nén 600px khi lưu
                     </span>
                   ) : proofSizeKB !== undefined ? (
                     <span className="font-mono tabular-nums text-brand-green">
@@ -1019,7 +1047,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                       <div className="px-3 py-2 bg-surface-sub border-b border-line flex items-center justify-between gap-2">
                         <span className="text-[11px] text-ink-muted font-mono tabular-nums truncate">
                           {pendingAiImageInfo
-                            ? `Ảnh AI sắc nét (${pendingAiImageInfo.width}px · ${pendingAiImageInfo.sizeKB} KB)`
+                            ? `Ảnh AI sắc nét (${pendingAiImageInfo.width}×${pendingAiImageInfo.height}px · ${pendingAiImageInfo.sizeKB} KB)`
                             : `${t.today.compressedInfo} · ${proofSizeKB ?? 55} KB`}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1063,7 +1091,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>
                           {ocrStatusText ||
-                            'Đang nén 768px & quét siêu tốc với Gemini AI Vision...'}
+                            'Đang nén 1024px HD & quét siêu tốc với Gemini AI Vision...'}
                         </span>
                       </div>
                     ) : ocrResult?.aiUnavailable ? (
@@ -1116,7 +1144,10 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                             <span>
                               {ocrResult.inferredYesterdayFromClock && ocrResult.screenshotTime ? (
                                 <>
-                                  ✅ AI Xác Thực: Ảnh chụp lúc {ocrResult.screenshotTime} tối qua • Tự động ghi nhận cho hôm qua ({yesterdayDisplayDM})
+                                  ✅ AI Xác Thực: Ảnh chụp lúc {ocrResult.screenshotTime} hôm qua • Đã chuyển về ngày {yesterdayDisplayDM}
+                                  {isTeamBattleLive && !backfillRule.allowYesterdayForEvent && !backfillRule.isFinalEventDay
+                                    ? ' • Đã qua hạn chốt sổ đội 09:00 AM (vẫn lưu lịch sử cá nhân)'
+                                    : ''}
                                 </>
                               ) : ocrResult.matchedDay === 'yesterday' ? (
                                 <>

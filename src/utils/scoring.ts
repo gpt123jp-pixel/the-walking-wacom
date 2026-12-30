@@ -882,9 +882,9 @@ export function compressProofOrMomentFile(
 }
 
 /**
- * Step 1 (AI Vision OCR input): Resize via <canvas> to maxDimension = 768px,
- * image/jpeg quality 0.78 (~75KB - 100KB) for ultra-fast 4G/5G & Zalo WebView uploads
- * while keeping watch-face digits & footprint icons razor-sharp.
+ * Step 1 (AI Vision OCR input): Resize via <canvas> to maxHeight = 1024px (maxWidth = 1024px for landscape),
+ * image/jpeg quality 0.82 (~60KB - 95KB on portrait iPhone screenshots) so top-left/top-right Status Bar
+ * clock digits (e.g. "23:14") and watch-face icons stay razor-sharp for Gemini Vision OCR.
  */
 export function compressForAiVision(
   file: File
@@ -896,9 +896,13 @@ export function compressForAiVision(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const maxDimension = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
-        const longestSide = Math.max(img.width, img.height);
-        const scale = longestSide > maxDimension ? maxDimension / longestSide : 1;
+        const maxHeight = IMAGE_PIPELINE_LIMITS.aiVisionMaxHeightPx;
+        const maxWidth = IMAGE_PIPELINE_LIMITS.aiVisionMaxWidthPx;
+        const scale = Math.min(
+          1,
+          img.height > maxHeight ? maxHeight / img.height : 1,
+          img.width > maxWidth ? maxWidth / img.width : 1
+        );
         const targetW = Math.max(1, Math.round(img.width * scale));
         const targetH = Math.max(1, Math.round(img.height * scale));
 
@@ -912,6 +916,8 @@ export function compressForAiVision(
             return;
           }
 
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.fillStyle = '#0F1115';
           ctx.fillRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);

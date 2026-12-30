@@ -35,6 +35,7 @@ import {
   MomentPost,
   MonthlyHistoryEntry,
   OcrDateStatus,
+  OfficialRecapTeamRow,
   ReactionEmojiKey,
   SpecialEvent,
   SquadId,
@@ -51,8 +52,11 @@ import {
   VALID_WACOM_CHART_HEXES,
 } from '../config/gameRules';
 import {
+  BAC_NINH_TIMEZONE,
   calculateTodayTarget,
   getISOWeekInfo,
+  getLocalTimeInfo,
+  getPreviousDateKey,
   TIER_CONFIGS,
 } from '../utils/scoring';
 import { db, logFirestoreError, OperationType } from './firebase';
@@ -62,6 +66,7 @@ import {
   clearLocalCacheByPrefix,
   hasOnceFlag,
   readLocalCache,
+  readStaleLocalCache,
   removeLocalCache,
   setOnceFlag,
   writeLocalCache,
@@ -202,6 +207,12 @@ export interface FirestoreActivityDoc {
   snapshotSlot?: ChartSnapshotSlot;
   snapshotDate?: string;
   snapshotBars?: ChartSnapshotBar[];
+  officialRecapKind?: 'public' | 'team';
+  recapTeamId?: string;
+  recapTeamName?: string;
+  recapTeamColor?: string;
+  recapHasBottomUp?: boolean;
+  recapTeamRows?: OfficialRecapTeamRow[];
   missingMemberNames?: string[];
   passedCount?: number;
   totalCount?: number;
@@ -531,6 +542,16 @@ export function mapFirestoreActivityToEvent(id: string, data: FirestoreActivityD
     snapshotSlot: data.snapshotSlot,
     snapshotDate: data.snapshotDate,
     snapshotBars: Array.isArray(data.snapshotBars) ? data.snapshotBars : undefined,
+    officialRecapKind:
+      data.officialRecapKind === 'public' || data.officialRecapKind === 'team'
+        ? data.officialRecapKind
+        : undefined,
+    recapTeamId: typeof data.recapTeamId === 'string' ? data.recapTeamId : undefined,
+    recapTeamName: typeof data.recapTeamName === 'string' ? data.recapTeamName : undefined,
+    recapTeamColor: typeof data.recapTeamColor === 'string' ? data.recapTeamColor : undefined,
+    recapHasBottomUp:
+      typeof data.recapHasBottomUp === 'boolean' ? data.recapHasBottomUp : undefined,
+    recapTeamRows: Array.isArray(data.recapTeamRows) ? data.recapTeamRows : undefined,
     missingMemberNames: Array.isArray(data.missingMemberNames)
       ? data.missingMemberNames
       : undefined,
@@ -580,6 +601,69 @@ export function invalidateMomentsCache(): void {
 export function invalidateSpecialEventsCache(): void {
   specialEventsMemoryCache = null;
   removeLocalCache(CACHE_KEYS.SPECIAL_EVENTS);
+}
+
+/**
+ * Synchronous Stale-While-Revalidate cache readers for 0ms instant app startup (zero loading screen).
+ */
+export function readCachedUsersSync(): CachedUserRow[] | null {
+  if (usersMemoryCache?.data?.length) return usersMemoryCache.data;
+  const stale = readStaleLocalCache<CachedUserRow[]>(CACHE_KEYS.USERS);
+  return stale && Array.isArray(stale.data) && stale.data.length > 0 ? stale.data : null;
+}
+
+export function readCachedActivityFeedSync(): ActivityEvent[] | null {
+  if (activityFeedMemoryCache?.data) return activityFeedMemoryCache.data;
+  const stale = readStaleLocalCache<ActivityEvent[]>(CACHE_KEYS.ACTIVITY_FEED);
+  return stale && Array.isArray(stale.data) ? stale.data : null;
+}
+
+/**
+ * Strip heavy Base64 proof images from a dailyLog object before storing in ranking/chart state.
+ */
+export function stripDailyLogProofImage(log: FirestoreDailyLogDoc): FirestoreDailyLogDoc {
+  if (!log.proofImageUrl) return log;
+  return { ...log, proofImageUrl: '' };
+}
+
+/**
+ * Read cached immutable closed-day logs (`date < yesterdayDate`) synchronously for instant chart render.
+ */
+export function readCachedClosedBattleLogsSync(
+  startDate: string,
+  endDate: string,
+  todayDateKey: string
+): FirestoreDailyLogDoc[] | null {
+  const start = sanitizeDateKey(startDate, '2026-01-01');
+  const end = sanitizeDateKey(endDate, '2026-12-31');
+  const yesterday = getPreviousDateKey(sanitizeDateKey(todayDateKey, start));
+  const dayBeforeYesterday = getPreviousDateKey(yesterday);
+  const closedEnd = end < dayBeforeYesterday ? end : dayBeforeYesterday;
+  if (start > closedEnd) return null;
+  const closedKey = `${CACHE_KEYS.CLOSED_LOGS_PREFIX}${start}..${closedEnd}`;
+  const stale = readStaleLocalCache<FirestoreDailyLogDoc[]>(closedKey);
+  return stale && Array.isArray(stale.data) && stale.data.length > 0 ? stale.data : null;
+}
+
+/**
+ * On-demand single-document proof image loader (called ONLY when user clicks "Xem ảnh Evidence"
+ * on a historical day whose Base64 image was stripped from cache to keep memory & localStorage light).
+ */
+export async function fetchSingleDailyLogProofImage(
+  userId: string,
+  logDate: string
+): Promise<string | null> {
+  if (!db || !userId || !DATE_KEY_RE.test(logDate)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'dailyLogs', `${userId}_${logDate}`));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<FirestoreDailyLogDoc>;
+    return typeof data.proofImageUrl === 'string' && data.proofImageUrl.length > 0
+      ? data.proofImageUrl
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1049,6 +1133,7 @@ function stripProofImagesForStorage(logs: FirestoreDailyLogDoc[]): FirestoreDail
 export function invalidateFirestoreReadCaches(userId?: string): void {
   rangeLogsCache.clear();
   clearLocalCacheByPrefix(CACHE_KEYS.RANGE_LOGS_PREFIX);
+  clearLocalCacheByPrefix(CACHE_KEYS.CLOSED_LOGS_PREFIX);
   invalidateUsersCache();
   if (!userId) {
     memberHistoryCache.clear();
@@ -1565,23 +1650,25 @@ export async function submitFreezeRequestInFirestore(params: {
       const merged = Array.from(
         new Set([...(params.member.frozenDates || []), ...validDates])
       ).sort();
-      await setDoc(
-        doc(db, 'users', params.member.id),
-        {
-          frozenDates: merged,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      await addDoc(collection(db, 'activityFeed'), {
-        userId: params.member.id,
-        userName: params.member.name,
-        eventType: 'freeze_active',
-        message: `${params.member.name} bật chế độ Đóng băng ❄️ (${safeStartDate}${
-          safeEndDate !== safeStartDate ? ` → ${safeEndDate}` : ''
-        }): ${safeReason}`,
-        createdAt: serverTimestamp(),
-      } satisfies FirestoreActivityDoc);
+      await Promise.all([
+        setDoc(
+          doc(db, 'users', params.member.id),
+          {
+            frozenDates: merged,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        addDoc(collection(db, 'activityFeed'), {
+          userId: params.member.id,
+          userName: params.member.name,
+          eventType: 'freeze_active',
+          message: `${params.member.name} bật chế độ Đóng băng ❄️ (${safeStartDate}${
+            safeEndDate !== safeStartDate ? ` → ${safeEndDate}` : ''
+          }): ${safeReason}`,
+          createdAt: serverTimestamp(),
+        } satisfies FirestoreActivityDoc),
+      ]);
       invalidateFirestoreReadCaches(params.member.id);
       return { autoApproved: true, updatedFrozenDates: merged };
     } else {
@@ -1846,22 +1933,27 @@ export async function submitStepsToFirestore(params: {
       updatedAt: serverTimestamp(),
     };
 
-    // WRITE 1: dailyLogs/{userId}_{logDate}
-    await setDoc(logRef, logPayload, { merge: true });
-
-    // WRITE 2: users/{userId} (prefer updateDoc; fallback setDoc merge only if doc does not exist yet)
-    try {
-      await updateDoc(userRef, userUpdatePayload);
-    } catch (updateErr) {
-      const code = String((updateErr as { code?: string })?.code || '');
-      if (code.includes('not-found')) {
-        await setDoc(userRef, userUpdatePayload, { merge: true });
-      } else {
+    // Run WRITE 1 (`dailyLogs`) & WRITE 2 (`users`) in parallel to halve submission latency
+    await Promise.all([
+      setDoc(logRef, logPayload, { merge: true }),
+      updateDoc(userRef, userUpdatePayload).catch((updateErr) => {
+        const code = String((updateErr as { code?: string })?.code || '');
+        if (code.includes('not-found')) {
+          return setDoc(userRef, userUpdatePayload, { merge: true });
+        }
         throw updateErr;
-      }
-    }
+      }),
+    ]);
 
-    invalidateFirestoreReadCaches(member.id);
+    // Preserve immutable closed-day cache (< yesterday) on normal today/yesterday submissions
+    rangeLogsCache.clear();
+    clearLocalCacheByPrefix(CACHE_KEYS.RANGE_LOGS_PREFIX);
+    invalidateUsersCache();
+    const memberPrefix = `${member.id}|`;
+    for (const key of memberHistoryCache.keys()) {
+      if (key.startsWith(memberPrefix)) memberHistoryCache.delete(key);
+    }
+    clearLocalCacheByPrefix(`${CACHE_KEYS.MEMBER_HISTORY_PREFIX}${member.id}|`);
     return {
       ptsDelta,
       penaltyRefundPts,
@@ -1888,41 +1980,42 @@ export async function createMomentInFirestore(params: {
   locationText: string;
   stepsTag: number;
   totalPtsAfter: number;
-}): Promise<void> {
-  if (!db) return;
+}): Promise<string> {
+  if (!db) return '';
   const safeStepsTag = sanitizeBoundedInt(params.stepsTag, 0, MAX_DAILY_STEPS, 0);
   const safeImageSizeKB = sanitizeBoundedInt(params.imageSizeKB ?? 0, 0, 5000, 0);
   const safeTotalPtsAfter = sanitizeBoundedInt(params.totalPtsAfter, 0, 10_000_000, 0);
   const safeCaption = params.caption.trim().slice(0, 500);
   const safeLocation = params.locationText.trim().slice(0, 120);
   try {
-    await addDoc(collection(db, 'moments'), {
-      userId: params.member.id,
-      userName: params.member.name,
-      userAvatar: params.member.avatarUrl || '',
-      caption: safeCaption,
-      imageUrl: params.imageUrl,
-      imageSizeKB: safeImageSizeKB,
-      locationText: safeLocation,
-      stepsTag: safeStepsTag,
-      likesCount: 1,
-      likedBy: [params.member.id],
-      createdAt: serverTimestamp(),
-    } satisfies FirestoreMomentDoc);
-
-    await saveUserProfileToFirestore(params.member.id, params.member, safeTotalPtsAfter);
-
-    await addDoc(collection(db, 'activityFeed'), {
-      userId: params.member.id,
-      userName: params.member.name,
-      eventType: 'moment_post',
-      message: `${params.member.name} shared a trail moment at ${safeLocation}`,
-      steps: safeStepsTag,
-      imageUrl: params.imageUrl,
-      createdAt: serverTimestamp(),
-    } satisfies FirestoreActivityDoc);
+    const [momentDocRef] = await Promise.all([
+      addDoc(collection(db, 'moments'), {
+        userId: params.member.id,
+        userName: params.member.name,
+        userAvatar: params.member.avatarUrl || '',
+        caption: safeCaption,
+        imageUrl: params.imageUrl,
+        imageSizeKB: safeImageSizeKB,
+        locationText: safeLocation,
+        stepsTag: safeStepsTag,
+        likesCount: 1,
+        likedBy: [params.member.id],
+        createdAt: serverTimestamp(),
+      } satisfies FirestoreMomentDoc),
+      saveUserProfileToFirestore(params.member.id, params.member, safeTotalPtsAfter),
+      addDoc(collection(db, 'activityFeed'), {
+        userId: params.member.id,
+        userName: params.member.name,
+        eventType: 'moment_post',
+        message: `${params.member.name} shared a trail moment at ${safeLocation}`,
+        steps: safeStepsTag,
+        imageUrl: params.imageUrl,
+        createdAt: serverTimestamp(),
+      } satisfies FirestoreActivityDoc),
+    ]);
     invalidateMomentsCache();
     invalidateActivityFeedCache();
+    return momentDocRef.id;
   } catch (err) {
     logFirestoreError(err, OperationType.CREATE, 'moments');
     throw err;
@@ -1930,7 +2023,7 @@ export async function createMomentInFirestore(params: {
 }
 
 /**
- * Toggle like on a moment in Firestore atomically
+ * Toggle like on a moment in Firestore atomically (parallel writes via Promise.all)
  */
 export async function toggleMomentLikeInFirestore(params: {
   momentId: string;
@@ -1940,18 +2033,20 @@ export async function toggleMomentLikeInFirestore(params: {
 }): Promise<void> {
   if (!db) return;
   try {
-    await updateDoc(doc(db, 'moments', params.momentId), {
-      likedBy: params.alreadyLiked ? arrayRemove(params.actorId) : arrayUnion(params.actorId),
-      likesCount: increment(params.alreadyLiked ? -1 : 1),
-    });
-    await setDoc(
-      doc(db, 'users', params.authorId),
-      {
-        momentsLikesReceived: increment(params.alreadyLiked ? -1 : 1),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    await Promise.all([
+      updateDoc(doc(db, 'moments', params.momentId), {
+        likedBy: params.alreadyLiked ? arrayRemove(params.actorId) : arrayUnion(params.actorId),
+        likesCount: increment(params.alreadyLiked ? -1 : 1),
+      }),
+      setDoc(
+        doc(db, 'users', params.authorId),
+        {
+          momentsLikesReceived: increment(params.alreadyLiked ? -1 : 1),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+    ]);
     invalidateMomentsCache();
   } catch (err) {
     logFirestoreError(err, OperationType.UPDATE, `moments/${params.momentId}`);
@@ -2292,14 +2387,19 @@ export async function deleteMembersWithLogsInFirestore(
   if (!db || userIds.length === 0) return { deletedUsers: 0, deletedLogs: 0 };
   const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
   try {
-    const ops: BatchOp[] = [];
-    let deletedLogs = 0;
+    const ops: BatchOp[] = uniqueIds.map((uid) => ({
+      type: 'delete',
+      ref: doc(db!, 'users', uid),
+    }));
 
-    for (const uid of uniqueIds) {
-      ops.push({ type: 'delete', ref: doc(db, 'users', uid) });
-      const logsSnap = await getDocs(
-        query(collection(db, 'dailyLogs'), where('userId', '==', uid))
-      );
+    const logSnaps = await Promise.all(
+      uniqueIds.map((uid) =>
+        getDocs(query(collection(db!, 'dailyLogs'), where('userId', '==', uid)))
+      )
+    );
+
+    let deletedLogs = 0;
+    for (const logsSnap of logSnaps) {
       deletedLogs += logsSnap.size;
       logsSnap.docs.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
     }
@@ -2341,19 +2441,31 @@ export async function updateUserChartColorInFirestore(
 
 /**
  * On-demand multi-day `dailyLogs` loader across all team members for a date range [startDate, endDate] (YYYY-MM-DD).
- * Uses 10-minute memory + localStorage cache (stripping heavy proof images before persisting to localStorage).
+ * - Always strips heavy Base64 `proofImageUrl` from in-memory rows (`stripProofImages` defaults to `true`)
+ *   so rankings, leaderboards, and charts never retain multi-10KB Base64 strings in RAM.
+ * - Splits finalized historical days (`logDate < yesterdayDate`) into a 24-hour localStorage cache,
+ *   fetching ONLY recent open days (`>= yesterdayDate`) from Firestore once closed days are cached!
  */
 export async function fetchTeamDailyLogsForRange(params: {
   startDate: string;
   endDate: string;
+  todayDateKey?: string;
   maxDocs?: number;
   forceRefresh?: boolean;
+  stripProofImages?: boolean;
 }): Promise<FirestoreDailyLogDoc[]> {
   if (!db) return [];
   const start = sanitizeDateKey(params.startDate, '2026-01-01');
   const end = sanitizeDateKey(params.endDate, '2026-12-31');
+  const todayKey = sanitizeDateKey(
+    params.todayDateKey || getLocalTimeInfo(BAC_NINH_TIMEZONE).dateKey,
+    end
+  );
+  const yesterdayKey = getPreviousDateKey(todayKey);
+  const dayBeforeYesterday = getPreviousDateKey(yesterdayKey);
+  const stripProof = params.stripProofImages !== false;
   const docLimit = params.maxDocs ?? 1500;
-  const cacheKey = `${start}..${end}|${docLimit}`;
+  const cacheKey = `${start}..${end}|${docLimit}|${stripProof ? 'lite' : 'full'}`;
   const storageKey = `${CACHE_KEYS.RANGE_LOGS_PREFIX}${cacheKey}`;
   const now = Date.now();
 
@@ -2364,8 +2476,9 @@ export async function fetchTeamDailyLogsForRange(params: {
     }
     const stored = readLocalCache<FirestoreDailyLogDoc[]>(storageKey);
     if (stored) {
-      rangeLogsCache.set(cacheKey, { expiresAt: now + READ_CACHE_TTL_MS, data: stored });
-      return stored;
+      const normalized = stripProof ? stripProofImagesForStorage(stored) : stored;
+      rangeLogsCache.set(cacheKey, { expiresAt: now + READ_CACHE_TTL_MS, data: normalized });
+      return normalized;
     }
   }
 
@@ -2374,16 +2487,79 @@ export async function fetchTeamDailyLogsForRange(params: {
     return existing;
   }
 
+  const closedEnd = end < dayBeforeYesterday ? end : dayBeforeYesterday;
+  const hasClosedWindow = start <= closedEnd;
+  const openStart = start > yesterdayKey ? start : yesterdayKey;
+  const hasOpenWindow = openStart <= end;
+  const closedStorageKey = hasClosedWindow
+    ? `${CACHE_KEYS.CLOSED_LOGS_PREFIX}${start}..${closedEnd}`
+    : null;
+
+  const mergeByKey = (
+    closedRows: FirestoreDailyLogDoc[],
+    openRows: FirestoreDailyLogDoc[]
+  ): FirestoreDailyLogDoc[] => {
+    const byId = new Map<string, FirestoreDailyLogDoc>();
+    for (const r of closedRows) {
+      if (r.userId && r.logDate) byId.set(`${r.userId}_${r.logDate}`, r);
+    }
+    for (const r of openRows) {
+      if (r.userId && r.logDate) byId.set(`${r.userId}_${r.logDate}`, r);
+    }
+    return Array.from(byId.values());
+  };
+
   const runFetch = (async (): Promise<FirestoreDailyLogDoc[]> => {
     try {
-      const q = query(
-        collection(db, 'dailyLogs'),
-        where('logDate', '>=', start),
-        where('logDate', '<=', end),
-        limit(docLimit)
-      );
-      const snap = await getDocs(q);
-      const rows = snap.docs.map((d) => d.data() as FirestoreDailyLogDoc);
+      const cachedClosed =
+        !params.forceRefresh && stripProof && closedStorageKey
+          ? readLocalCache<FirestoreDailyLogDoc[]>(closedStorageKey)
+          : null;
+
+      let rows: FirestoreDailyLogDoc[];
+
+      if (cachedClosed) {
+        // Closed historical days (< yesterday) served in 0ms from 24h localStorage cache!
+        // Fetch ONLY recent open days (yesterday + today) from Firestore (~40 docs max).
+        if (!hasOpenWindow) {
+          rows = cachedClosed;
+        } else {
+          const openQ = query(
+            collection(db, 'dailyLogs'),
+            where('logDate', '>=', openStart),
+            where('logDate', '<=', end),
+            limit(Math.min(docLimit, 180))
+          );
+          const openSnap = await getDocs(openQ);
+          const openRows = openSnap.docs.map((d) => {
+            const raw = d.data() as FirestoreDailyLogDoc;
+            return stripProof ? stripDailyLogProofImage(raw) : raw;
+          });
+          rows = mergeByKey(cachedClosed, openRows);
+        }
+      } else {
+        // First fetch for this range (or explicit forceRefresh): fetch full range once,
+        // then split & persist finalized closed days (< yesterday) for 24 hours!
+        const q = query(
+          collection(db, 'dailyLogs'),
+          where('logDate', '>=', start),
+          where('logDate', '<=', end),
+          limit(docLimit)
+        );
+        const snap = await getDocs(q);
+        rows = snap.docs.map((d) => {
+          const raw = d.data() as FirestoreDailyLogDoc;
+          return stripProof ? stripDailyLogProofImage(raw) : raw;
+        });
+
+        if (closedStorageKey) {
+          const closedRows = stripProofImagesForStorage(
+            rows.filter((r) => r.logDate && r.logDate <= closedEnd)
+          );
+          writeLocalCache(closedStorageKey, closedRows, CACHE_TTL_MS.CLOSED_LOGS);
+        }
+      }
+
       rangeLogsCache.set(cacheKey, { expiresAt: Date.now() + READ_CACHE_TTL_MS, data: rows });
       pruneCacheIfNeeded(rangeLogsCache);
       writeLocalCache(storageKey, stripProofImagesForStorage(rows), READ_CACHE_TTL_MS);

@@ -135,6 +135,8 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
                   <img
                     src="/icon-192.png"
                     alt="The Walking Wacom Icon"
+                    loading="lazy"
+                    decoding="async"
                     className="w-12 h-12 rounded-xl border border-line"
                   />
                   <div>

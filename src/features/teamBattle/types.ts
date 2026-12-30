@@ -110,10 +110,18 @@ export interface BattleTeamStanding {
   /** Total daily rank points = dayMainPoints + dayBottomUpPoints */
   dayRankPoints: number;
   cumulativeEffectiveSteps: number;
+  /** Official locked season Main points (only dates <= lockedDateKey after 09:00 AM) */
   cumulativeMainPoints: number;
+  /** Official locked season Bottom-Up points (only dates <= lockedDateKey after 09:00 AM) */
   cumulativeBottomUpPoints: number;
-  /** Total cumulative points = cumulativeMainPoints + cumulativeBottomUpPoints */
+  /** Official locked season total points (NEVER includes provisional todayPoints) */
   cumulativeRankPoints: number;
+  /** Real-time provisional Main points for todayDateKey */
+  todayMainPoints: number;
+  /** Real-time provisional Bottom-Up points for todayDateKey */
+  todayBottomUpPoints: number;
+  /** Real-time provisional total points for todayDateKey (separate from cumulativeRankPoints) */
+  todayRankPoints: number;
   /** Ordered bottom-to-top (index 0 = highest contributor at bar bottom) */
   membersDescending: BattleMemberScore[];
   memberCount: number;
@@ -139,6 +147,9 @@ export interface BattleMaskedTeamStanding {
   cumulativeMainPoints: number;
   cumulativeBottomUpPoints: number;
   cumulativeRankPoints: number;
+  todayMainPoints: number;
+  todayBottomUpPoints: number;
+  todayRankPoints: number;
   members: BattleMaskedMemberScore[];
   memberCount: number;
   activeCount: number | null;
@@ -274,6 +285,8 @@ export interface BattleSeasonSummary {
   stageLabel: string;
   startDate: string;
   endDate: string;
+  /** Latest officially locked date (<= yesterday after 09:00 AM GMT+7, or null if Day 1 not yet locked) */
+  lockedDateKey: string | null;
   standings: BattleTeamStanding[];
   goldenBoot: BattleAwardWinner | null;
   backboneAwards: BattleAwardWinner[];

@@ -60,8 +60,14 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
   onShare,
   onOpenBattleTab,
 }) => {
-  const activeStage = resolveActiveBattleStage(config, todayDateKey);
-  const stageBounds = getStageDateBounds(config, activeStage);
+  const activeStage = useMemo(
+    () => resolveActiveBattleStage(config, todayDateKey),
+    [config, todayDateKey]
+  );
+  const stageBounds = useMemo(
+    () => getStageDateBounds(config, activeStage),
+    [config, activeStage]
+  );
 
   const [adminSelectedTeamId, setAdminSelectedTeamId] = useState<string>('');
   const memberById = useMemo(
@@ -199,10 +205,10 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
               <span>👟 Chiếc Giày Vàng Wacom</span>
             </div>
             <div className="text-sm font-semibold text-ink">
-              Giải Đặc Biệt — Top #1 Toàn Giải
+              Giải Đặc Biệt — Top #1 Đội Vô Địch
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Cá nhân có tổng bước quy đổi tích lũy cao nhất toàn giải (trần 15.000 bước quy đổi/ngày).
+              Người bước nhiều nhất thuộc Đội Vô Địch (Wacom chân dẻo), tính theo bước quy đổi trần 15.000/ngày (Tie-Breaker: Tổng bước thô không trần).
             </p>
           </div>
 
@@ -215,7 +221,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
               Giải 1–2–3 &amp; Giải 4 Nữ Xuất Sắc
             </div>
             <p className="text-xs text-ink-muted leading-relaxed">
-              Top #2–#4 toàn giải nhận Sống Lưng Vàng–Bạc–Đồng Wacom; nữ VĐV cao điểm nhất ngoài Top 4 nhận Giải 4 Nữ Runner Xuất Sắc Wacom.
+              Top 3 cá nhân xuất sắc nhất toàn giải (trừ người đạt Chiếc Giày Vàng) nhận Sống Lưng Vàng–Bạc–Đồng; nữ VĐV cao điểm nhất ngoài 4 giải trên nhận Giải 4.
             </p>
           </div>
         </div>
@@ -388,7 +394,7 @@ export const FeedBattleHighlights: React.FC<FeedBattleHighlightsProps> = React.m
                 <div className="text-[11px] text-ink-muted mt-0.5">
                   {seasonSummary.stage === 'demo'
                     ? 'GĐ Demo (4 đội): Top 1 mỗi đội Hạng 2, 3, 4 xếp hạng cá nhân'
-                    : 'GĐ Main Event (3 đội): Top 3 toàn giải còn lại (trừ Chiếc giày vàng Wacom)'}
+                    : 'Top 3 cá nhân xuất sắc nhất toàn giải (trừ người đạt Chiếc Giày Vàng)'}
                 </div>
               </div>
               <div className="space-y-1.5">

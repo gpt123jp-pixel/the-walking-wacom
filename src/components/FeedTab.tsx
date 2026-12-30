@@ -55,6 +55,7 @@ import { UserAvatar } from './UserAvatar';
 import { ResilientImage } from './WacomLogo';
 import { FeedBattleHighlights } from '../features/teamBattle/FeedBattleHighlights';
 import {
+  formatCompactBattleSteps,
   isFogUnlockedForDate,
   isPureSystemAdmin,
   resolveActiveBattleStage,
@@ -191,9 +192,19 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     return new Set(viewerBattleTeam.resolvedMembers.map((m) => m.name.trim().toLowerCase()));
   }, [viewerBattleTeam]);
 
-  // Scope 23:59 Team Battle internal nightly snapshot cards strictly to viewer's own team (unless pure system Admin or public unlock day)
+  // Scope internal team snapshot cards (09:00 officialRecap_*_team_* & 23:59 tb_nightly_*) strictly to viewer's own team or pure system Admin
   const visibleActivities = useMemo(() => {
     return activities.filter((act) => {
+      const isOfficialTeamRecap =
+        act.officialRecapKind === 'team' ||
+        (act.id.startsWith('officialRecap_') && act.id.includes('_team_'));
+      if (isOfficialTeamRecap) {
+        if (isAdminFogBypass) return true;
+        if (!viewerBattleTeamId) return false;
+        const targetId = act.recapTeamId || act.targetMemberId;
+        return targetId === viewerBattleTeamId || act.id.endsWith(`_${viewerBattleTeamId}`);
+      }
+
       if (!act.id.startsWith('tb_nightly_')) return true;
       if (!isBattleLive || isAdminFogBypass) return true;
       if (teamBattle && activeBattleStage) {
@@ -279,6 +290,8 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     fetchTeamDailyLogsForRange({
       startDate: activeRangeMeta.startDate,
       endDate: activeRangeMeta.endDate,
+      todayDateKey,
+      stripProofImages: true,
       maxDocs: teamTimeframe === 'year' ? 2000 : 1200,
     })
       .then((logs) => {
@@ -294,7 +307,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [isGroupChartLockedByFog, teamTimeframe, activeRangeMeta]);
+  }, [isGroupChartLockedByFog, teamTimeframe, activeRangeMeta, todayDateKey]);
 
   const handleStepTeamRange = (delta: -1 | 1) => {
     setPinnedBarId(null);
@@ -1546,33 +1559,12 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
 
           <div className="divide-y divide-line">
             {visibleActivities.slice(0, 18).map((act) => {
-              // Part 7: Automated 21:00, 22:00 & 23:59 Daily Team Comparison Chart Snapshot Card
+              // Part 7: 09:00 AM Official Daily Recap Cards + 21:00 / 22:00 / 23:59 Step Ranking Chart Cards
               if (act.type === 'daily_chart_snapshot') {
-                const slot = act.snapshotSlot || '2100';
-                const slotMeta =
-                  slot === '2359'
-                    ? {
-                        label: '🏁 23:59 · Chốt sổ ngày',
-                        borderClass: 'border-brand-green/45',
-                        bgClass: 'bg-brand-green/10',
-                        badgeClass: 'text-brand-green',
-                      }
-                    : slot === '2200'
-                    ? {
-                        label: '🕙 22:00 · Nước rút',
-                        borderClass: 'border-brand-amber/45',
-                        bgClass: 'bg-brand-amber/10',
-                        badgeClass: 'text-brand-amber',
-                      }
-                    : {
-                        label: '🕘 21:00 · Điểm danh',
-                        borderClass: 'border-brand-cyan/45',
-                        bgClass: 'bg-brand-cyan/10',
-                        badgeClass: 'text-brand-cyan',
-                      };
-
-                const isTeamBattleNightly = act.id.startsWith('tb_nightly_');
                 const snapshotDate = act.snapshotDate || todayDateKey;
+                const snapParts = snapshotDate.split('-');
+                const snapDM =
+                  snapParts.length === 3 ? `${snapParts[2]}/${snapParts[1]}` : snapshotDate;
                 const isSnapshotFogRevealed =
                   !isBattleLive ||
                   isAdminFogBypass ||
@@ -1581,27 +1573,227 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                       activeBattleStage &&
                       isFogUnlockedForDate(teamBattle.config, activeBattleStage, snapshotDate)
                   );
+
+                const isOfficialPublicRecap =
+                  act.officialRecapKind === 'public' ||
+                  (act.id.startsWith('officialRecap_') && act.id.endsWith('_public'));
+                const isOfficialTeamRecap =
+                  act.officialRecapKind === 'team' ||
+                  (act.id.startsWith('officialRecap_') && act.id.includes('_team_'));
+
+                // CARD 1: 09:00 AM Public Full-League Official Daily Recap (3 Teams: Main + Bottom-Up + Total)
+                if (isOfficialPublicRecap && Array.isArray(act.recapTeamRows) && act.recapTeamRows.length > 0) {
+                  const rows = [...act.recapTeamRows].sort((a, b) => a.rank - b.rank);
+                  const hasBottomUp = Boolean(act.recapHasBottomUp);
+
+                  const handleShareOfficialPublic = async () => {
+                    const { buildOfficial0900PublicRecapCanvas } = await import(
+                      '../features/teamBattle/TeamBattleChartShare'
+                    );
+                    const canvas = await buildOfficial0900PublicRecapCanvas({
+                      dateLabel: snapDM,
+                      rows,
+                      hasBottomUp,
+                      fogActive: isBattleLive && !isSnapshotFogRevealed,
+                      viewerTeamId: viewerBattleTeamId,
+                      canSeeAll: isAdminFogBypass || isSnapshotFogRevealed,
+                      theme,
+                    });
+                    onShare({
+                      title: `🏁 Kết Quả Chính Thức Ngày ${snapDM} (Chốt sổ 09:00 AM)`,
+                      highlight: act.message || `Bảng điểm chính thức ngày ${snapDM}`,
+                      summary: `Giải Chính (7v7v7) + Trận Phụ (4v4v4) · "${t.slogan}"`,
+                      canvas,
+                      member: activeMember,
+                      theme,
+                      fileName: `Wacom_OfficialRecap_${snapshotDate}_Public.png`,
+                    });
+                  };
+
+                  return (
+                    <div key={act.id} className="py-3.5">
+                      <div className="p-3.5 rounded-xl border-2 border-brand-amber/55 bg-brand-amber/10 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] font-bold uppercase tracking-wide text-brand-amber">
+                                🏁 KẾT QUẢ CHÍNH THỨC NGÀY {snapDM} (Chốt sổ 09:00 AM)
+                              </span>
+                              <span className="text-[10px] font-mono font-semibold text-brand-cyan bg-brand-cyan/12 border border-brand-cyan/35 px-1.5 py-0.5 rounded">
+                                {isSnapshotFogRevealed ? '🔓 Công khai toàn giải' : '🔒 Sương mù (ẩn bước đối thủ)'}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleShareOfficialPublic().catch(() => {});
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-surface-card hover:bg-surface-hover border border-line text-[11px] font-semibold text-ink inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                            title="Share Ảnh Báo Cáo (.PNG)"
+                          >
+                            <Share2 className="w-3.5 h-3.5 text-brand-amber" />
+                            <span>Share .PNG</span>
+                          </button>
+                        </div>
+
+                        {/* 3-Team Scoreboard Table (Giải Chính | Trận Đấu Phụ | Tổng Điểm) */}
+                        <div className="rounded-xl bg-surface-card/95 border border-line overflow-hidden">
+                          <div className="grid grid-cols-12 gap-1 px-3 py-2 text-[10px] font-mono font-bold uppercase tracking-wider text-ink-muted border-b border-line bg-surface-sub/60">
+                            <div className="col-span-5">Đội thi đấu</div>
+                            <div className="col-span-2 text-right">Chính</div>
+                            <div className="col-span-2 text-right">Phụ 4v4</div>
+                            <div className="col-span-3 text-right">Tổng điểm</div>
+                          </div>
+                          <div className="divide-y divide-line">
+                            {rows.map((row, idx) => {
+                              const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉';
+                              const canRevealSteps =
+                                isSnapshotFogRevealed || row.teamId === viewerBattleTeamId;
+                              return (
+                                <div
+                                  key={row.teamId}
+                                  className={`grid grid-cols-12 gap-1 items-center px-3 py-2.5 ${
+                                    idx === 0 ? 'bg-brand-amber/8' : ''
+                                  }`}
+                                >
+                                  <div className="col-span-5 flex items-center gap-2 min-w-0">
+                                    <TeamAvatar
+                                      teamId={row.teamId}
+                                      teamName={row.teamName}
+                                      size="sm"
+                                      showRing={idx === 0}
+                                    />
+                                    <div className="min-w-0">
+                                      <div
+                                        style={{ color: row.color }}
+                                        className="text-xs font-bold truncate"
+                                      >
+                                        {medal} #{row.rank} {row.teamName}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-ink-muted truncate">
+                                        {canRevealSteps
+                                          ? `${row.effectiveSteps.toLocaleString('en-US')} bước QĐ`
+                                          : '🔒 Đang ẩn bước'}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="col-span-2 text-right text-xs font-mono font-semibold tabular-nums text-ink">
+                                    {row.mainPoints}đ
+                                  </div>
+                                  <div className="col-span-2 text-right text-xs font-mono font-semibold tabular-nums text-brand-green">
+                                    {hasBottomUp ? `+${row.bottomUpPoints}đ` : '—'}
+                                  </div>
+                                  <div className="col-span-3 text-right text-sm font-mono font-bold tabular-nums text-ink-gold">
+                                    {row.totalPoints}đ
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Emoji Reactions + Timestamp */}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {REACTION_BUTTONS.map(({ key, emoji, label }) => {
+                              const list = act.reactions?.[key] || [];
+                              const reacted = list.includes(activeMember.id);
+                              return (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  onClick={() => onToggleReaction?.(act.id, key, reacted)}
+                                  title={label}
+                                  className={`min-h-[30px] px-2.5 py-1 rounded-full text-xs font-mono tabular-nums inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                                    reacted
+                                      ? 'bg-brand-cyan/20 border-brand-cyan text-ink font-bold'
+                                      : 'bg-surface-card border-line text-ink-muted hover:text-ink hover:border-line-strong'
+                                  }`}
+                                >
+                                  <span>{emoji}</span>
+                                  {list.length > 0 && <span>{list.length}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <span className="text-[11px] font-mono text-ink-muted">
+                            {formatRelativeTime(act.timestamp)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                // CARD 2 (09:00 AM Internal Team Step Ranking) + ALL OTHER SNAPSHOTS (21:00 / 22:00 / 23:59 / tb_nightly_)
+                const slot = act.snapshotSlot || '2100';
+                const isTeamBattleNightly = act.id.startsWith('tb_nightly_');
+                const recapTeamId = act.recapTeamId || act.targetMemberId || viewerBattleTeam?.id || '';
+                const recapTeamName =
+                  act.recapTeamName ||
+                  resolvedBattleTeams.find((bt) => bt.id === recapTeamId)?.name ||
+                  viewerBattleTeam?.name ||
+                  'Đội bạn';
+                const recapTeamColor =
+                  act.recapTeamColor ||
+                  resolvedBattleTeams.find((bt) => bt.id === recapTeamId)?.color ||
+                  viewerBattleTeam?.color ||
+                  '#00ADE3';
+
+                const slotMeta = isOfficialTeamRecap
+                  ? {
+                      label: `📊 Xếp Hạng Nội Bộ ${recapTeamName} — Ngày ${snapDM}`,
+                      borderClass: 'border-brand-cyan/55',
+                      bgClass: 'bg-brand-cyan/10',
+                      badgeClass: 'text-brand-cyan',
+                    }
+                  : slot === '2359'
+                  ? {
+                      label: '🏁 23:59 · Chốt sổ ngày',
+                      borderClass: 'border-brand-green/45',
+                      bgClass: 'bg-brand-green/10',
+                      badgeClass: 'text-brand-green',
+                    }
+                  : slot === '2200'
+                  ? {
+                      label: '🕙 22:00 · Nước rút',
+                      borderClass: 'border-brand-amber/45',
+                      bgClass: 'bg-brand-amber/10',
+                      badgeClass: 'text-brand-amber',
+                    }
+                  : {
+                      label: '🕘 21:00 · Điểm danh',
+                      borderClass: 'border-brand-cyan/45',
+                      bgClass: 'bg-brand-cyan/10',
+                      badgeClass: 'text-brand-cyan',
+                    };
+
                 const isSnapshotScopedToOwnTeam = Boolean(
-                  !isTeamBattleNightly && isBattleLive && !isSnapshotFogRevealed
+                  !isOfficialTeamRecap &&
+                    !isTeamBattleNightly &&
+                    isBattleLive &&
+                    !isSnapshotFogRevealed
                 );
 
                 const rawBars = act.snapshotBars || [];
-                const bars = isSnapshotScopedToOwnTeam
+                const scopedBars = isSnapshotScopedToOwnTeam
                   ? viewerBattleTeamMemberIds
                     ? rawBars.filter((b) => viewerBattleTeamMemberIds.has(b.memberId))
                     : []
                   : rawBars;
 
-                const maxPct = isTeamBattleNightly
-                  ? Math.max(40, ...bars.map((b) => b.pct))
-                  : Math.max(120, ...bars.map((b) => b.pct));
-                const passedCnt = isSnapshotScopedToOwnTeam
-                  ? bars.filter((b) => b.passed).length
-                  : act.passedCount ?? bars.filter((b) => b.passed).length;
+                // Always sort descending by step count (NO personal target % ranking!)
+                const bars = [...scopedBars].sort(
+                  (a, b) => b.steps - a.steps || a.name.localeCompare(b.name)
+                );
+
+                const maxSteps = Math.max(1000, ...bars.map((b) => b.steps));
+                const activeCnt = bars.filter((b) => !b.frozen && b.steps > 0).length;
                 const totalCnt = isSnapshotScopedToOwnTeam
                   ? bars.filter((b) => !b.frozen).length
                   : act.totalCount ?? bars.filter((b) => !b.frozen).length;
-                const passRatePct = totalCnt > 0 ? Math.round((passedCnt / totalCnt) * 100) : 0;
+                const totalBarSteps = bars.reduce((sum, b) => sum + Math.max(0, b.steps || 0), 0);
 
                 const missingNames = isSnapshotScopedToOwnTeam
                   ? viewerBattleTeamMemberNames
@@ -1611,22 +1803,45 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     : []
                   : act.missingMemberNames || [];
 
-                const showTeamBonusBadge = Boolean(
-                  !isTeamBattleNightly && !isSnapshotScopedToOwnTeam && act.teamBonusUnlocked
-                );
-
-                const headline = isTeamBattleNightly
-                  ? act.message || ''
-                  : isSnapshotScopedToOwnTeam
-                  ? viewerBattleTeam
-                    ? `Chế độ Sương mù · Báo cáo nội bộ ${viewerBattleTeam.name}: ${passedCnt}/${totalCnt} thành viên PASS (${passRatePct}%). Dữ liệu đội đối thủ đang ẩn theo luật Fog of War.`
-                    : 'Chế độ Sương mù · Tài khoản chưa được xếp đội nên tạm ẩn biểu đồ tổng hợp trong thời gian Event.'
-                  : act.banterTexts?.[language] ||
-                    act.banterTexts?.VN ||
-                    act.message ||
-                    '';
+                const headline =
+                  isOfficialTeamRecap || isTeamBattleNightly
+                    ? act.message || ''
+                    : isSnapshotScopedToOwnTeam
+                    ? viewerBattleTeam
+                      ? `Chế độ Sương mù · Xếp hạng bước chân nội bộ ${viewerBattleTeam.name}: ${activeCnt}/${totalCnt} TV đã nộp · Tổng ${totalBarSteps.toLocaleString('en-US')} bước. Dữ liệu đội đối thủ đang ẩn theo luật Fog of War.`
+                      : 'Chế độ Sương mù · Tài khoản chưa được xếp đội nên tạm ẩn biểu đồ tổng hợp trong thời gian Event.'
+                    : act.banterTexts?.[language] ||
+                      act.banterTexts?.VN ||
+                      act.message ||
+                      '';
 
                 const handleShareSnapshot = async () => {
+                  if (isOfficialTeamRecap) {
+                    const { buildOfficial0900InternalTeamCanvas } = await import(
+                      '../features/teamBattle/TeamBattleChartShare'
+                    );
+                    const canvas = await buildOfficial0900InternalTeamCanvas({
+                      teamId: recapTeamId,
+                      teamName: recapTeamName,
+                      teamColor: recapTeamColor,
+                      dateLabel: snapDM,
+                      totalSteps: act.steps ?? totalBarSteps,
+                      dayPoints: act.pts,
+                      bars,
+                      theme,
+                    });
+                    onShare({
+                      title: `📊 Xếp Hạng Nội Bộ ${recapTeamName} — Ngày ${snapDM}`,
+                      highlight: headline,
+                      summary: `${activeCnt}/${totalCnt} TV · Tổng ${(act.steps ?? totalBarSteps).toLocaleString('en-US')} bước QĐ · "${t.slogan}"`,
+                      canvas,
+                      member: activeMember,
+                      theme,
+                      fileName: `Wacom_InternalRecap_${recapTeamId}_${snapshotDate}.png`,
+                    });
+                    return;
+                  }
+
                   const snapshotMembers = bars.map((b) => {
                     const liveM = memberMap.get(b.memberId);
                     const memberObj: Member = liveM
@@ -1642,8 +1857,10 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     return {
                       member: memberObj,
                       percent: b.pct,
-                      passed: b.passed,
+                      passed: b.steps > 0,
                       isFrozen: b.frozen,
+                      value: b.steps,
+                      valueLabel: b.steps > 0 ? formatCompactBattleSteps(b.steps) : '0',
                     };
                   });
                   const frozenCnt = bars.filter((b) => b.frozen).length;
@@ -1656,27 +1873,22 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                     members: snapshotMembers,
                     sharer: activeMember,
                     totalMembers: bars.length,
-                    passedCount: passedCnt,
+                    passedCount: activeCnt,
                     totalCount: totalCnt,
                     frozenCount: frozenCnt,
-                    passRate: totalCnt > 0 ? passedCnt / totalCnt : 0,
+                    passRate: totalCnt > 0 ? activeCnt / totalCnt : 0,
                     isoWeekLabel,
                     dateKey: snapshotDate,
                     temperature: weather.temperature,
                     timeframeTitle: `${slotMeta.label}${scopeSuffix} (${snapshotDate})`,
-                    summaryBadgeText: isTeamBattleNightly
-                      ? `⚔️ ${passedCnt}/${totalCnt} TV tham gia`
-                      : showTeamBonusBadge
-                      ? `🎉 TEAM BONUS +3 PTS (${passRatePct}%)`
-                      : `${passedCnt}/${totalCnt} PASS (${passRatePct}%)`,
+                    metricMode: 'steps',
+                    summaryBadgeText: `${activeCnt}/${totalCnt} TV · ${totalBarSteps.toLocaleString('en-US')} bước`,
                     theme,
                   });
                   onShare({
                     title: `The Walking Wacom · ${slotMeta.label}${scopeSuffix}`,
                     highlight: headline,
-                    summary: isTeamBattleNightly
-                      ? `${passedCnt}/${totalCnt} TV tham gia · "${t.slogan}"`
-                      : `${passedCnt}/${totalCnt} PASS (${passRatePct}%) · "${t.slogan}"`,
+                    summary: `${activeCnt}/${totalCnt} TV tham gia · ${totalBarSteps.toLocaleString('en-US')} bước · "${t.slogan}"`,
                     canvas,
                     member: activeMember,
                     theme,
@@ -1698,37 +1910,43 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                             >
                               {slotMeta.label}
                             </span>
-                            {(isSnapshotScopedToOwnTeam || isTeamBattleNightly) && (
+                            {(isOfficialTeamRecap || isSnapshotScopedToOwnTeam || isTeamBattleNightly) && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
-                                {viewerBattleTeam && (
+                                {(isOfficialTeamRecap ? recapTeamId : viewerBattleTeam?.id) && (
                                   <TeamAvatar
-                                    teamId={viewerBattleTeam.id}
-                                    teamName={viewerBattleTeam.name}
+                                    teamId={
+                                      isOfficialTeamRecap
+                                        ? recapTeamId
+                                        : viewerBattleTeam?.id || ''
+                                    }
+                                    teamName={
+                                      isOfficialTeamRecap
+                                        ? recapTeamName
+                                        : viewerBattleTeam?.name
+                                    }
                                     size={14}
                                   />
                                 )}
                                 <span>
-                                  {isTeamBattleNightly
+                                  {isOfficialTeamRecap
+                                    ? '🔒 Nội bộ đội (09:00 AM)'
+                                    : isTeamBattleNightly
                                     ? '⚔️ Nội bộ Team Battle'
                                     : `🌫️ Nội bộ ${viewerBattleTeam ? viewerBattleTeam.name : 'Đội bạn'}`}
                                 </span>
                               </span>
                             )}
-                            {isBattleLive && !isTeamBattleNightly && !isSnapshotScopedToOwnTeam && (
-                              <span className="text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
-                                {isAdminFogBypass ? '🛡️ Admin' : '🔓 Mở khóa công khai'}
-                              </span>
-                            )}
+                            {isBattleLive &&
+                              !isOfficialTeamRecap &&
+                              !isTeamBattleNightly &&
+                              !isSnapshotScopedToOwnTeam && (
+                                <span className="text-[10px] font-mono font-semibold text-brand-amber bg-brand-amber/12 border border-brand-amber/35 px-1.5 py-0.5 rounded">
+                                  {isAdminFogBypass ? '🛡️ Admin' : '🔓 Mở khóa công khai'}
+                                </span>
+                              )}
                             <span className="text-[11px] font-mono tabular-nums text-ink-muted">
-                              {isTeamBattleNightly
-                                ? `· ${passedCnt}/${totalCnt} TV có bước`
-                                : `· ${passedCnt}/${totalCnt} PASS (${passRatePct}%)`}
+                              · {activeCnt}/{totalCnt} TV · {totalBarSteps.toLocaleString('en-US')} bước
                             </span>
-                            {showTeamBonusBadge && (
-                              <span className="text-[10px] font-mono font-bold text-brand-green">
-                                · +3 PTS Bonus
-                              </span>
-                            )}
                           </div>
                           <p className="mt-1 text-sm text-ink leading-relaxed font-medium">
                             {headline}
@@ -1738,86 +1956,101 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                         {bars.length > 0 && (
                           <button
                             type="button"
-                            onClick={handleShareSnapshot}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0"
-                            title={t.feed.shareZalo}
-                            aria-label={t.feed.shareZalo}
+                            onClick={() => {
+                              handleShareSnapshot().catch(() => {});
+                            }}
+                            className={
+                              isOfficialTeamRecap
+                                ? 'min-h-[34px] px-2.5 rounded-lg bg-surface-card hover:bg-surface-hover border border-line text-[11px] font-semibold text-ink inline-flex items-center gap-1.5 cursor-pointer shrink-0'
+                                : 'min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-ink-muted hover:text-brand-cyan cursor-pointer shrink-0'
+                            }
+                            title="📲 Share Ảnh Báo Cáo (.PNG)"
+                            aria-label="Share Ảnh Báo Cáo (.PNG)"
                           >
-                            <Share2 className="w-3.5 h-3.5" />
+                            <Share2 className="w-3.5 h-3.5 text-brand-cyan" />
+                            {isOfficialTeamRecap && <span>Share .PNG</span>}
                           </button>
                         )}
                       </div>
 
-                      {/* Embedded Compact Team Bar Chart */}
+                      {/* Embedded Vertical Step-Count Bar Chart (Sorted #1 -> #N by steps, NO % target) */}
                       {bars.length > 0 && (
                         <div className="p-2.5 rounded-xl bg-surface-card/90 border border-line overflow-x-auto">
                           <div
-                            className="relative h-28 flex items-end gap-1.5 pt-4"
-                            style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
+                            className="relative h-32 flex items-end gap-1.5 pt-5"
+                            style={{ minWidth: `${Math.max(260, bars.length * 42)}px` }}
                           >
-                            {/* 100% PASS dashed target line (only for Web 1.00 % target snapshots) */}
-                            {!isTeamBattleNightly && (
-                              <div
-                                style={{ bottom: `${(100 / maxPct) * 100}%` }}
-                                className="absolute inset-x-0 border-t border-dashed border-brand-amber/60 pointer-events-none flex justify-end"
-                              >
-                                <span className="text-[9px] font-mono text-brand-amber -mt-3.5 bg-surface-card px-1">
-                                  100%
-                                </span>
-                              </div>
-                            )}
-
-                            {bars.map((bar) => {
+                            {bars.map((bar, idx) => {
                               const barH =
-                                bar.pct > 0
-                                  ? Math.max(6, Math.min(88, (bar.pct / maxPct) * 100))
-                                  : 3;
+                                bar.steps > 0
+                                  ? Math.max(8, Math.min(88, Math.round((bar.steps / maxSteps) * 100)))
+                                  : 4;
                               const barColor = bar.frozen
                                 ? '#00ADE3'
-                                : bar.pct > 0
+                                : bar.steps > 0
                                 ? bar.chartColor
                                 : theme === 'light'
                                 ? '#E2DDD2'
                                 : '#262A34';
+                              const multSuffix =
+                                bar.multiplier && bar.multiplier > 1
+                                  ? ` · ×${bar.multiplier}`
+                                  : '';
+                              const rawSuffix =
+                                typeof bar.rawSteps === 'number' &&
+                                bar.rawSteps > 0 &&
+                                bar.rawSteps !== bar.steps
+                                  ? ` (gốc ${bar.rawSteps.toLocaleString('en-US')}${multSuffix})`
+                                  : '';
                               return (
                                 <div
                                   key={bar.memberId}
-                                  title={`${bar.name}: ${bar.steps.toLocaleString()} / ${bar.targetSteps.toLocaleString()} bước (${bar.pct}%) · ${bar.pts >= 0 ? '+' : ''}${bar.pts} PTS`}
-                                  className="flex-1 min-w-[28px] h-full flex flex-col items-center justify-end"
+                                  title={`#${idx + 1} ${bar.name}: ${bar.steps.toLocaleString('en-US')} bước${rawSuffix}`}
+                                  className="flex-1 min-w-[34px] h-full flex flex-col items-center justify-end"
                                 >
                                   <span
                                     className={`text-[9px] font-mono tabular-nums mb-0.5 leading-none ${
                                       bar.frozen
                                         ? 'text-brand-cyan font-bold'
-                                        : bar.passed
-                                        ? 'text-brand-green font-bold'
+                                        : idx === 0 && bar.steps > 0
+                                        ? 'text-ink-gold font-bold'
+                                        : bar.steps > 0
+                                        ? 'text-ink font-semibold'
                                         : 'text-ink-muted'
                                     }`}
                                   >
-                                    {bar.frozen ? '❄️' : `${bar.pct}%`}
+                                    {bar.frozen
+                                      ? '❄️'
+                                      : bar.steps > 0
+                                      ? formatCompactBattleSteps(bar.steps)
+                                      : '0'}
                                   </span>
                                   <div
                                     style={{
                                       height: `${barH}%`,
                                       backgroundColor: barColor,
-                                      opacity: bar.frozen ? 0.55 : bar.passed ? 0.95 : 0.72,
+                                      opacity: bar.frozen ? 0.55 : bar.steps > 0 ? 0.95 : 0.45,
                                     }}
-                                    className="w-full max-w-[22px] rounded-t"
+                                    className={`w-full max-w-[26px] rounded-t ${
+                                      bar.memberId === activeMember.id
+                                        ? 'ring-2 ring-brand-amber'
+                                        : ''
+                                    }`}
                                   />
                                 </div>
                               );
                             })}
                           </div>
 
-                          {/* Member avatar + first-name axis */}
+                          {/* Member rank + avatar + name axis */}
                           <div
                             className="mt-1.5 flex items-start gap-1.5"
-                            style={{ minWidth: `${Math.max(260, bars.length * 36)}px` }}
+                            style={{ minWidth: `${Math.max(260, bars.length * 42)}px` }}
                           >
-                            {bars.map((bar) => (
+                            {bars.map((bar, idx) => (
                               <div
                                 key={`${bar.memberId}-lbl`}
-                                className="flex-1 min-w-[28px] flex flex-col items-center gap-0.5 text-center"
+                                className="flex-1 min-w-[34px] flex flex-col items-center gap-0.5 text-center"
                               >
                                 <UserAvatar
                                   user={
@@ -1829,8 +2062,14 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                                   }
                                   size="xs"
                                 />
-                                <span className="text-[10px] text-ink-muted truncate max-w-[36px] block">
+                                <span className="text-[10px] text-ink font-medium truncate max-w-[42px] block">
                                   {bar.name.split(' ')[0]}
+                                </span>
+                                <span className="text-[9px] font-mono text-ink-muted leading-none">
+                                  #{idx + 1}
+                                  {bar.multiplier && bar.multiplier > 1
+                                    ? `·×${bar.multiplier}`
+                                    : ''}
                                 </span>
                               </div>
                             ))}
@@ -1839,7 +2078,7 @@ export const FeedTab: React.FC<FeedTabProps> = React.memo(({
                       )}
 
                       {/* Missing members reminder strip (for 21:00 & 22:00) */}
-                      {slot !== '2359' && missingNames.length > 0 && (
+                      {slot !== '2359' && slot !== '0900' && missingNames.length > 0 && (
                         <div className="text-[11px] text-ink-muted leading-relaxed">
                           <span className="font-semibold text-brand-magenta">
                             Chưa lên sóng ({missingNames.length}):

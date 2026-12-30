@@ -850,6 +850,7 @@ export function computeBattleStandings(params: {
   bottomUpDay: BottomUpDaySummary;
   computedLineupForToday: Record<string, BottomUpRepEntry[]> | null;
   availableDates: string[];
+  lockedDateKey: string | null;
 } {
   const {
     config,
@@ -915,6 +916,22 @@ export function computeBattleStandings(params: {
     config.mode === 'test_live' && !availableDates.includes(todayDateKey)
       ? [...availableDates.filter((d) => d <= todayDateKey), todayDateKey]
       : availableDates.filter((d) => d <= todayDateKey);
+
+  // Official 09:00 AM Lock Cutoff for Season Total Points:
+  // - Never fold provisional todayPoints into seasonTotalPoints.
+  // - A date `d` is officially locked only after 09:00 AM GMT+7 the next morning (or once stage ended).
+  const yesterdayDateKey = getPreviousDateKey(todayDateKey);
+  const twoDaysAgoDateKey = getPreviousDateKey(yesterdayDateKey);
+  let lockedDateKey: string | null = null;
+  if (todayDateKey > bounds.endDate) {
+    lockedDateKey = bounds.endDate;
+  } else {
+    const candidateLocked =
+      currentHour >= BATTLE_YESTERDAY_CUTOFF_HOUR ? yesterdayDateKey : twoDaysAgoDateKey;
+    if (candidateLocked >= bounds.startDate) {
+      lockedDateKey = candidateLocked > bounds.endDate ? bounds.endDate : candidateLocked;
+    }
+  }
 
   const buildBottomUpForDate = (dk: string): BottomUpDaySummary => {
     const sourceDateKey = getPreviousDateKey(dk);
@@ -1039,12 +1056,16 @@ export function computeBattleStandings(params: {
       return { teamId: t.id, totalEff: teamEff };
     });
 
+    const isDateOfficiallyLocked = lockedDateKey !== null && dk <= lockedDateKey;
+
     // Main Match points (20/15/10 in Main Event, 4/3/2/1 in Demo; 0 steps = 0 points)
     const mainScored = scoreTeamsByTable(dayTotals, mainPointsTable);
     const mainPtsForDate = new Map<string, number>();
     mainScored.forEach((val, teamId) => {
       mainPtsForDate.set(teamId, val.pts);
-      cumulativeMainPtsByTeam.set(teamId, (cumulativeMainPtsByTeam.get(teamId) ?? 0) + val.pts);
+      if (isDateOfficiallyLocked) {
+        cumulativeMainPtsByTeam.set(teamId, (cumulativeMainPtsByTeam.get(teamId) ?? 0) + val.pts);
+      }
     });
     dayMainPtsByDateAndTeam.set(dk, mainPtsForDate);
 
@@ -1055,10 +1076,12 @@ export function computeBattleStandings(params: {
     teams.forEach((t) => buPtsForDate.set(t.id, 0));
     for (const bt of buSummary.teams) {
       buPtsForDate.set(bt.teamId, bt.bonusPoints);
-      cumulativeBottomUpPtsByTeam.set(
-        bt.teamId,
-        (cumulativeBottomUpPtsByTeam.get(bt.teamId) ?? 0) + bt.bonusPoints
-      );
+      if (isDateOfficiallyLocked) {
+        cumulativeBottomUpPtsByTeam.set(
+          bt.teamId,
+          (cumulativeBottomUpPtsByTeam.get(bt.teamId) ?? 0) + bt.bonusPoints
+        );
+      }
     }
     dayBottomUpPtsByDateAndTeam.set(dk, buPtsForDate);
   }
@@ -1137,6 +1160,10 @@ export function computeBattleStandings(params: {
           : dayBottomUpPtsByDateAndTeam.get(scopeDate)?.get(t.id) ?? 0;
       const dayTotalPts = dayMainPts + dayBuPts;
 
+      const todayMainPts = dayMainPtsByDateAndTeam.get(todayDateKey)?.get(t.id) ?? 0;
+      const todayBuPts = dayBottomUpPtsByDateAndTeam.get(todayDateKey)?.get(t.id) ?? 0;
+      const todayTotalPts = todayMainPts + todayBuPts;
+
       return {
         teamId: t.id,
         teamName: t.name,
@@ -1151,6 +1178,9 @@ export function computeBattleStandings(params: {
         cumulativeMainPoints: cumMainPts,
         cumulativeBottomUpPoints: cumBuPts,
         cumulativeRankPoints: cumTotalPts,
+        todayMainPoints: todayMainPts,
+        todayBottomUpPoints: todayBuPts,
+        todayRankPoints: todayTotalPts,
         membersDescending: memberScores,
         memberCount: t.resolvedMembers.length,
         activeCount: memberScores.filter((s) => s.effectiveSteps > 0).length,
@@ -1276,14 +1306,13 @@ export function computeBattleStandings(params: {
   }));
 
   // =========================================================================
-  // 5 OFFICIAL INDIVIDUAL AWARDS (based on cumulative capped effectiveSteps)
+  // 5 OFFICIAL INDIVIDUAL AWARDS (Option 1 — Capped 15k/day + Sole Tie-Breaker Σ rawSteps)
   // =========================================================================
   // Main Event:
-  //   - Giải Đặc Biệt: Chiếc Giày Vàng Wacom (#1 overall across entire tournament)
-  //   - Giải 1: Sống Lưng Vàng Wacom (#2 overall)
-  //   - Giải 2: Sống Lưng Bạc Wacom (#3 overall)
-  //   - Giải 3: Sống Lưng Đồng Wacom (#4 overall)
-  //   - Giải 4: Nữ Runner Xuất Sắc Wacom (Top female excluding the 4 winners above)
+  //   - Champion Team: Rank #1 on Season Total Standings (09:00 AM locked seasonTotalPoints, tie-break team effectiveSteps)
+  //   - Giải Đặc Biệt: Chiếc Giày Vàng Wacom — Top #1 sumEffectiveSteps INSIDE Champion Team (tie-break: Σ rawSteps)
+  //   - Giải 1, 2, 3: Sống Lưng Vàng – Bạc – Đồng Wacom — Top 3 remaining players overall across all teams (excluding Golden Boot; tie-break: Σ rawSteps)
+  //   - Giải 4: Nữ Runner Xuất Sắc Wacom — Top female excluding the 4 winners above (tie-break: Σ rawSteps)
   // Demo Stage: preserves Demo rules (Golden Boot = top on Champion team; Backbone = top from ranks 2,3,4).
   const allSeasonPlayers: Array<{ team: BattleTeamStanding; member: BattleMemberScore }> = [];
   for (const team of seasonStandings) {
@@ -1346,19 +1375,30 @@ export function computeBattleStandings(params: {
   };
 
   if (stage === 'main') {
-    const top1 = allSeasonPlayers[0];
-    if (top1) {
+    const championTeam = seasonStandings.find(
+      (team) =>
+        team.rank === 1 && (team.cumulativeRankPoints > 0 || team.cumulativeEffectiveSteps > 0)
+    );
+    const championPool = championTeam
+      ? allSeasonPlayers.filter((entry) => entry.team.teamId === championTeam.teamId)
+      : [];
+    const championTop = championPool[0];
+    if (championTop) {
       goldenBoot = toAwardWinner(
-        top1,
+        championTop,
         {
           awardKey: 'golden_boot',
           title: 'Chiếc Giày Vàng Wacom',
-          subtitle: 'Giải Đặc Biệt · Top #1 Toàn Giải',
+          subtitle: 'Người bước nhiều nhất thuộc Đội Vô Địch (Wacom chân dẻo)',
           emoji: '👟',
         },
-        allSeasonPlayers
+        championPool
       );
     }
+
+    const backbonePool = allSeasonPlayers.filter(
+      (entry) => entry.member.memberId !== goldenBoot?.memberId
+    );
 
     const backboneMeta: ReadonlyArray<{
       key: 'backbone_gold' | 'backbone_silver' | 'backbone_bronze';
@@ -1366,12 +1406,27 @@ export function computeBattleStandings(params: {
       subtitle: string;
       emoji: string;
     }> = [
-      { key: 'backbone_gold', title: 'Sống Lưng Vàng Wacom', subtitle: 'Giải 1 · Top #2 Toàn Giải', emoji: '🥇' },
-      { key: 'backbone_silver', title: 'Sống Lưng Bạc Wacom', subtitle: 'Giải 2 · Top #3 Toàn Giải', emoji: '🥈' },
-      { key: 'backbone_bronze', title: 'Sống Lưng Đồng Wacom', subtitle: 'Giải 3 · Top #4 Toàn Giải', emoji: '🥉' },
+      {
+        key: 'backbone_gold',
+        title: 'Sống Lưng Vàng Wacom',
+        subtitle: 'Giải 1 · Top 3 cá nhân xuất sắc nhất toàn giải',
+        emoji: '🥇',
+      },
+      {
+        key: 'backbone_silver',
+        title: 'Sống Lưng Bạc Wacom',
+        subtitle: 'Giải 2 · Top 3 cá nhân xuất sắc nhất toàn giải',
+        emoji: '🥈',
+      },
+      {
+        key: 'backbone_bronze',
+        title: 'Sống Lưng Đồng Wacom',
+        subtitle: 'Giải 3 · Top 3 cá nhân xuất sắc nhất toàn giải',
+        emoji: '🥉',
+      },
     ];
 
-    backboneAwards = allSeasonPlayers.slice(1, 4).map((entry, idx) =>
+    backboneAwards = backbonePool.slice(0, 3).map((entry, idx) =>
       toAwardWinner(
         entry,
         {
@@ -1380,7 +1435,7 @@ export function computeBattleStandings(params: {
           subtitle: backboneMeta[idx].subtitle,
           emoji: backboneMeta[idx].emoji,
         },
-        allSeasonPlayers
+        backbonePool
       )
     );
 
@@ -1399,7 +1454,7 @@ export function computeBattleStandings(params: {
         {
           awardKey: 'female_best_runner',
           title: 'Nữ Runner Xuất Sắc Wacom',
-          subtitle: 'Giải 4 · Nữ VĐV xuất sắc nhất ngoài Top 4',
+          subtitle: 'Giải 4 · Nữ VĐV xuất sắc nhất ngoài 4 giải trên',
           emoji: '🌸',
         },
         femalePool
@@ -1470,6 +1525,7 @@ export function computeBattleStandings(params: {
       stageLabel: bounds.label,
       startDate: bounds.startDate,
       endDate: bounds.endDate,
+      lockedDateKey,
       standings: seasonStandings,
       goldenBoot,
       backboneAwards,
@@ -1478,6 +1534,7 @@ export function computeBattleStandings(params: {
     bottomUpDay,
     computedLineupForToday,
     availableDates,
+    lockedDateKey,
   };
 }
 
@@ -1534,6 +1591,9 @@ export function maskStandingsForViewer(params: {
         cumulativeMainPoints: team.cumulativeMainPoints,
         cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
         cumulativeRankPoints: team.cumulativeRankPoints,
+        todayMainPoints: team.todayMainPoints,
+        todayBottomUpPoints: team.todayBottomUpPoints,
+        todayRankPoints: team.todayRankPoints,
         members: alphabeticalMembers,
         memberCount: team.memberCount,
         activeCount: null,
@@ -1555,6 +1615,9 @@ export function maskStandingsForViewer(params: {
       cumulativeMainPoints: team.cumulativeMainPoints,
       cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
       cumulativeRankPoints: team.cumulativeRankPoints,
+      todayMainPoints: team.todayMainPoints,
+      todayBottomUpPoints: team.todayBottomUpPoints,
+      todayRankPoints: team.todayRankPoints,
       members: team.membersDescending.map((m) => ({
         memberId: m.memberId,
         name: m.name,

@@ -196,7 +196,7 @@ const SingleEventArenaCard: React.FC<{
   teamPassRate: number;
   theme: ThemeMode;
   onShare: (payload: SharePayload) => void;
-}> = ({ event, members, weather, todayDateKey, teamPassRate, theme, onShare }) => {
+}> = React.memo(({ event, members, weather, todayDateKey, teamPassRate, theme, onShare }) => {
   const [eventLogs, setEventLogs] = useState<FirestoreDailyLogDoc[]>([]);
   const [countdown, setCountdown] = useState(() => formatEventCountdown(event.endTime));
   const [showRosters, setShowRosters] = useState(false);
@@ -213,12 +213,14 @@ const SingleEventArenaCard: React.FC<{
     return () => window.clearInterval(timer);
   }, [event.endTime]);
 
-  // Fetch dailyLogs within event date span
+  // Fetch dailyLogs within event date span (closed days from 24h cache, Base64 stripped)
   useEffect(() => {
     let cancelled = false;
     fetchTeamDailyLogsForRange({
       startDate: startDateKey,
       endDate: endDateKey,
+      todayDateKey,
+      stripProofImages: true,
       maxDocs: 1200,
     })
       .then((logs) => {
@@ -243,7 +245,10 @@ const SingleEventArenaCard: React.FC<{
     [event, members, eventLogs, weather, todayDateKey, teamPassRate]
   );
 
-  const maxScore = Math.max(1, ...standings.map((s) => s.score));
+  const maxScore = useMemo(
+    () => Math.max(1, ...standings.map((s) => s.score)),
+    [standings]
+  );
   const ruleLabel = SCORING_MODE_LABELS[event.scoringMode];
   const multiplierLabel = event.ptsMultiplier > 1 ? `x${event.ptsMultiplier} PTS` : undefined;
 
@@ -486,9 +491,9 @@ const SingleEventArenaCard: React.FC<{
       )}
     </section>
   );
-};
+});
 
-export const SpecialEventArena: React.FC<SpecialEventArenaProps> = (props) => {
+export const SpecialEventArena: React.FC<SpecialEventArenaProps> = React.memo((props) => {
   const activeEvents = useMemo(
     () => props.events.filter((ev) => ev.status === 'active'),
     [props.events]
@@ -512,4 +517,4 @@ export const SpecialEventArena: React.FC<SpecialEventArenaProps> = (props) => {
       ))}
     </div>
   );
-};
+});

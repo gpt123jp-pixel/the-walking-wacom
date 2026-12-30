@@ -17,6 +17,7 @@ import {
   CACHE_TTL_MS,
   hasOnceFlag,
   readLocalCache,
+  readStaleLocalCache,
   removeLocalCache,
   setOnceFlag,
   WACOM_MAIN_TEAMS_SYNCED_KEY,
@@ -31,7 +32,12 @@ import {
   invalidateFirestoreReadCaches,
   invalidateUsersCache,
 } from '../../lib/firestoreSync';
-import { Member } from '../../types/wacom';
+import {
+  ActivityEvent,
+  ChartSnapshotBar,
+  Member,
+  OfficialRecapTeamRow,
+} from '../../types/wacom';
 import {
   getDatesOfISOWeek,
   getISOWeekInfo,
@@ -65,14 +71,72 @@ const TEAM_BATTLE_DOC_ID = 'teamBattleState';
 const BOTTOM_UP_LINEUPS_COLLECTION = 'bottomUpLineups';
 
 /**
- * Subscribe in real time to `systemConfig/teamBattleState`.
- * Falls back gracefully to default config if document doesn't exist yet (zero data loss).
+ * Normalize raw `systemConfig/teamBattleState` payload with official 3-team defaults.
+ */
+function normalizeTeamBattleStateDoc(
+  data?: Partial<TeamBattleStateConfig> | null
+): TeamBattleStateConfig {
+  const defaults = createDefaultTeamBattleState();
+  if (!data) return defaults;
+  return {
+    ...defaults,
+    ...data,
+    prizePosterUrl:
+      typeof data.prizePosterUrl === 'string' && data.prizePosterUrl.trim().length > 0
+        ? data.prizePosterUrl.trim()
+        : DEFAULT_PRIZE_POSTER_URL,
+    demoTeams:
+      Array.isArray(data.demoTeams) && data.demoTeams.length > 0
+        ? normalizeOfficialTeamConfigs(data.demoTeams)
+        : defaults.demoTeams,
+    mainTeams:
+      Array.isArray(data.mainTeams) && data.mainTeams.length > 0
+        ? normalizeOfficialTeamConfigs(data.mainTeams)
+        : defaults.mainTeams,
+    multipliersByMemberId: data.multipliersByMemberId || {},
+    customUnlockDayNumbers: {
+      demo:
+        Array.isArray(data.customUnlockDayNumbers?.demo) &&
+        data.customUnlockDayNumbers.demo.length > 0
+          ? data.customUnlockDayNumbers.demo
+          : defaults.customUnlockDayNumbers.demo,
+      main:
+        Array.isArray(data.customUnlockDayNumbers?.main) &&
+        data.customUnlockDayNumbers.main.length > 0
+          ? data.customUnlockDayNumbers.main
+          : defaults.customUnlockDayNumbers.main,
+    },
+  };
+}
+
+/**
+ * Synchronous Stale-While-Revalidate reader for `systemConfig/teamBattleState` (0ms startup).
+ */
+export function loadCachedTeamBattleStateSync(): TeamBattleStateConfig {
+  const stale = readStaleLocalCache<Partial<TeamBattleStateConfig>>(CACHE_KEYS.TEAM_BATTLE_STATE);
+  return normalizeTeamBattleStateDoc(stale?.data);
+}
+
+/**
+ * Synchronous Stale-While-Revalidate reader for `bottomUpLineups` (0ms startup).
+ */
+export function loadCachedBottomUpLineupsSync(): Record<string, BottomUpLineupDoc> {
+  if (bottomUpMemoryCache?.data) return bottomUpMemoryCache.data;
+  const stale = readStaleLocalCache<Record<string, BottomUpLineupDoc>>(
+    CACHE_KEYS.BOTTOM_UP_LINEUPS
+  );
+  return stale?.data && typeof stale.data === 'object' ? stale.data : {};
+}
+
+/**
+ * Subscribe in real time to `systemConfig/teamBattleState` and persist to localStorage SWR cache.
+ * Falls back gracefully to cached/default config if document doesn't exist yet (zero data loss).
  */
 export function subscribeTeamBattleState(
   onState: (config: TeamBattleStateConfig) => void
 ): Unsubscribe {
   if (!db) {
-    onState(createDefaultTeamBattleState());
+    onState(loadCachedTeamBattleStateSync());
     return () => {};
   }
 
@@ -80,45 +144,15 @@ export function subscribeTeamBattleState(
   return onSnapshot(
     ref,
     (snap) => {
-      const defaults = createDefaultTeamBattleState();
-      if (!snap.exists()) {
-        onState(defaults);
-        return;
-      }
-      const data = snap.data() as Partial<TeamBattleStateConfig>;
-      onState({
-        ...defaults,
-        ...data,
-        prizePosterUrl:
-          typeof data.prizePosterUrl === 'string' && data.prizePosterUrl.trim().length > 0
-            ? data.prizePosterUrl.trim()
-            : DEFAULT_PRIZE_POSTER_URL,
-        demoTeams:
-          Array.isArray(data.demoTeams) && data.demoTeams.length > 0
-            ? normalizeOfficialTeamConfigs(data.demoTeams)
-            : defaults.demoTeams,
-        mainTeams:
-          Array.isArray(data.mainTeams) && data.mainTeams.length > 0
-            ? normalizeOfficialTeamConfigs(data.mainTeams)
-            : defaults.mainTeams,
-        multipliersByMemberId: data.multipliersByMemberId || {},
-        customUnlockDayNumbers: {
-          demo:
-            Array.isArray(data.customUnlockDayNumbers?.demo) &&
-            data.customUnlockDayNumbers.demo.length > 0
-              ? data.customUnlockDayNumbers.demo
-              : defaults.customUnlockDayNumbers.demo,
-          main:
-            Array.isArray(data.customUnlockDayNumbers?.main) &&
-            data.customUnlockDayNumbers.main.length > 0
-              ? data.customUnlockDayNumbers.main
-              : defaults.customUnlockDayNumbers.main,
-        },
-      });
+      const normalized = snap.exists()
+        ? normalizeTeamBattleStateDoc(snap.data() as Partial<TeamBattleStateConfig>)
+        : createDefaultTeamBattleState();
+      writeLocalCache(CACHE_KEYS.TEAM_BATTLE_STATE, normalized, CACHE_TTL_MS.TEAM_BATTLE_STATE);
+      onState(normalized);
     },
     (err) => {
       logFirestoreError(err, OperationType.GET, 'systemConfig/teamBattleState');
-      onState(createDefaultTeamBattleState());
+      onState(loadCachedTeamBattleStateSync());
     }
   );
 }
@@ -618,13 +652,21 @@ export async function applyOfficialMainEventDrawToFirestore(params: {
 
 /**
  * Fetch all `dailyLogs` within a Team Battle date range (single source of truth = official `dailyLogs`).
- * Shares the 45s TTL + in-flight deduplicated cache with FeedTab & SpecialEventArena.
+ * Uses 24h closed-day localStorage cache (`< yesterdayDate`) + strips Base64 `proofImageUrl` from RAM.
  */
 export async function fetchBattleLogsForDateRange(
   startDate: string,
-  endDate: string
+  endDate: string,
+  options?: { todayDateKey?: string; forceRefresh?: boolean }
 ): Promise<FirestoreDailyLogDoc[]> {
-  return fetchTeamDailyLogsForRange({ startDate, endDate, maxDocs: 2500 });
+  return fetchTeamDailyLogsForRange({
+    startDate,
+    endDate,
+    todayDateKey: options?.todayDateKey,
+    forceRefresh: options?.forceRefresh,
+    stripProofImages: true,
+    maxDocs: 2500,
+  });
 }
 
 /**
@@ -799,6 +841,8 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
         avatarUrl: '',
         chartColor: m.segmentColor,
         steps: m.effectiveSteps,
+        rawSteps: m.rawSteps,
+        multiplier: m.multiplier,
         targetSteps: 15000,
         pct: m.contributionPct,
         passed: m.effectiveSteps > 0,
@@ -816,6 +860,194 @@ export async function publishTeamBattleNightlyReportIfMissing(params: {
   } catch (err) {
     logFirestoreError(err, OperationType.WRITE, `activityFeed/${docId}`);
     return false;
+  }
+}
+
+/**
+ * Idempotent 09:00 AM Official Daily Recap auto-publisher (for finalized D - 1 = yesterdayDate):
+ * - Card 1 (Public): `activityFeed/officialRecap_${dateKey}_public` — 3-team ranking with Giải Chính / Trận Đấu Phụ / Tổng điểm.
+ * - Card 2 (Internal per-team): `activityFeed/officialRecap_${dateKey}_team_${teamId}` — step-count bar chart (#1 -> #7).
+ * Strictly checks `localStorage` flag `wacom_recap_0900_${dateKey}` BEFORE touching Firestore,
+ * and checks `getDoc` for each doc ID so each day is written at most once across all users.
+ */
+export async function publishOfficial0900RecapIfMissing(params: {
+  dateKey: string;
+  displayDateDM: string;
+  standings: BattleTeamStanding[];
+  hasBottomUp: boolean;
+}): Promise<{ publishedCount: number; createdEvents: ActivityEvent[] }> {
+  if (!db) return { publishedCount: 0, createdEvents: [] };
+  const { dateKey, displayDateDM, standings, hasBottomUp } = params;
+  if (standings.length === 0) return { publishedCount: 0, createdEvents: [] };
+
+  // Do not publish an empty all-zero recap if no team had any logged steps on that day
+  const hasAnySteps = standings.some((t) => t.dayEffectiveSteps > 0);
+  if (!hasAnySteps) return { publishedCount: 0, createdEvents: [] };
+
+  const flagKey = `wacom_recap_0900_${dateKey}`;
+  if (hasOnceFlag(flagKey)) {
+    return { publishedCount: 0, createdEvents: [] };
+  }
+
+  const orderedStandings = [...standings].sort((a, b) => {
+    if (a.rank > 0 && b.rank > 0 && a.rank !== b.rank) return a.rank - b.rank;
+    if (b.dayRankPoints !== a.dayRankPoints) return b.dayRankPoints - a.dayRankPoints;
+    return b.dayEffectiveSteps - a.dayEffectiveSteps;
+  });
+
+  const publicDocId = `officialRecap_${dateKey}_public`;
+  const teamTargets = orderedStandings.map((team) => ({
+    docId: `officialRecap_${dateKey}_team_${team.teamId}`,
+    team,
+  }));
+
+  try {
+    const publicRef = doc(db, 'activityFeed', publicDocId);
+    const teamRefs = teamTargets.map((item) => doc(db, 'activityFeed', item.docId));
+
+    const [publicSnap, ...teamSnaps] = await Promise.all([
+      getDoc(publicRef),
+      ...teamRefs.map((ref) => getDoc(ref)),
+    ]);
+
+    const nowIso = new Date().toISOString();
+    const writes: Promise<void>[] = [];
+    const createdEvents: ActivityEvent[] = [];
+
+    if (!publicSnap.exists()) {
+      const recapTeamRows: OfficialRecapTeamRow[] = orderedStandings.map((t, idx) => ({
+        teamId: t.teamId,
+        teamName: t.teamName,
+        color: t.teamColor,
+        rank: t.rank > 0 ? t.rank : idx + 1,
+        mainPoints: t.dayMainPoints,
+        bottomUpPoints: hasBottomUp ? t.dayBottomUpPoints : 0,
+        totalPoints: t.dayRankPoints,
+        effectiveSteps: t.dayEffectiveSteps,
+        activeCount: t.activeCount,
+        memberCount: t.memberCount,
+      }));
+
+      const top1 = recapTeamRows[0];
+      const publicMsg = top1
+        ? `🏁 KẾT QUẢ CHÍNH THỨC NGÀY ${displayDateDM} (Chốt sổ 09:00 AM) · Dẫn đầu: ${top1.teamName} (${top1.totalPoints}đ${
+            hasBottomUp ? ` = ${top1.mainPoints}đ Chính + ${top1.bottomUpPoints}đ Phụ` : ''
+          })`
+        : `🏁 KẾT QUẢ CHÍNH THỨC NGÀY ${displayDateDM} (Chốt sổ 09:00 AM)`;
+
+      const publicDocPayload = {
+        userId: ADMIN_SYS_ID,
+        userName: `🏁 Kết Quả Chính Thức Ngày ${displayDateDM}`,
+        eventType: 'daily_chart_snapshot' as const,
+        message: publicMsg,
+        snapshotSlot: '0900' as const,
+        snapshotDate: dateKey,
+        officialRecapKind: 'public' as const,
+        recapHasBottomUp: hasBottomUp,
+        recapTeamRows,
+        pts: top1?.totalPoints ?? 0,
+        createdAt: serverTimestamp(),
+      };
+
+      writes.push(setDoc(publicRef, publicDocPayload));
+      createdEvents.push({
+        id: publicDocId,
+        type: 'daily_chart_snapshot',
+        memberId: ADMIN_SYS_ID,
+        timestamp: nowIso,
+        message: publicMsg,
+        snapshotSlot: '0900',
+        snapshotDate: dateKey,
+        officialRecapKind: 'public',
+        recapHasBottomUp: hasBottomUp,
+        recapTeamRows,
+        pts: top1?.totalPoints ?? 0,
+      });
+    }
+
+    teamTargets.forEach((item, idx) => {
+      if (teamSnaps[idx]?.exists()) return;
+      const { team, docId } = item;
+      const sortedMembers = [...team.membersDescending].sort(
+        (a, b) => b.effectiveSteps - a.effectiveSteps || b.rawSteps - a.rawSteps
+      );
+      const bars: ChartSnapshotBar[] = sortedMembers.map((m) => ({
+        memberId: m.memberId,
+        name: m.name,
+        avatarUrl: '',
+        chartColor: m.segmentColor,
+        steps: m.effectiveSteps,
+        rawSteps: m.rawSteps,
+        multiplier: m.multiplier,
+        targetSteps: 15000,
+        pct: m.contributionPct,
+        passed: m.effectiveSteps > 0,
+        frozen: false,
+        pts: Math.round(m.multiplier * 10) / 10,
+      }));
+
+      const leader = sortedMembers[0];
+      const teamMsg = `📊 Xếp Hạng Nội Bộ ${team.teamName} — Ngày ${displayDateDM} (Chốt sổ 09:00 AM): Tổng ${team.dayEffectiveSteps.toLocaleString(
+        'en-US'
+      )} bước QĐ (${team.activeCount}/${team.memberCount} TV tham gia)${
+        leader && leader.effectiveSteps > 0
+          ? ` · Top #1: ${leader.name} (${leader.effectiveSteps.toLocaleString('en-US')} bước)`
+          : ''
+      }`;
+
+      const teamDocPayload = {
+        userId: ADMIN_SYS_ID,
+        userName: `📊 Xếp Hạng Nội Bộ ${team.teamName}`,
+        targetUserId: team.teamId,
+        eventType: 'daily_chart_snapshot' as const,
+        message: teamMsg,
+        snapshotSlot: '0900' as const,
+        snapshotDate: dateKey,
+        officialRecapKind: 'team' as const,
+        recapTeamId: team.teamId,
+        recapTeamName: team.teamName,
+        recapTeamColor: team.teamColor,
+        steps: team.dayEffectiveSteps,
+        pts: team.dayRankPoints,
+        snapshotBars: bars,
+        passedCount: team.activeCount,
+        totalCount: team.memberCount,
+        teamBonusUnlocked: false,
+        createdAt: serverTimestamp(),
+      };
+
+      writes.push(setDoc(teamRefs[idx], teamDocPayload));
+      createdEvents.push({
+        id: docId,
+        type: 'daily_chart_snapshot',
+        memberId: ADMIN_SYS_ID,
+        targetMemberId: team.teamId,
+        timestamp: nowIso,
+        message: teamMsg,
+        snapshotSlot: '0900',
+        snapshotDate: dateKey,
+        officialRecapKind: 'team',
+        recapTeamId: team.teamId,
+        recapTeamName: team.teamName,
+        recapTeamColor: team.teamColor,
+        steps: team.dayEffectiveSteps,
+        pts: team.dayRankPoints,
+        snapshotBars: bars,
+        passedCount: team.activeCount,
+        totalCount: team.memberCount,
+        teamBonusUnlocked: false,
+      });
+    });
+
+    if (writes.length > 0) {
+      await Promise.all(writes);
+      invalidateActivityFeedCache();
+    }
+    setOnceFlag(flagKey);
+    return { publishedCount: writes.length, createdEvents };
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `activityFeed/${publicDocId}`);
+    return { publishedCount: 0, createdEvents: [] };
   }
 }
 

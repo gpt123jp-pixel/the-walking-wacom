@@ -39,8 +39,8 @@ const MAIN_PRIZE_TIERS: ReadonlyArray<PrizeTierMeta> = [
     badgeEn: 'GRAND PRIZE',
     titleVi: 'Chiếc Giày Vàng Wacom',
     titleEn: 'Wacom Golden Boot',
-    criteriaVi: 'Cá nhân Top #1 tổng bước quy đổi tích lũy toàn giải (trần 15.000/ngày)',
-    criteriaEn: 'Overall #1 cumulative effective steps across the entire tournament (15,000/day cap)',
+    criteriaVi: 'Người bước nhiều nhất thuộc Đội Vô Địch (Wacom chân dẻo)',
+    criteriaEn: 'Top walker inside the Champion Team (Wacom Chân Dẻo)',
     giftVi: 'Nồi lẩu nướng hấp 2 tầng Tapuho TMP99 + Set yến chưng cao cấp Happy Day',
     giftEn: 'Tapuho TMP99 2-Tier Hotpot/Grill/Steamer + Happy Day Premium Bird’s Nest Gift Set',
     emoji: '👟',
@@ -53,8 +53,8 @@ const MAIN_PRIZE_TIERS: ReadonlyArray<PrizeTierMeta> = [
     badgeEn: '1ST PRIZE',
     titleVi: 'Sống Lưng Vàng Wacom',
     titleEn: 'Wacom Gold Backbone',
-    criteriaVi: 'Cá nhân Top #2 tổng bước quy đổi tích lũy toàn giải',
-    criteriaEn: 'Overall #2 cumulative effective steps across the entire tournament',
+    criteriaVi: 'Top 3 cá nhân xuất sắc nhất toàn giải (trừ người đạt Chiếc Giày Vàng)',
+    criteriaEn: 'Top 3 individual walkers across the league (excluding Golden Boot winner)',
     giftVi: 'Nồi inox cao cấp Tapuho EP1601 + Hộp quà bánh kẹo Tết cao cấp',
     giftEn: 'Tapuho EP1601 High-Class Stainless Pot + Premium Tet Confectionery Gift Box',
     emoji: '🥇',
@@ -67,8 +67,8 @@ const MAIN_PRIZE_TIERS: ReadonlyArray<PrizeTierMeta> = [
     badgeEn: '2ND PRIZE',
     titleVi: 'Sống Lưng Bạc Wacom',
     titleEn: 'Wacom Silver Backbone',
-    criteriaVi: 'Cá nhân Top #3 tổng bước quy đổi tích lũy toàn giải',
-    criteriaEn: 'Overall #3 cumulative effective steps across the entire tournament',
+    criteriaVi: 'Top 3 cá nhân xuất sắc nhất toàn giải (trừ người đạt Chiếc Giày Vàng)',
+    criteriaEn: 'Top 3 individual walkers across the league (excluding Golden Boot winner)',
     giftVi: 'Set yến chưng cao cấp Happy Day + Nồi lẩu LocknLock',
     giftEn: 'Happy Day Premium Bird’s Nest Gift Set + LocknLock Hotpot',
     emoji: '🥈',
@@ -81,8 +81,8 @@ const MAIN_PRIZE_TIERS: ReadonlyArray<PrizeTierMeta> = [
     badgeEn: '3RD PRIZE',
     titleVi: 'Sống Lưng Đồng Wacom',
     titleEn: 'Wacom Bronze Backbone',
-    criteriaVi: 'Cá nhân Top #4 tổng bước quy đổi tích lũy toàn giải',
-    criteriaEn: 'Overall #4 cumulative effective steps across the entire tournament',
+    criteriaVi: 'Top 3 cá nhân xuất sắc nhất toàn giải (trừ người đạt Chiếc Giày Vàng)',
+    criteriaEn: 'Top 3 individual walkers across the league (excluding Golden Boot winner)',
     giftVi: 'Set gia vị nhà bếp (hạt nêm Knorr, tương ớt, dầu ăn/nước mắm, bột chiên...) + Chảo nấu ăn',
     giftEn: 'Kitchen Seasoning Set (Knorr, chili sauce, cooking oil/fish sauce...) + Frying Pan',
     emoji: '🥉',
@@ -96,7 +96,7 @@ const MAIN_PRIZE_TIERS: ReadonlyArray<PrizeTierMeta> = [
     titleVi: 'Nữ Runner Xuất Sắc Wacom',
     titleEn: 'Wacom Best Female Runner',
     criteriaVi: 'Nữ VĐV có tổng bước quy đổi cao nhất ngoài 4 giải trên (không trùng lặp giải)',
-    criteriaEn: 'Top female runner by cumulative effective steps excluding Top 4 winners above',
+    criteriaEn: 'Top female runner by cumulative effective steps excluding the 4 winners above',
     giftVi: 'Bộ đồ gia dụng thiết yếu (Nước giặt Surf 2.9kg, nước rửa chén Sutiki, nước mắm Nam Ngư, gia vị...)',
     giftEn: 'Home Essentials Pack (Surf 2.9kg detergent, Sutiki dishwashing liquid, Nam Ngu fish sauce & seasonings)',
     emoji: '🌸',
@@ -201,6 +201,7 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
                 }
                 className="w-full h-auto object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                 loading="lazy"
+                decoding="async"
               />
               <span className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/75 text-white text-xs font-semibold backdrop-blur-sm">
                 <ZoomIn className="w-3.5 h-3.5 text-brand-amber" />
@@ -218,7 +219,13 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
                   </span>
                 </span>
                 <span className="text-[11px] font-mono text-ink-muted">
-                  {isEn ? 'Main + Bottom-Up Pts' : 'Điểm Chính + Bonus 4v4v4'}
+                  {seasonSummary.lockedDateKey
+                    ? isEn
+                      ? `🔒 Locked ${seasonSummary.lockedDateKey.slice(8, 10)}/${seasonSummary.lockedDateKey.slice(5, 7)} (09:00 AM)`
+                      : `🔒 Chốt ${seasonSummary.lockedDateKey.slice(8, 10)}/${seasonSummary.lockedDateKey.slice(5, 7)} (09:00 AM)`
+                    : isEn
+                    ? '🔒 Locks at 09:00 AM'
+                    : '🔒 Chốt sổ 09:00 AM'}
                 </span>
               </div>
               {championTeam ? (
@@ -410,6 +417,16 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
                 </div>
               );
             })}
+
+            {/* Honor Board Rule Footnote */}
+            <div className="px-3.5 py-2.5 rounded-xl bg-surface-sub border border-line text-[11px] text-ink-muted flex items-start gap-2 leading-relaxed">
+              <Scale className="w-3.5 h-3.5 text-brand-cyan shrink-0 mt-0.5" />
+              <span>
+                {isEn
+                  ? 'Ranked by daily 15,000-capped effective steps and the Champion Team locked at 09:00 AM. Sole tie-breaker: Uncapped total raw steps.'
+                  : 'Xét theo điểm có chặn trần 15.000/ngày và Đội Vô Địch chốt sổ lúc 09:00 AM. Nếu đồng điểm xét chỉ số phụ duy nhất: Tổng bước thô không trần.'}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -437,6 +454,8 @@ export const BattlePrizesSection: React.FC<BattlePrizesSectionProps> = React.mem
               <img
                 src={resolvedPoster}
                 alt="The Walking Wacom Official Prize Poster"
+                loading="lazy"
+                decoding="async"
                 className="max-h-[85vh] w-auto max-w-full rounded-2xl object-contain border border-white/15 shadow-2xl"
               />
             </div>

@@ -255,8 +255,11 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   from Team Battle scoring (<span className="font-mono">isValidForTeamScore: false</span>).
                 </li>
                 <li>
-                  <strong className="text-ink">09:00 AM Reveal:</strong> The 4 Rank 4–7 Bottom-Up
-                  representatives of all 3 teams are automatically published every morning at 09:00 AM.
+                  <strong className="text-ink">09:00 AM Season Lock &amp; Reveal:</strong> Today’s
+                  points update in real time for daily racing, while official{' '}
+                  <strong className="text-ink">Season Total Points</strong> lock strictly once per
+                  day after 09:00 AM (never mixing provisional today points). The 4 Bottom-Up
+                  representatives also reveal at 09:00 AM.
                 </li>
               </>
             ) : (
@@ -273,8 +276,11 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   <span className="font-mono">isValidForTeamScore: false</span>).
                 </li>
                 <li>
-                  <strong className="text-ink">Công bố 09:00 AM:</strong> Hệ thống tự động khóa &amp;
-                  công khai danh sách 4 đại diện Bottom-Up (Hạng 4–7) của cả 3 đội mỗi sáng.
+                  <strong className="text-ink">Chốt điểm mùa &amp; Công bố 09:00 AM:</strong> Điểm
+                  ngày hôm nay vẫn cập nhật <strong className="text-ink">Real-Time</strong> (tạm
+                  tính), còn <strong className="text-ink">Điểm tổng cả mùa</strong> chỉ chốt duy
+                  nhất 1 lần/ngày sau 09:00 AM (tuyệt đối không cộng dồn điểm tạm tính chưa chốt
+                  sổ), đồng thời công bố 4 đại diện Bottom-Up mỗi sáng.
                 </li>
               </>
             )}
@@ -343,15 +349,18 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
             {isEn ? (
               <>
                 <li>
-                  <strong className="text-ink">Team Champion (Wacom Chân Dẻo):</strong> Highest total
-                  cumulative points (Main + Bottom-Up); tie-breaker is total team effective steps.
+                  <strong className="text-ink">Team Champion (Wacom Chân Dẻo):</strong> Highest
+                  09:00 AM locked cumulative season points (Main + Bottom-Up); tie-breaker is total
+                  team effective steps.
                 </li>
                 <li>
                   <strong className="text-ink">5 Non-Overlapping Individual Prizes:</strong> Grand
-                  Prize (#1 Golden Boot), 1st (#2 Gold), 2nd (#3 Silver), 3rd (#4 Bronze), and 4th
-                  (Best Female Runner outside Top 4) — ranked by cumulative capped effective steps,
-                  with uncapped <span className="font-mono">rawSteps</span> as the transparent
-                  tie-breaker.
+                  Prize (<strong className="text-ink">Golden Boot</strong> — top walker inside the
+                  Champion Team), 1st–2nd–3rd (<strong className="text-ink">Gold–Silver–Bronze Backbone</strong>{' '}
+                  — Top 3 walkers across the entire league excluding Golden Boot), and 4th (Best
+                  Female Runner excluding the 4 winners above). Ranked by 15,000/day capped
+                  effective steps; sole tie-breaker is uncapped{' '}
+                  <span className="font-mono">rawSteps</span>.
                 </li>
                 <li>
                   <strong className="text-ink">AI Vision Verification:</strong> Valid proof photos
@@ -361,13 +370,17 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
             ) : (
               <>
                 <li>
-                  <strong className="text-ink">Vô Địch Đồng Đội (Wacom chân dẻo):</strong> Đội có tổng
-                  điểm tích lũy (Chính + Bottom-Up) cao nhất; nếu bằng điểm xét tổng bước quy đổi.
+                  <strong className="text-ink">Vô Địch Đồng Đội (Wacom chân dẻo):</strong> Đội đứng
+                  Hạng 1 Bảng Tổng Sắp Mùa Giải theo điểm đã chốt sổ 09:00 AM (nếu bằng điểm xét
+                  tổng bước quy đổi cả mùa của đội).
                 </li>
                 <li>
                   <strong className="text-ink">5 Giải Cá Nhân (không trùng lặp):</strong> Giải Đặc
-                  Biệt (Top #1 Chiếc Giày Vàng), Giải 1–2–3 (Top #2–3–4 Sống Lưng Vàng–Bạc–Đồng) và
-                  Giải 4 (Nữ Runner Xuất Sắc nhất ngoài Top 4) — nếu bằng điểm quy đổi, xét chỉ số phụ{' '}
+                  Biệt (<strong className="text-ink">Chiếc Giày Vàng Wacom</strong> — Người bước
+                  nhiều nhất thuộc Đội Vô Địch), Giải 1–2–3 (
+                  <strong className="text-ink">Sống Lưng Vàng–Bạc–Đồng</strong> — Top 3 cá nhân xuất
+                  sắc nhất toàn giải trừ người đạt Chiếc Giày Vàng) và Giải 4 (Nữ Runner Xuất Sắc
+                  nhất ngoài 4 giải trên). Nếu đồng điểm xét chỉ số phụ duy nhất:{' '}
                   <strong className="text-ink">Tổng bước thô không trần</strong>.
                 </li>
                 <li>

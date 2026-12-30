@@ -1665,6 +1665,8 @@ export const ProgressTab: React.FC<ProgressTabProps> = React.memo(({
               <img
                 src={selectedDaySummary.proofImageUrl}
                 alt={`Evidence ${selectedDaySummary.dateLabel}`}
+                loading="lazy"
+                decoding="async"
                 className="max-w-full max-h-[68vh] rounded-xl object-contain"
               />
             </div>

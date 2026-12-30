@@ -1114,7 +1114,11 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                           <div className="p-2.5 rounded-xl bg-brand-green/12 border border-brand-green/40 text-xs text-brand-green flex items-start gap-2">
                             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                             <span>
-                              {ocrResult.matchedDay === 'yesterday' ? (
+                              {ocrResult.inferredYesterdayFromClock && ocrResult.screenshotTime ? (
+                                <>
+                                  ✅ AI Xác Thực: Ảnh chụp lúc {ocrResult.screenshotTime} tối qua • Tự động ghi nhận cho hôm qua ({yesterdayDisplayDM})
+                                </>
+                              ) : ocrResult.matchedDay === 'yesterday' ? (
                                 <>
                                   ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Thành tích hôm qua ({yesterdayDisplayDM}) • Hợp lệ nộp bù
                                 </>
@@ -1127,6 +1131,13 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                                 ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
                                 : ''}
                               {ocrResult.deviceType === 'watch_photo' ? ' (Mặt đồng hồ)' : ''}
+                              {ocrResult.matchedDay && selectedLogDay !== ocrResult.matchedDay
+                                ? ` · Bạn đang chọn ghi nhận cho ${
+                                    isYesterdayMode
+                                      ? `hôm qua (${yesterdayDisplayDM})`
+                                      : `hôm nay (${localTime.displayDateDM})`
+                                  }`
+                                : ''}
                             </span>
                           </div>
                         ) : ocrResult.dateStatus === 'MISMATCH' ? (
@@ -1485,6 +1496,8 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
             <img
               src={proofPreview}
               alt="Full-screen step proof evidence"
+              loading="lazy"
+              decoding="async"
               onClick={(e) => e.stopPropagation()}
               className="w-auto max-w-full max-h-[84dvh] object-contain rounded-xl border border-[#262A34] shadow-2xl bg-[#0B0D10]"
             />

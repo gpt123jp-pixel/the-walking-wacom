@@ -12,21 +12,25 @@ export const WACOM_PENDING_STEP_LOG_KEY = 'wacom_pending_step_log';
  */
 export const CACHE_KEYS = {
   USERS: 'wacom_cache_users_v2',
+  TEAM_BATTLE_STATE: 'wacom_cache_tb_state_v2',
   ACTIVITY_FEED: 'wacom_cache_feed_v2',
   MOMENTS: 'wacom_cache_moments_v2',
   SPECIAL_EVENTS: 'wacom_cache_events_v2',
   BOTTOM_UP_LINEUPS: 'wacom_cache_bu_v2',
   RANGE_LOGS_PREFIX: 'wacom_cache_range_v2_',
+  CLOSED_LOGS_PREFIX: 'wacom_cache_closed_logs_v2_',
   MEMBER_HISTORY_PREFIX: 'wacom_cache_mhist_v2_',
 } as const;
 
 export const CACHE_TTL_MS = {
   USERS: 10 * 60 * 1000, // 10 minutes
+  TEAM_BATTLE_STATE: 24 * 60 * 60 * 1000, // 24 hours (revalidated live via onSnapshot)
   ACTIVITY_FEED: 5 * 60 * 1000, // 5 minutes
   MOMENTS: 10 * 60 * 1000, // 10 minutes
   SPECIAL_EVENTS: 15 * 60 * 1000, // 15 minutes
   BOTTOM_UP_LINEUPS: 15 * 60 * 1000, // 15 minutes
-  HISTORICAL_LOGS: 10 * 60 * 1000, // 10 minutes
+  HISTORICAL_LOGS: 10 * 60 * 1000, // 10 minutes (recent/open window)
+  CLOSED_LOGS: 24 * 60 * 60 * 1000, // 24 hours (immutable finalized days < yesterday)
 } as const;
 
 export interface PendingStepLogEntry {
@@ -125,6 +129,7 @@ export function clearOnceFlag(key: string): void {
 
 interface StoredCacheEnvelope<T> {
   expiresAt: number;
+  savedAt?: number;
   data: T;
 }
 
@@ -138,10 +143,34 @@ export function readLocalCache<T>(key: string): T | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredCacheEnvelope<T>;
     if (!parsed || typeof parsed.expiresAt !== 'number' || parsed.expiresAt <= Date.now()) {
-      localStorage.removeItem(key);
       return null;
     }
     return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stale-While-Revalidate reader: returns cached data immediately even if TTL expired,
+ * along with `isFresh` flag so UI renders at 0ms while revalidating silently in the background.
+ */
+export function readStaleLocalCache<T>(
+  key: string
+): { data: T; isFresh: boolean; savedAt: number } | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredCacheEnvelope<T>;
+    if (!parsed || parsed.data === undefined || typeof parsed.expiresAt !== 'number') {
+      return null;
+    }
+    return {
+      data: parsed.data,
+      isFresh: parsed.expiresAt > Date.now(),
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : parsed.expiresAt,
+    };
   } catch {
     return null;
   }
@@ -153,8 +182,10 @@ export function readLocalCache<T>(key: string): T | null {
 export function writeLocalCache<T>(key: string, data: T, ttlMs: number): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
+    const now = Date.now();
     const envelope: StoredCacheEnvelope<T> = {
-      expiresAt: Date.now() + ttlMs,
+      savedAt: now,
+      expiresAt: now + ttlMs,
       data,
     };
     localStorage.setItem(key, JSON.stringify(envelope));

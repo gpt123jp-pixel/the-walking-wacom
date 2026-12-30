@@ -706,6 +706,8 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         <img
                           src={avatarUrl}
                           alt="Avatar preview"
+                          loading="lazy"
+                          decoding="async"
                           className="w-16 h-16 rounded-full object-cover border border-brand-cyan shrink-0"
                         />
                       ) : (

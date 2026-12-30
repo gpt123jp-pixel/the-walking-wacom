@@ -1,7 +1,42 @@
-import { OcrDateStatus, OcrDeviceType, OcrVerificationResult } from '../types/wacom';
+import {
+  OcrDateLabel,
+  OcrDateStatus,
+  OcrDeviceType,
+  OcrVerificationResult,
+} from '../types/wacom';
 import { getPreviousDateKey, releaseCanvas } from './scoring';
 
 export const AI_DISCONNECTED_PREFIX = '⚠️ Mất kết nối AI';
+
+function getCurrentClockInTz(timezone: string): { hour: number; minute: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone || 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      return { hour, minute };
+    }
+  } catch {
+    // Fallback to browser local clock
+  }
+  const now = new Date();
+  return { hour: now.getHours(), minute: now.getMinutes() };
+}
+
+function parseClockMinutes(hhmm?: string | null): number | null {
+  if (!hhmm || typeof hhmm !== 'string') return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
 
 interface GeminiFetchResult {
   ok: boolean;
@@ -113,6 +148,8 @@ async function callGeminiOcrOnce(params: {
   imageDataUrl: string;
   todayDate: string;
   timezone: string;
+  uploadHour: number;
+  uploadMinute: number;
 }): Promise<GeminiFetchResult> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 9500);
@@ -124,6 +161,8 @@ async function callGeminiOcrOnce(params: {
         imageDataUrl: params.imageDataUrl,
         todayDate: params.todayDate,
         timezone: params.timezone,
+        uploadHour: params.uploadHour,
+        uploadMinute: params.uploadMinute,
       }),
       signal: controller.signal,
     });
@@ -813,7 +852,8 @@ async function runLocalAppScreenshotOcr(params: {
 
 function parseGeminiOcrData(
   data: Partial<OcrVerificationResult>,
-  todayDate: string
+  todayDate: string,
+  uploadMinutes: number
 ): OcrVerificationResult {
   const yesterdayDate = getPreviousDateKey(todayDate);
   const deviceType: OcrDeviceType =
@@ -835,6 +875,26 @@ function parseGeminiOcrData(
 
   const detectedDateText =
     typeof data.detectedDateText === 'string' ? data.detectedDateText.trim() : '';
+
+  const dateLabel: OcrDateLabel =
+    data.dateLabel === 'TODAY' ||
+    data.dateLabel === 'YESTERDAY' ||
+    data.dateLabel === 'SPECIFIC_DATE' ||
+    data.dateLabel === 'UNKNOWN'
+      ? data.dateLabel
+      : 'UNKNOWN';
+
+  const specificDate =
+    typeof data.specificDate === 'string' && data.specificDate.trim()
+      ? data.specificDate.trim()
+      : null;
+
+  const screenshotTime =
+    typeof data.screenshotTime === 'string' && /^\d{1,2}:\d{2}$/.test(data.screenshotTime.trim())
+      ? data.screenshotTime.trim()
+      : null;
+
+  let inferredYesterdayFromClock = Boolean(data.inferredYesterdayFromClock);
 
   let matchedDay: 'today' | 'yesterday' | undefined =
     data.matchedDay === 'today' || data.matchedDay === 'yesterday'
@@ -859,6 +919,23 @@ function parseGeminiOcrData(
     }
   }
 
+  // Client safety cross-check for Status Bar screenshotTime > uploadTime + 5 mins on "TODAY" screenshots
+  const imgMinutes = parseClockMinutes(screenshotTime);
+  const normDate = stripDiacritics(detectedDateText).toLowerCase();
+  const isRelativeToday =
+    dateLabel === 'TODAY' ||
+    ((normDate.includes('hom nay') || normDate.includes('today')) && dateLabel !== 'SPECIFIC_DATE');
+  if (isRelativeToday && imgMinutes !== null) {
+    if (imgMinutes > uploadMinutes + 5) {
+      dateStatus = 'MATCH';
+      matchedDay = 'yesterday';
+      inferredYesterdayFromClock = true;
+    } else if (!inferredYesterdayFromClock) {
+      dateStatus = 'MATCH';
+      matchedDay = 'today';
+    }
+  }
+
   const targetLogDate =
     dateStatus === 'MATCH'
       ? matchedDay === 'yesterday'
@@ -876,6 +953,10 @@ function parseGeminiOcrData(
     steps,
     detectedDateText,
     dateStatus,
+    dateLabel,
+    specificDate,
+    screenshotTime,
+    inferredYesterdayFromClock,
     ...(targetLogDate ? { targetLogDate } : {}),
     ...(dateStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
     confidence,
@@ -888,6 +969,8 @@ async function callGeminiWithFastRetry(params: {
   imageDataUrl: string;
   todayDate: string;
   timezone: string;
+  uploadHour: number;
+  uploadMinute: number;
 }): Promise<GeminiFetchResult> {
   const firstAttempt = await callGeminiOcrOnce(params);
   if (firstAttempt.ok || !firstAttempt.retryable) {
@@ -905,15 +988,21 @@ async function executeVerificationFlow(params: {
   onStatusChange?: (statusText: string) => void;
 }): Promise<OcrVerificationResult> {
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const uploadClock = getCurrentClockInTz(params.timezone);
+  const uploadMinutes = uploadClock.hour * 60 + uploadClock.minute;
 
   let lastErrorDetail = 'Lỗi mạng: Thiết bị đang ngoại tuyến';
 
   if (isOnline) {
     // Strictly 1 scan pass per selected image (no slow automatic Pass-2 Center Crop cascade)
-    const attemptResult = await callGeminiWithFastRetry(params);
+    const attemptResult = await callGeminiWithFastRetry({
+      ...params,
+      uploadHour: uploadClock.hour,
+      uploadMinute: uploadClock.minute,
+    });
 
     if (attemptResult.ok && attemptResult.data) {
-      return parseGeminiOcrData(attemptResult.data, params.todayDate);
+      return parseGeminiOcrData(attemptResult.data, params.todayDate, uploadMinutes);
     }
 
     lastErrorDetail = attemptResult.errorDetail || 'Lỗi không xác định từ máy chủ AI';

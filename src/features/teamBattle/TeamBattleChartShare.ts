@@ -1,5 +1,5 @@
 import { loadTeamAvatarImage } from '../../components/TeamAvatar';
-import { ThemeMode } from '../../types/wacom';
+import { ChartSnapshotBar, OfficialRecapTeamRow, ThemeMode } from '../../types/wacom';
 import { formatCompactBattleSteps } from './rules';
 import { BattleSeasonSummary, BattleTeamStanding } from './types';
 
@@ -487,6 +487,231 @@ export async function buildSeasonFinaleCanvas(params: {
   ctx.fillStyle = '#6B7280';
   ctx.font = '500 15px "JetBrains Mono", monospace';
   ctx.fillText('The Walking Wacom — You Never Walk Alone', 68, H - 54);
+
+  return canvas;
+}
+
+/**
+ * Render 09:00 AM Public Full-League Official Daily Recap Card (.PNG)
+ * Displays the 3 teams with Giải Chính (7v7v7), Trận Đấu Phụ (4v4v4), and Tổng điểm ngày,
+ * strictly respecting Fog of War for opponent step totals.
+ */
+export async function buildOfficial0900PublicRecapCanvas(params: {
+  dateLabel: string;
+  rows: OfficialRecapTeamRow[];
+  hasBottomUp: boolean;
+  fogActive: boolean;
+  viewerTeamId: string | null;
+  canSeeAll: boolean;
+  theme: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const { dateLabel, rows, hasBottomUp, fogActive, viewerTeamId, canSeeAll, theme } = params;
+  const isDark = theme === 'dark';
+  const W = 1080;
+  const H = Math.max(620, 320 + rows.length * 108);
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isDark ? '#0F1115' : '#F6F4EF';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = isDark ? '#171A21' : '#FFFFFF';
+  ctx.strokeStyle = '#F9D00E';
+  ctx.lineWidth = 3;
+  drawRoundedRect(ctx, 32, 32, W - 64, H - 64, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = isDark ? '#F9D00E' : '#8C6700';
+  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(`🏁 KẾT QUẢ CHÍNH THỨC NGÀY ${dateLabel} (CHỐT SỔ 09:00 AM)`, 68, 92);
+
+  ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
+  ctx.font = '600 16px "JetBrains Mono", monospace';
+  ctx.fillText(
+    fogActive && !canSeeAll
+      ? '🔒 SƯƠNG MÙ CHIẾN THUẬT · Công khai điểm xếp hạng, giữ kín bước đối thủ'
+      : '🔓 CÔNG KHAI TOÀN GIẢI · Giải Chính (7v7v7) + Trận Phụ Bottom-Up (4v4v4)',
+    68,
+    126
+  );
+
+  // Column header strip
+  const headerY = 176;
+  ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
+  ctx.font = '700 15px "JetBrains Mono", monospace';
+  ctx.fillText('ĐỘI THI ĐẤU', 84, headerY);
+  ctx.textAlign = 'right';
+  ctx.fillText('GIẢI CHÍNH', W - 360, headerY);
+  ctx.fillText('TRẬN PHỤ 4v4v4', W - 205, headerY);
+  ctx.fillText('TỔNG ĐIỂM', W - 84, headerY);
+  ctx.textAlign = 'left';
+
+  const avatars = await Promise.all(
+    rows.map((r) => loadTeamAvatarImage(r.teamId, r.teamName))
+  );
+
+  let y = 198;
+  rows.forEach((row, idx) => {
+    const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉';
+    const showSteps = !fogActive || canSeeAll || row.teamId === viewerTeamId;
+
+    ctx.fillStyle = isDark ? '#1D212B' : '#EFECE5';
+    drawRoundedRect(ctx, 68, y, W - 136, 86, 16);
+    ctx.fill();
+    if (idx === 0) {
+      ctx.strokeStyle = row.color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    const avatarImg = avatars[idx];
+    const nameX = avatarImg ? 148 : 92;
+    if (avatarImg) {
+      ctx.drawImage(avatarImg, 88, y + 20, 46, 46);
+    }
+
+    ctx.fillStyle = row.color;
+    ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(`${medal} #${row.rank} ${row.teamName}`, nameX, y + 40);
+
+    ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
+    ctx.font = '500 15px "JetBrains Mono", monospace';
+    ctx.fillText(
+      showSteps
+        ? `${row.effectiveSteps.toLocaleString('en-US')} bước QĐ · ${row.activeCount}/${row.memberCount} TV`
+        : '🔒 Bước quy đổi đang ẩn (Fog of War)',
+      nameX,
+      y + 66
+    );
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = isDark ? '#F2F4F8' : '#14161A';
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(`${row.mainPoints}đ`, W - 360, y + 52);
+
+    ctx.fillStyle = hasBottomUp && row.bottomUpPoints > 0 ? '#8FC341' : isDark ? '#9AA3B5' : '#6B7280';
+    ctx.fillText(hasBottomUp ? `+${row.bottomUpPoints}đ` : '—', W - 205, y + 52);
+
+    ctx.fillStyle = isDark ? '#F9D00E' : '#8C6700';
+    ctx.font = '700 26px "JetBrains Mono", monospace';
+    ctx.fillText(`${row.totalPoints}đ`, W - 84, y + 52);
+    ctx.textAlign = 'left';
+
+    y += 104;
+  });
+
+  ctx.fillStyle = '#6B7280';
+  ctx.font = '500 15px "JetBrains Mono", monospace';
+  ctx.fillText('The Walking Wacom — Team Battle Official 09:00 AM Recap', 68, H - 54);
+  return canvas;
+}
+
+/**
+ * Render 09:00 AM Internal Per-Team Step Ranking Bar Chart (.PNG) for Zalo sharing.
+ */
+export async function buildOfficial0900InternalTeamCanvas(params: {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  dateLabel: string;
+  totalSteps: number;
+  dayPoints?: number;
+  bars: ChartSnapshotBar[];
+  theme: ThemeMode;
+}): Promise<HTMLCanvasElement> {
+  const { teamId, teamName, teamColor, dateLabel, totalSteps, dayPoints, bars, theme } = params;
+  const isDark = theme === 'dark';
+  const W = 1080;
+  const H = 700;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = isDark ? '#0F1115' : '#F6F4EF';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = isDark ? '#171A21' : '#FFFFFF';
+  ctx.strokeStyle = teamColor;
+  ctx.lineWidth = 3;
+  drawRoundedRect(ctx, 32, 32, W - 64, H - 64, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  const teamAvatarImg = await loadTeamAvatarImage(teamId, teamName);
+  const headerTextX = teamAvatarImg ? 132 : 68;
+  if (teamAvatarImg) {
+    ctx.drawImage(teamAvatarImg, 68, 66, 50, 50);
+  }
+
+  ctx.fillStyle = teamColor;
+  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(`📊 XẾP HẠNG NỘI BỘ ${teamName.toUpperCase()} — NGÀY ${dateLabel}`, headerTextX, 92);
+
+  ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
+  ctx.font = '600 17px "JetBrains Mono", monospace';
+  ctx.fillText(
+    `Chốt sổ 09:00 AM · Tổng đội: ${totalSteps.toLocaleString('en-US')} bước QĐ${
+      typeof dayPoints === 'number' && dayPoints > 0 ? ` · ${dayPoints}đ ngày` : ''
+    }`,
+    headerTextX,
+    126
+  );
+
+  const sortedBars = [...bars].sort((a, b) => b.steps - a.steps || a.name.localeCompare(b.name));
+  const maxVal = Math.max(3000, ...sortedBars.map((b) => b.steps));
+  const plotLeft = 80;
+  const plotRight = W - 80;
+  const plotTop = 195;
+  const plotBottom = H - 140;
+  const plotH = plotBottom - plotTop;
+  const slotW = (plotRight - plotLeft) / Math.max(1, sortedBars.length);
+  const barW = Math.min(110, slotW * 0.62);
+
+  ctx.strokeStyle = isDark ? '#2C3240' : '#D5CFC3';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(plotLeft, plotBottom);
+  ctx.lineTo(plotRight, plotBottom);
+  ctx.stroke();
+
+  sortedBars.forEach((b, idx) => {
+    const cx = plotLeft + slotW * idx + slotW / 2;
+    const x = cx - barW / 2;
+    const h = b.steps > 0 ? Math.max(18, Math.round((b.steps / maxVal) * (plotH - 46))) : 8;
+    const y = plotBottom - h;
+
+    ctx.fillStyle = b.steps > 0 ? b.chartColor : isDark ? '#2C3240' : '#D5CFC3';
+    drawRoundedRect(ctx, x, y, barW, h, 10);
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = idx === 0 && b.steps > 0 ? '#F9D00E' : isDark ? '#F2F4F8' : '#14161A';
+    ctx.font = '700 18px "JetBrains Mono", monospace';
+    ctx.fillText(b.steps > 0 ? formatCompactBattleSteps(b.steps) : '0', cx, y - 12);
+
+    ctx.fillStyle = isDark ? '#F9E8C4' : '#14161A';
+    ctx.font = '700 17px "Plus Jakarta Sans", sans-serif';
+    const shortName = b.name.length > 10 ? `${b.name.slice(0, 9)}…` : b.name;
+    ctx.fillText(`#${idx + 1} ${shortName}`, cx, plotBottom + 32);
+
+    ctx.fillStyle = isDark ? '#9AA3B5' : '#4B5563';
+    ctx.font = '500 14px "JetBrains Mono", monospace';
+    const mult = b.multiplier && b.multiplier > 1 ? ` · ×${b.multiplier}` : '';
+    const rawStr =
+      typeof b.rawSteps === 'number' && b.rawSteps > 0
+        ? `Gốc ${formatCompactBattleSteps(b.rawSteps)}${mult}`
+        : `${b.steps.toLocaleString('en-US')} bước`;
+    ctx.fillText(rawStr, cx, plotBottom + 56);
+  });
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#6B7280';
+  ctx.font = '500 15px "JetBrains Mono", monospace';
+  ctx.fillText('Báo cáo nội bộ 09:00 AM · The Walking Wacom Team Battle', 68, H - 56);
 
   return canvas;
 }

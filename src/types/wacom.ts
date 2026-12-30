@@ -10,11 +10,17 @@ export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
 
 export type OcrDeviceType = 'watch_photo' | 'app_screenshot';
 
+export type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'UNKNOWN';
+
 export interface OcrVerificationResult {
   deviceType?: OcrDeviceType;
   steps: number | null;
   detectedDateText: string;
   dateStatus: OcrDateStatus;
+  dateLabel?: OcrDateLabel;
+  specificDate?: string | null;
+  screenshotTime?: string | null; // 24h "HH:mm" from phone Status Bar, or null
+  inferredYesterdayFromClock?: boolean;
   targetLogDate?: string; // YYYY-MM-DD (todayDate or yesterdayDate when MATCH)
   matchedDay?: 'today' | 'yesterday';
   confidence: number;
@@ -204,7 +210,7 @@ export type ReactionEmojiKey = 'laugh' | 'fire' | 'clap';
 
 export type BanterScenario = 'top_battle' | 'pass_nudge' | 'rank_chase' | 'golden_hour';
 
-export type ChartSnapshotSlot = '2100' | '2200' | '2359';
+export type ChartSnapshotSlot = '0900' | '2100' | '2200' | '2359';
 
 export interface ChartSnapshotBar {
   memberId: string;
@@ -212,11 +218,26 @@ export interface ChartSnapshotBar {
   avatarUrl?: string;
   chartColor: string;
   steps: number;
+  rawSteps?: number;
+  multiplier?: number;
   targetSteps: number;
   pct: number;
   passed: boolean;
   frozen: boolean;
   pts: number;
+}
+
+export interface OfficialRecapTeamRow {
+  teamId: string;
+  teamName: string;
+  color: string;
+  rank: number;
+  mainPoints: number;
+  bottomUpPoints: number;
+  totalPoints: number;
+  effectiveSteps: number;
+  activeCount: number;
+  memberCount: number;
 }
 
 export interface ActivityEvent {
@@ -245,6 +266,12 @@ export interface ActivityEvent {
   snapshotSlot?: ChartSnapshotSlot;
   snapshotDate?: string; // YYYY-MM-DD
   snapshotBars?: ChartSnapshotBar[];
+  officialRecapKind?: 'public' | 'team';
+  recapTeamId?: string;
+  recapTeamName?: string;
+  recapTeamColor?: string;
+  recapHasBottomUp?: boolean;
+  recapTeamRows?: OfficialRecapTeamRow[];
   missingMemberNames?: string[];
   passedCount?: number;
   totalCount?: number;

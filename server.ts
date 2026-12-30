@@ -29,14 +29,64 @@ const PER_CALL_TIMEOUT_MS = 7500;
 const TOTAL_REQUEST_BUDGET_MS = 9200;
 const MIN_REMAINING_BUDGET_MS = 1200;
 
+type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'UNKNOWN';
+
 interface OcrVerifyResponse {
   deviceType: 'watch_photo' | 'app_screenshot';
   steps: number | null;
   detectedDateText: string;
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
+  dateLabel?: OcrDateLabel;
+  specificDate?: string | null;
+  screenshotTime?: string | null;
+  inferredYesterdayFromClock?: boolean;
   targetLogDate?: string;
   matchedDay?: 'today' | 'yesterday';
   confidence: number;
+}
+
+function parseClockTimeHHMM(raw: unknown): { formatted: string; minutes: number } | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!cleaned || cleaned === 'NULL' || cleaned === 'NONE' || cleaned === 'N/A') return null;
+  const m = /^(\d{1,2})[:h.](\d{2})(?:\s*(AM|PM|SA|CH))?$/i.exec(cleaned);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2]);
+  const meridiem = m[3]?.toUpperCase();
+  if (!Number.isFinite(hour) || !Number.isFinite(minute) || minute < 0 || minute > 59) return null;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null;
+    if ((meridiem === 'PM' || meridiem === 'CH') && hour < 12) hour += 12;
+    if ((meridiem === 'AM' || meridiem === 'SA') && hour === 12) hour = 0;
+  } else if (hour < 0 || hour > 23) {
+    return null;
+  }
+  return {
+    formatted: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    minutes: hour * 60 + minute,
+  };
+}
+
+function getCurrentClockMinutesInTz(timezone: string): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone || 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    if (Number.isFinite(h) && Number.isFinite(m)) {
+      return h * 60 + m;
+    }
+  } catch {
+    // Fallback to Asia/Ho_Chi_Minh UTC+7
+  }
+  const nowUtc = new Date();
+  const vnTotal = ((nowUtc.getUTCHours() + 7) % 24) * 60 + nowUtc.getUTCMinutes();
+  return vnTotal;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -151,6 +201,8 @@ async function createServer() {
         imageDataUrl?: unknown;
         todayDate?: unknown;
         timezone?: unknown;
+        uploadHour?: unknown;
+        uploadMinute?: unknown;
       };
 
       if (typeof body.imageDataUrl !== 'string' || !body.imageDataUrl.startsWith('data:image/')) {
@@ -186,6 +238,19 @@ async function createServer() {
         typeof body.timezone === 'string' && body.timezone.length <= 64
           ? body.timezone
           : 'Asia/Ho_Chi_Minh';
+
+      const hasValidClientClock =
+        typeof body.uploadHour === 'number' &&
+        Number.isInteger(body.uploadHour) &&
+        body.uploadHour >= 0 &&
+        body.uploadHour <= 23 &&
+        typeof body.uploadMinute === 'number' &&
+        Number.isInteger(body.uploadMinute) &&
+        body.uploadMinute >= 0 &&
+        body.uploadMinute <= 59;
+      const uploadNowMinutes = hasValidClientClock
+        ? (body.uploadHour as number) * 60 + (body.uploadMinute as number)
+        : getCurrentClockMinutesInTz(timezone);
 
       const [yearStr, monthStr, dayStr] = todayDate.split('-');
       const todayYear = Number(yearStr);
@@ -262,6 +327,10 @@ async function createServer() {
         `TODAY ("today"): ${todayDate} | ${dmy} | ${dm} | ${md} | ${todayDay}/${todayMonth} | ${todayMonth}/${todayDay} | Hôm nay | Today | 今日 | 今天 | ${todayDay} thg ${todayMonth} | ${viWeekdayFull} ${todayDay} | ${viWeekdayShort} ${todayDay} | ${viWeekdayAlt} | ${enWeekday} ${todayDay} | ${enMonth} ${todayDay} | ${todayDay}日 ${jaWeekday} | ${zhWeekday} ${todayDay}`,
         `YESTERDAY ("yesterday"): ${yesterdayDate} | ${ydmy} | ${ydm} | ${ymd} | ${yDay}/${yMonth} | ${yMonth}/${yDay} | Hôm qua | Yesterday | 昨日 | 昨天 | ${yDay} thg ${yMonth} | ${yViWeekdayFull} ${yDay} | ${yViWeekdayShort} ${yDay} | ${yViWeekdayAlt} | ${yEnWeekday} ${yDay} | ${yEnMonth} ${yDay} | ${yDay}日 ${yJaWeekday} | ${yZhWeekday} ${yDay}`,
         '',
+        'PHONE STATUS BAR CLOCK (screenshotTime):',
+        '- Look at the very top-left or top-right Status Bar of the phone screenshot (next to Wi-Fi/5G/battery icons) and read the exact clock time in 24-hour "HH:mm" format (e.g. "23:14", "09:21"; convert 12h AM/PM to 24h).',
+        '- Set screenshotTime to null if the status bar clock is cropped out, unreadable, or this is a watch_photo without a phone status bar.',
+        '',
         'WATCH PHOTO (deviceType="watch_photo") — including Garmin/smartwatch with custom photo or galaxy wallpaper:',
         '- Ignore giant digital clock at bottom/center (e.g. "21:04", "06:48", "19:14", stacked "20"/"47"); record in detectedClockTime ONLY, NEVER in steps.',
         '- Put calendar date (e.g. "16/12", "12/10", "Thứ 4 9", "12/09 WED") in detectedDateText ONLY, NEVER merge date + clock into steps.',
@@ -275,12 +344,21 @@ async function createServer() {
         '- Apple Health: number under "TỔNG"/"TOTAL" -> steps; ignore "Điểm nổi bật"/"Highlights" averages & sub-sessions.',
         '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k).',
         '',
-        'DATE: Never read "3.16 km" as date. TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
+        'DATE & dateLabel:',
+        '- Never read "3.16 km" as date.',
+        '- If image literally displays "Hôm nay"/"Today"/"今日"/"今天": dateLabel="TODAY", specificDate=null.',
+        '- If image literally displays "Hôm qua"/"Yesterday"/"昨日"/"昨天": dateLabel="YESTERDAY", specificDate=null.',
+        '- If image displays an explicit calendar date (e.g. "28/12", "Dec 28", "2026-12-28"): dateLabel="SPECIFIC_DATE", specificDate="<date string>".',
+        '- Otherwise: dateLabel="UNKNOWN", specificDate=null.',
+        '- TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
       ].join('\n');
 
       interface RawGeminiOcrPayload {
         deviceType?: 'watch_photo' | 'app_screenshot';
         detectedClockTime?: string;
+        screenshotTime?: string | null;
+        dateLabel?: OcrDateLabel;
+        specificDate?: string | null;
         appGoalSteps?: number | null;
         goalPercent?: number | null;
         steps?: number | null;
@@ -299,6 +377,12 @@ async function createServer() {
             enum: ['watch_photo', 'app_screenshot'],
           },
           detectedClockTime: { type: Type.STRING },
+          screenshotTime: { type: Type.STRING, nullable: true },
+          dateLabel: {
+            type: Type.STRING,
+            enum: ['TODAY', 'YESTERDAY', 'SPECIFIC_DATE', 'UNKNOWN'],
+          },
+          specificDate: { type: Type.STRING, nullable: true },
           appGoalSteps: { type: Type.INTEGER, nullable: true },
           goalPercent: { type: Type.NUMBER, nullable: true },
           steps: { type: Type.INTEGER, nullable: true },
@@ -316,6 +400,8 @@ async function createServer() {
         required: [
           'deviceType',
           'detectedClockTime',
+          'screenshotTime',
+          'dateLabel',
           'steps',
           'detectedDateText',
           'dateStatus',
@@ -373,7 +459,7 @@ async function createServer() {
               config: {
                 systemInstruction,
                 temperature: 0,
-                maxOutputTokens: 150,
+                maxOutputTokens: 220,
                 ...(attempt.model.startsWith('gemini-2.5-')
                   ? { thinkingConfig: { thinkingBudget: 0 } }
                   : {}),
@@ -482,15 +568,42 @@ async function createServer() {
       const detectedDateText =
         typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
+      const parsedStatusBarClock = parseClockTimeHHMM(parsed.screenshotTime);
+      const screenshotTime = parsedStatusBarClock ? parsedStatusBarClock.formatted : null;
+
+      let dateLabel: OcrDateLabel =
+        parsed.dateLabel === 'TODAY' ||
+        parsed.dateLabel === 'YESTERDAY' ||
+        parsed.dateLabel === 'SPECIFIC_DATE' ||
+        parsed.dateLabel === 'UNKNOWN'
+          ? parsed.dateLabel
+          : 'UNKNOWN';
+
+      const specificDate =
+        typeof parsed.specificDate === 'string' && parsed.specificDate.trim().length > 0
+          ? parsed.specificDate.trim().slice(0, 40)
+          : null;
+
       // Deterministic Today + Yesterday post-check across watch faces and app headers
+      let isRelativeTodayKeyword = false;
       if (detectedDateText) {
         const norm = detectedDateText.toLowerCase();
-        const matchesToday =
+        isRelativeTodayKeyword =
           norm.includes('hôm nay') ||
           norm.includes('hom nay') ||
           norm.includes('today') ||
           norm.includes('今日') ||
-          norm.includes('今天') ||
+          norm.includes('今天');
+
+        const isRelativeYesterdayKeyword =
+          norm.includes('hôm qua') ||
+          norm.includes('hom qua') ||
+          norm.includes('yesterday') ||
+          norm.includes('昨日') ||
+          norm.includes('昨天');
+
+        const matchesToday =
+          isRelativeTodayKeyword ||
           norm.includes(todayDate) ||
           norm.includes(`${todayDay}/${todayMonth}`) ||
           norm.includes(`${todayMonth}/${todayDay}`) ||
@@ -505,11 +618,7 @@ async function createServer() {
           (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
 
         const matchesYesterday =
-          norm.includes('hôm qua') ||
-          norm.includes('hom qua') ||
-          norm.includes('yesterday') ||
-          norm.includes('昨日') ||
-          norm.includes('昨天') ||
+          isRelativeYesterdayKeyword ||
           norm.includes(yesterdayDate) ||
           norm.includes(`${yDay}/${yMonth}`) ||
           norm.includes(`${yMonth}/${yDay}`) ||
@@ -523,12 +632,36 @@ async function createServer() {
             (norm.includes(String(yDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
           (norm.includes(yViWeekdayShort.toLowerCase()) && norm.includes(String(yDay)));
 
+        if (isRelativeTodayKeyword && dateLabel === 'UNKNOWN') {
+          dateLabel = 'TODAY';
+        } else if (isRelativeYesterdayKeyword && dateLabel === 'UNKNOWN') {
+          dateLabel = 'YESTERDAY';
+        }
+
         if (matchesToday) {
           validStatus = 'MATCH';
           matchedDay = 'today';
         } else if (matchesYesterday) {
           validStatus = 'MATCH';
           matchedDay = 'yesterday';
+        }
+      }
+
+      // Status Bar Clock Inference (Asia/Ho_Chi_Minh):
+      // If screenshot shows relative "Hôm nay"/"Today" (dateLabel === 'TODAY') AND Status Bar clock
+      // is more than 5 minutes in the future relative to actual upload time (e.g. 23:14 uploaded at 08:00),
+      // the screenshot was taken last night -> automatically assign to yesterdayDate!
+      let inferredYesterdayFromClock = false;
+      const isTodayRelativeScreenshot =
+        dateLabel === 'TODAY' || (isRelativeTodayKeyword && dateLabel !== 'SPECIFIC_DATE');
+      if (isTodayRelativeScreenshot && parsedStatusBarClock) {
+        if (parsedStatusBarClock.minutes > uploadNowMinutes + 5) {
+          validStatus = 'MATCH';
+          matchedDay = 'yesterday';
+          inferredYesterdayFromClock = true;
+        } else {
+          validStatus = 'MATCH';
+          matchedDay = 'today';
         }
       }
 
@@ -549,6 +682,10 @@ async function createServer() {
         steps: validSteps,
         detectedDateText,
         dateStatus: validStatus,
+        dateLabel,
+        specificDate,
+        screenshotTime,
+        inferredYesterdayFromClock,
         ...(targetLogDate ? { targetLogDate } : {}),
         ...(validStatus === 'MATCH' && matchedDay ? { matchedDay } : {}),
         confidence: validConfidence,

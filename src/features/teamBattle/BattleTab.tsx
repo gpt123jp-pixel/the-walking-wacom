@@ -162,6 +162,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
             stageLabel: stageBounds.label,
             startDate: stageBounds.startDate,
             endDate: stageBounds.endDate,
+            lockedDateKey: null,
             standings: [],
             goldenBoot: null,
             backboneAwards: [],
@@ -178,6 +179,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
           },
           computedLineupForToday: null,
           availableDates: [],
+          lockedDateKey: null,
         };
       }
       return computeBattleStandings({
@@ -949,8 +951,17 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                             <Lock className="w-5 h-5 text-brand-amber mb-1" />
                             <span className="text-xs font-bold text-ink-gold">🔒 Ẩn</span>
                             <span className="text-[11px] font-mono text-ink-muted mt-0.5">
-                              {scopePts > 0 ? `${scopePts}đ tổng` : '0đ · Chờ cập nhật'}
+                              {effectiveSelectedDate === 'ALL'
+                                ? `${scopePts}đ chốt mùa`
+                                : scopePts > 0
+                                ? `${scopePts}đ tạm tính`
+                                : '0đ · Chờ cập nhật'}
                             </span>
+                            {effectiveSelectedDate === 'ALL' && team.todayRankPoints > 0 && (
+                              <span className="text-[10px] font-mono text-brand-amber mt-0.5">
+                                Hôm nay: +{team.todayRankPoints}đ
+                              </span>
+                            )}
                             <span className="text-[10px] text-brand-cyan font-medium mt-1">
                               👥 {team.memberCount} TV · Xem tên
                             </span>
@@ -1050,21 +1061,52 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               {/* Left: 3-Column Team Standings + Roster */}
               <div className="lg:col-span-7 bg-surface-card border border-line rounded-2xl p-4 sm:p-5 space-y-3">
-                <div className="space-y-1">
-                  <h3 className="text-base font-bold text-ink flex items-center gap-2">
-                    <Trophy className="w-4 h-4 text-brand-amber shrink-0" />
-                    <span>
-                      Bảng Xếp Hạng Đội (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-bold text-ink flex items-center gap-2">
+                      <Trophy className="w-4 h-4 text-brand-amber shrink-0" />
+                      <span>
+                        {effectiveSelectedDate === 'ALL'
+                          ? `Bảng Tổng Sắp Mùa Giải (${maskedStandings.length} Đội)`
+                          : effectiveSelectedDate === todayDateKey
+                          ? `Điểm Tạm Tính Hôm Nay (${formatDateKeyDM(todayDateKey)})`
+                          : `Bảng Điểm Ngày ${formatDateKeyDM(effectiveSelectedDate)}`}
+                      </span>
+                    </h3>
+                    <span className="text-[11px] font-mono font-semibold text-ink-muted">
                       {viewStage === 'main'
-                        ? 'Chính 20–15–10 + Bottom-Up +6/+4/+2'
-                        : 'Demo 4đ – 3đ – 2đ – 1đ'}
-                      )
+                        ? 'Chính 20–15–10 + 4v4v4 +6/+4/+2'
+                        : 'Demo 4–3–2–1đ'}
                     </span>
-                  </h3>
-                  <p className="text-xs text-ink-muted leading-relaxed">
-                    0 bước = 0 điểm. Chốt sổ điểm đội ngày hôm qua lúc{' '}
-                    <strong className="text-ink">09:00 AM</strong> sáng hôm sau (GMT+7).
-                  </p>
+                  </div>
+
+                  {/* Transparent 09:00 AM Lock Status Label */}
+                  <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-sub border border-line text-[11px] font-mono text-ink-body">
+                    <span>
+                      {battleMetrics.lockedDateKey ? (
+                        <>
+                          🔒 Điểm tổng cả mùa tính đến hết ngày{' '}
+                          <strong className="text-ink-gold">
+                            {formatDateKeyDM(battleMetrics.lockedDateKey)}
+                          </strong>{' '}
+                          (chốt lúc 09:00 AM)
+                        </>
+                      ) : (
+                        <>
+                          🔒 Điểm tổng cả mùa chưa chốt sổ (chốt lần đầu lúc{' '}
+                          <strong className="text-ink-gold">09:00 AM</strong> sáng mai)
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  {effectiveSelectedDate === todayDateKey && (
+                    <p className="text-[11px] text-ink-muted leading-relaxed">
+                      ⚡ Đang xem <strong className="text-brand-cyan">Điểm ngày (Real-Time)</strong>{' '}
+                      cập nhật trực tiếp theo bước nộp trong ngày — chưa cộng dồn vào Điểm tổng cả
+                      mùa cho đến 09:00 AM sáng mai.
+                    </p>
+                  )}
                 </div>
 
                 {/* 3-Column Summary Header */}
@@ -1073,7 +1115,13 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                     <div className="col-span-5">Đội thi đấu</div>
                     <div className="col-span-2 text-right">Chính</div>
                     <div className="col-span-2 text-right">4v4v4</div>
-                    <div className="col-span-3 text-right text-ink-gold">Tổng điểm</div>
+                    <div className="col-span-3 text-right text-ink-gold">
+                      {effectiveSelectedDate === 'ALL'
+                        ? 'Tổng mùa'
+                        : effectiveSelectedDate === todayDateKey
+                        ? 'Tạm tính'
+                        : 'Tổng ngày'}
+                    </div>
                   </div>
                 )}
 
@@ -1100,6 +1148,8 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         : team.dayRankPoints;
                     const isWaitingForSteps =
                       displayTotalPts === 0 && (displaySteps === null || displaySteps === 0);
+                    const isTodayWithinStage =
+                      todayDateKey >= stageBounds.startDate && todayDateKey <= stageBounds.endDate;
 
                     return (
                       <div key={team.teamId} className="py-3.5 space-y-2.5">
@@ -1131,11 +1181,22 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                                     </span>
                                   )}
                                 </div>
-                                {team.teamSlogan && (
+                                {effectiveSelectedDate === 'ALL' && isTodayWithinStage ? (
+                                  <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-brand-cyan/10 border border-brand-cyan/30 text-[10px] font-mono text-brand-cyan max-w-full truncate">
+                                    <span>Hôm nay (tạm tính): +{team.todayRankPoints}đ</span>
+                                  </div>
+                                ) : effectiveSelectedDate === todayDateKey ? (
+                                  <div className="mt-0.5 text-[10px] font-mono text-ink-muted truncate">
+                                    Tổng mùa (đã chốt):{' '}
+                                    <strong className="text-ink-gold">
+                                      {team.cumulativeRankPoints}đ
+                                    </strong>
+                                  </div>
+                                ) : team.teamSlogan ? (
                                   <div className="text-[11px] text-ink-muted italic truncate">
                                     “{team.teamSlogan}”
                                   </div>
-                                )}
+                                ) : null}
                               </div>
                             </div>
 
@@ -1149,7 +1210,9 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
 
                             <div className="col-span-3 text-right font-mono tabular-nums">
                               <div className="text-sm font-extrabold text-ink-gold">
-                                {displayTotalPts}đ
+                                {effectiveSelectedDate === todayDateKey && displayTotalPts > 0
+                                  ? `+${displayTotalPts}đ`
+                                  : `${displayTotalPts}đ`}
                               </div>
                               <div className="text-[10px] text-ink-muted truncate">
                                 {isHidden

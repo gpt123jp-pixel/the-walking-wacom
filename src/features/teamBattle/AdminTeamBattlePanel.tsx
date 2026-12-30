@@ -783,6 +783,8 @@ export const AdminTeamBattlePanel: React.FC<AdminTeamBattlePanelProps> = ({
             <img
               src={currentPosterUrl}
               alt="Poster giải thưởng Main Event"
+              loading="lazy"
+              decoding="async"
               className="w-14 h-14 rounded-xl object-cover border border-line shrink-0"
             />
             <div className="min-w-0">

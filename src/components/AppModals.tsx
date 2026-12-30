@@ -610,6 +610,8 @@ export const QuickRegisterModal: React.FC<{
             <img
               src={avatarUrl}
               alt="Avatar preview"
+              loading="lazy"
+              decoding="async"
               className="w-16 h-16 rounded-full object-cover border border-brand-cyan"
             />
           ) : (
@@ -1212,6 +1214,8 @@ export const ShareModal: React.FC<{
             <img
               src={payload.imageDataUrl}
               alt="Xem trước ảnh chia sẻ .PNG"
+              loading="lazy"
+              decoding="async"
               className="w-full max-h-72 object-contain rounded-lg mx-auto"
             />
           </div>

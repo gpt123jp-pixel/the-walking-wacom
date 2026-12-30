@@ -93,26 +93,26 @@ export const MomentsTab: React.FC<MomentsTabProps> = React.memo(({
     }
   };
 
-  const handlePublish = async (e: React.FormEvent) => {
+  const handlePublish = (e: React.FormEvent) => {
     e.preventDefault();
     if (!previewUrl || !caption.trim() || isSubmitting) return;
+    const payload = {
+      imageUrl: previewUrl,
+      imageSizeKB: previewKB,
+      caption: caption.trim(),
+      location: location.trim() || weather.locationName,
+      stepsTag: Math.max(0, parseInt(stepsTag, 10) || 0),
+    };
+    // Instant 0ms Optimistic UI: clear & close composer immediately while Firestore syncs in background
+    setCaption('');
+    setLocation('');
+    setPreviewUrl('');
+    setPreviewKB(undefined);
+    setComposerOpen(false);
     setIsSubmitting(true);
-    try {
-      await onCreateMoment({
-        imageUrl: previewUrl,
-        imageSizeKB: previewKB,
-        caption: caption.trim(),
-        location: location.trim() || weather.locationName,
-        stepsTag: Math.max(0, parseInt(stepsTag, 10) || 0),
-      });
-      setCaption('');
-      setLocation('');
-      setPreviewUrl('');
-      setPreviewKB(undefined);
-      setComposerOpen(false);
-    } finally {
+    Promise.resolve(onCreateMoment(payload)).finally(() => {
       setIsSubmitting(false);
-    }
+    });
   };
 
   return (

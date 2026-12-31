@@ -761,27 +761,60 @@ export function findMemberBattleTeam(
   return teams.find((t) => t.resolvedMembers.some((m) => m.id === memberId)) || null;
 }
 
-/** Helper to assign tie-aware rank points (0 steps => 0 points always) */
+/**
+ * Assign rank points for daily team matches (Main 7v7v7 & Bottom-Up 4v4v4):
+ * - 0 effective steps -> unranked (rank 0, 0 pts)
+ * - Primary sort: totalEffectiveSteps DESC
+ * - Sole Tie-Breaker: uncapped totalRawSteps DESC (only ties if BOTH totalEff AND totalRaw match)
+ */
 function scoreTeamsByTable(
-  rows: Array<{ teamId: string; totalEff: number }>,
+  rows: Array<{ teamId: string; totalEff: number; totalRaw: number }>,
   pointsTable: readonly number[]
-): Map<string, { pts: number; rank: number }> {
-  const result = new Map<string, { pts: number; rank: number }>();
-  rows.forEach((r) => result.set(r.teamId, { pts: 0, rank: 0 }));
+): Map<string, { pts: number; rank: number; tieBreakerApplied: boolean }> {
+  const result = new Map<string, { pts: number; rank: number; tieBreakerApplied: boolean }>();
+  rows.forEach((r) => result.set(r.teamId, { pts: 0, rank: 0, tieBreakerApplied: false }));
 
   const active = rows
     .filter((r) => r.totalEff > 0)
-    .sort((a, b) => b.totalEff - a.totalEff);
+    .sort((a, b) => b.totalEff - a.totalEff || b.totalRaw - a.totalRaw);
+
+  // Flag teams belonging to an identical totalEff group whose ranks were separated by totalRaw
+  const effGroups = new Map<number, Array<{ teamId: string; totalRaw: number }>>();
+  for (const row of active) {
+    const list = effGroups.get(row.totalEff) ?? [];
+    list.push({ teamId: row.teamId, totalRaw: row.totalRaw });
+    effGroups.set(row.totalEff, list);
+  }
+  const tieBrokenTeamIds = new Set<string>();
+  effGroups.forEach((group) => {
+    if (group.length >= 2) {
+      const distinctRaws = new Set(group.map((g) => g.totalRaw));
+      if (distinctRaws.size >= 2) {
+        group.forEach((g) => tieBrokenTeamIds.add(g.teamId));
+      }
+    }
+  });
 
   let prevEff: number | null = null;
+  let prevRaw: number | null = null;
   let tiedIdx = 0;
   active.forEach((row, idx) => {
-    if (prevEff === null || row.totalEff < prevEff) {
+    if (
+      prevEff === null ||
+      prevRaw === null ||
+      row.totalEff < prevEff ||
+      row.totalRaw < prevRaw
+    ) {
       tiedIdx = idx;
       prevEff = row.totalEff;
+      prevRaw = row.totalRaw;
     }
     const pts = pointsTable[Math.min(tiedIdx, pointsTable.length - 1)] ?? 0;
-    result.set(row.teamId, { pts, rank: tiedIdx + 1 });
+    result.set(row.teamId, {
+      pts,
+      rank: tiedIdx + 1,
+      tieBreakerApplied: tieBrokenTeamIds.has(row.teamId),
+    });
   });
 
   return result;
@@ -899,16 +932,20 @@ export function computeBattleStandings(params: {
   const cumulativeMainPtsByTeam = new Map<string, number>();
   const cumulativeBottomUpPtsByTeam = new Map<string, number>();
   const cumulativeEffByTeam = new Map<string, number>();
+  const cumulativeRawByTeam = new Map<string, number>();
   const cumulativeMemberEff = new Map<string, number>();
   const cumulativeMemberRaw = new Map<string, number>();
   const dayMainPtsByDateAndTeam = new Map<string, Map<string, number>>();
+  const dayMainTieBreakByDateAndTeam = new Map<string, Map<string, boolean>>();
   const dayBottomUpPtsByDateAndTeam = new Map<string, Map<string, number>>();
+  const dayBottomUpTieBreakByDateAndTeam = new Map<string, Map<string, boolean>>();
   const bottomUpSummaryByDate = new Map<string, BottomUpDaySummary>();
 
   teams.forEach((t) => {
     cumulativeMainPtsByTeam.set(t.id, 0);
     cumulativeBottomUpPtsByTeam.set(t.id, 0);
     cumulativeEffByTeam.set(t.id, 0);
+    cumulativeRawByTeam.set(t.id, 0);
   });
 
   // In test_live mode when todayDateKey is outside the calendar range, still include todayDateKey
@@ -997,23 +1034,25 @@ export function computeBattleStandings(params: {
         .sort((a, b) => a.prevDayRank - b.prevDayRank);
 
       const totalEff = memberRows.reduce((sum, r) => sum + r.dayEffectiveSteps, 0);
+      const totalRaw = memberRows.reduce((sum, r) => sum + r.dayRawSteps, 0);
       return {
         team: t,
         members: memberRows,
         totalEff,
+        totalRaw,
       };
     });
 
     const bonusMap = isWaitingForLock
-      ? new Map(teams.map((t) => [t.id, { pts: 0, rank: 0 }]))
+      ? new Map(teams.map((t) => [t.id, { pts: 0, rank: 0, tieBreakerApplied: false }]))
       : scoreTeamsByTable(
-          teamDrafts.map((d) => ({ teamId: d.team.id, totalEff: d.totalEff })),
+          teamDrafts.map((d) => ({ teamId: d.team.id, totalEff: d.totalEff, totalRaw: d.totalRaw })),
           BOTTOM_UP_RANK_POINTS
         );
 
     const buTeams: BottomUpTeamStanding[] = teamDrafts
       .map((d) => {
-        const scored = bonusMap.get(d.team.id) || { pts: 0, rank: 0 };
+        const scored = bonusMap.get(d.team.id) || { pts: 0, rank: 0, tieBreakerApplied: false };
         return {
           teamId: d.team.id,
           teamName: d.team.name,
@@ -1022,6 +1061,8 @@ export function computeBattleStandings(params: {
           rank: scored.rank,
           bonusPoints: scored.pts,
           totalEffectiveSteps: d.totalEff,
+          totalRawSteps: d.totalRaw,
+          tieBreakerApplied: scored.tieBreakerApplied,
           members: d.members,
         };
       })
@@ -1029,6 +1070,7 @@ export function computeBattleStandings(params: {
         (a, b) =>
           b.bonusPoints - a.bonusPoints ||
           b.totalEffectiveSteps - a.totalEffectiveSteps ||
+          b.totalRawSteps - a.totalRawSteps ||
           a.teamName.localeCompare(b.teamName, 'vi')
       );
 
@@ -1046,36 +1088,47 @@ export function computeBattleStandings(params: {
   for (const dk of scoringDates) {
     const dayTotals = teams.map((t) => {
       let teamEff = 0;
+      let teamRaw = 0;
       for (const m of t.resolvedMembers) {
         const calc = getMemberDayCalc(m, dk);
         teamEff += calc.effectiveSteps;
+        teamRaw += calc.raw;
         cumulativeMemberEff.set(m.id, (cumulativeMemberEff.get(m.id) ?? 0) + calc.effectiveSteps);
         cumulativeMemberRaw.set(m.id, (cumulativeMemberRaw.get(m.id) ?? 0) + calc.raw);
       }
       cumulativeEffByTeam.set(t.id, (cumulativeEffByTeam.get(t.id) ?? 0) + teamEff);
-      return { teamId: t.id, totalEff: teamEff };
+      cumulativeRawByTeam.set(t.id, (cumulativeRawByTeam.get(t.id) ?? 0) + teamRaw);
+      return { teamId: t.id, totalEff: teamEff, totalRaw: teamRaw };
     });
 
     const isDateOfficiallyLocked = lockedDateKey !== null && dk <= lockedDateKey;
 
-    // Main Match points (20/15/10 in Main Event, 4/3/2/1 in Demo; 0 steps = 0 points)
+    // Main Match points (20/15/10 in Main Event, 4/3/2/1 in Demo; 0 steps = 0 pts; tie-breaker = uncapped totalRaw)
     const mainScored = scoreTeamsByTable(dayTotals, mainPointsTable);
     const mainPtsForDate = new Map<string, number>();
+    const mainTbForDate = new Map<string, boolean>();
     mainScored.forEach((val, teamId) => {
       mainPtsForDate.set(teamId, val.pts);
+      mainTbForDate.set(teamId, val.tieBreakerApplied);
       if (isDateOfficiallyLocked) {
         cumulativeMainPtsByTeam.set(teamId, (cumulativeMainPtsByTeam.get(teamId) ?? 0) + val.pts);
       }
     });
     dayMainPtsByDateAndTeam.set(dk, mainPtsForDate);
+    dayMainTieBreakByDateAndTeam.set(dk, mainTbForDate);
 
-    // Bottom-Up Side Match (+6/+4/+2 starting Day 2 in Main Event)
+    // Bottom-Up Side Match (+6/+4/+2 starting Day 2 in Main Event; tie-breaker = uncapped 4-rep rawSteps)
     const buSummary = buildBottomUpForDate(dk);
     bottomUpSummaryByDate.set(dk, buSummary);
     const buPtsForDate = new Map<string, number>();
-    teams.forEach((t) => buPtsForDate.set(t.id, 0));
+    const buTbForDate = new Map<string, boolean>();
+    teams.forEach((t) => {
+      buPtsForDate.set(t.id, 0);
+      buTbForDate.set(t.id, false);
+    });
     for (const bt of buSummary.teams) {
       buPtsForDate.set(bt.teamId, bt.bonusPoints);
+      buTbForDate.set(bt.teamId, bt.tieBreakerApplied);
       if (isDateOfficiallyLocked) {
         cumulativeBottomUpPtsByTeam.set(
           bt.teamId,
@@ -1084,6 +1137,7 @@ export function computeBattleStandings(params: {
       }
     }
     dayBottomUpPtsByDateAndTeam.set(dk, buPtsForDate);
+    dayBottomUpTieBreakByDateAndTeam.set(dk, buTbForDate);
   }
 
   const buildStandingsForScope = (scopeDate: string | 'ALL'): BattleTeamStanding[] => {
@@ -1141,6 +1195,7 @@ export function computeBattleStandings(params: {
           a.name.localeCompare(b.name)
       );
       const totalEff = memberScores.reduce((acc, s) => acc + s.effectiveSteps, 0);
+      const totalRaw = memberScores.reduce((acc, s) => acc + s.rawSteps, 0);
       memberScores.forEach((s, idx) => {
         s.contributionPct = totalEff > 0 ? Math.round((s.effectiveSteps / totalEff) * 100) : 0;
         s.segmentColor = palette[idx % palette.length];
@@ -1159,6 +1214,14 @@ export function computeBattleStandings(params: {
           ? cumBuPts
           : dayBottomUpPtsByDateAndTeam.get(scopeDate)?.get(t.id) ?? 0;
       const dayTotalPts = dayMainPts + dayBuPts;
+      const dayMainTb =
+        scopeDate === 'ALL'
+          ? false
+          : Boolean(dayMainTieBreakByDateAndTeam.get(scopeDate)?.get(t.id));
+      const dayBuTb =
+        scopeDate === 'ALL'
+          ? false
+          : Boolean(dayBottomUpTieBreakByDateAndTeam.get(scopeDate)?.get(t.id));
 
       const todayMainPts = dayMainPtsByDateAndTeam.get(todayDateKey)?.get(t.id) ?? 0;
       const todayBuPts = dayBottomUpPtsByDateAndTeam.get(todayDateKey)?.get(t.id) ?? 0;
@@ -1171,10 +1234,14 @@ export function computeBattleStandings(params: {
         teamSlogan: t.slogan,
         rank: 1,
         dayEffectiveSteps: totalEff,
+        dayRawSteps: totalRaw,
         dayMainPoints: dayMainPts,
         dayBottomUpPoints: dayBuPts,
         dayRankPoints: dayTotalPts,
+        dayMainTieBreakerApplied: dayMainTb,
+        dayBottomUpTieBreakerApplied: dayBuTb,
         cumulativeEffectiveSteps: cumulativeEffByTeam.get(t.id) ?? 0,
+        cumulativeRawSteps: cumulativeRawByTeam.get(t.id) ?? 0,
         cumulativeMainPoints: cumMainPts,
         cumulativeBottomUpPoints: cumBuPts,
         cumulativeRankPoints: cumTotalPts,
@@ -1191,18 +1258,21 @@ export function computeBattleStandings(params: {
       scopeDate === 'ALL'
         ? b.cumulativeRankPoints - a.cumulativeRankPoints ||
           b.cumulativeEffectiveSteps - a.cumulativeEffectiveSteps ||
+          b.cumulativeRawSteps - a.cumulativeRawSteps ||
           a.teamName.localeCompare(b.teamName)
         : b.dayRankPoints - a.dayRankPoints ||
           b.dayEffectiveSteps - a.dayEffectiveSteps ||
+          b.dayRawSteps - a.dayRawSteps ||
           b.cumulativeRankPoints - a.cumulativeRankPoints ||
           a.teamName.localeCompare(b.teamName)
     );
 
-    // Assign competition ranks (1, 1, 3...) ONLY to teams with > 0 steps/points; 0-step teams stay unranked (rank = 0 -> "—")
+    // Assign competition ranks (1, 2, 3...) ONLY to teams with > 0 steps/points; 0-step teams stay unranked (rank = 0 -> "—")
     let rankedCount = 0;
     let currentRank = 0;
     let prevPts: number | null = null;
     let prevSteps: number | null = null;
+    let prevRaw: number | null = null;
 
     rawRows.forEach((r) => {
       const hasScore =
@@ -1217,16 +1287,20 @@ export function computeBattleStandings(params: {
       rankedCount += 1;
       const scorePts = scopeDate === 'ALL' ? r.cumulativeRankPoints : r.dayRankPoints;
       const scoreSteps = scopeDate === 'ALL' ? r.cumulativeEffectiveSteps : r.dayEffectiveSteps;
+      const scoreRaw = scopeDate === 'ALL' ? r.cumulativeRawSteps : r.dayRawSteps;
       const isTiedWithPrev =
         prevPts !== null &&
         prevSteps !== null &&
+        prevRaw !== null &&
         scorePts === prevPts &&
-        scoreSteps === prevSteps;
+        scoreSteps === prevSteps &&
+        scoreRaw === prevRaw;
 
       if (!isTiedWithPrev) {
         currentRank = rankedCount;
         prevPts = scorePts;
         prevSteps = scoreSteps;
+        prevRaw = scoreRaw;
       }
       r.rank = currentRank;
     });
@@ -1584,10 +1658,14 @@ export function maskStandingsForViewer(params: {
         rank: team.rank,
         isMasked: true,
         dayEffectiveSteps: null,
+        dayRawSteps: null,
         dayMainPoints: team.dayMainPoints,
         dayBottomUpPoints: team.dayBottomUpPoints,
         dayRankPoints: team.dayRankPoints,
+        dayMainTieBreakerApplied: team.dayMainTieBreakerApplied,
+        dayBottomUpTieBreakerApplied: team.dayBottomUpTieBreakerApplied,
         cumulativeEffectiveSteps: null,
+        cumulativeRawSteps: null,
         cumulativeMainPoints: team.cumulativeMainPoints,
         cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
         cumulativeRankPoints: team.cumulativeRankPoints,
@@ -1608,10 +1686,14 @@ export function maskStandingsForViewer(params: {
       rank: team.rank,
       isMasked: false,
       dayEffectiveSteps: team.dayEffectiveSteps,
+      dayRawSteps: team.dayRawSteps,
       dayMainPoints: team.dayMainPoints,
       dayBottomUpPoints: team.dayBottomUpPoints,
       dayRankPoints: team.dayRankPoints,
+      dayMainTieBreakerApplied: team.dayMainTieBreakerApplied,
+      dayBottomUpTieBreakerApplied: team.dayBottomUpTieBreakerApplied,
       cumulativeEffectiveSteps: team.cumulativeEffectiveSteps,
+      cumulativeRawSteps: team.cumulativeRawSteps,
       cumulativeMainPoints: team.cumulativeMainPoints,
       cumulativeBottomUpPoints: team.cumulativeBottomUpPoints,
       cumulativeRankPoints: team.cumulativeRankPoints,
@@ -1643,7 +1725,7 @@ export function maskStandingsForViewer(params: {
 
 /**
  * Fog of War Data-Layer Sanitizer for Bottom-Up 4v4v4 standings.
- * Always keeps the 4 representatives & Rank 4..7 + Bonus points public, while masking rival step counts to `null`.
+ * Always keeps the 4 representatives & Rank 4..7 + Bonus points public, while masking rival step counts (effective & raw) to `null`.
  */
 export function maskBottomUpForViewer(params: {
   teams: BottomUpTeamStanding[];
@@ -1662,6 +1744,8 @@ export function maskBottomUpForViewer(params: {
       rank: team.rank,
       bonusPoints: team.bonusPoints,
       totalEffectiveSteps: isMasked ? null : team.totalEffectiveSteps,
+      totalRawSteps: isMasked ? null : team.totalRawSteps,
+      tieBreakerApplied: team.tieBreakerApplied,
       isMasked,
       members: team.members.map((m) => ({
         memberId: m.memberId,

@@ -103,13 +103,21 @@ export interface BattleTeamStanding {
   teamSlogan?: string;
   rank: number;
   dayEffectiveSteps: number;
+  /** Uncapped total raw steps of all 7 members for the scoped date (sole tie-breaker when dayEffectiveSteps ties) */
+  dayRawSteps: number;
   /** Main Match daily rank points (20/15/10 in Main Event; 4/3/2/1 in Demo) */
   dayMainPoints: number;
   /** Bottom-Up 4v4v4 daily bonus points (+6/+4/+2 in Main Event from Day 2) */
   dayBottomUpPoints: number;
   /** Total daily rank points = dayMainPoints + dayBottomUpPoints */
   dayRankPoints: number;
+  /** True when >=2 teams tied on dayEffectiveSteps and Main Match ranking was decided by uncapped dayRawSteps */
+  dayMainTieBreakerApplied: boolean;
+  /** True when >=2 teams tied on Bottom-Up effectiveSteps and Bottom-Up ranking was decided by uncapped Bottom-Up rawSteps */
+  dayBottomUpTieBreakerApplied: boolean;
   cumulativeEffectiveSteps: number;
+  /** Uncapped cumulative raw steps across scoring dates */
+  cumulativeRawSteps: number;
   /** Official locked season Main points (only dates <= lockedDateKey after 09:00 AM) */
   cumulativeMainPoints: number;
   /** Official locked season Bottom-Up points (only dates <= lockedDateKey after 09:00 AM) */
@@ -130,7 +138,7 @@ export interface BattleTeamStanding {
 
 /**
  * Fog-hardened team standing passed to UI components.
- * When `isMasked === true`, all step values are strictly `null` and `members` are ordered alphabetically.
+ * When `isMasked === true`, all step values (including rawSteps) are strictly `null` and `members` are ordered alphabetically.
  */
 export interface BattleMaskedTeamStanding {
   teamId: string;
@@ -140,10 +148,14 @@ export interface BattleMaskedTeamStanding {
   rank: number;
   isMasked: boolean;
   dayEffectiveSteps: number | null;
+  dayRawSteps: number | null;
   dayMainPoints: number;
   dayBottomUpPoints: number;
   dayRankPoints: number;
+  dayMainTieBreakerApplied: boolean;
+  dayBottomUpTieBreakerApplied: boolean;
   cumulativeEffectiveSteps: number | null;
+  cumulativeRawSteps: number | null;
   cumulativeMainPoints: number;
   cumulativeBottomUpPoints: number;
   cumulativeRankPoints: number;
@@ -190,6 +202,10 @@ export interface BottomUpTeamStanding {
   rank: number; // 0 if unranked (0 steps), 1 | 2 | 3 otherwise
   bonusPoints: number; // 6 | 4 | 2 | 0
   totalEffectiveSteps: number;
+  /** Uncapped total raw steps of the 4 Rank 4..7 representatives (sole tie-breaker when totalEffectiveSteps ties) */
+  totalRawSteps: number;
+  /** True when >=2 teams tied on totalEffectiveSteps and Bottom-Up ranking was decided by totalRawSteps */
+  tieBreakerApplied: boolean;
   members: BottomUpMemberStanding[];
 }
 
@@ -214,6 +230,8 @@ export interface BottomUpMaskedTeamStanding {
   rank: number;
   bonusPoints: number;
   totalEffectiveSteps: number | null;
+  totalRawSteps: number | null;
+  tieBreakerApplied: boolean;
   isMasked: boolean;
   members: BottomUpMaskedMemberStanding[];
 }

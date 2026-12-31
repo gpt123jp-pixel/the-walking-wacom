@@ -1134,6 +1134,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       : effectiveSelectedDate === 'ALL'
                       ? team.cumulativeEffectiveSteps
                       : team.dayEffectiveSteps;
+                    const displayRawSteps = isHidden
+                      ? null
+                      : effectiveSelectedDate === 'ALL'
+                      ? team.cumulativeRawSteps
+                      : team.dayRawSteps;
                     const displayMainPts =
                       effectiveSelectedDate === 'ALL'
                         ? team.cumulativeMainPoints
@@ -1146,6 +1151,15 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                       effectiveSelectedDate === 'ALL'
                         ? team.cumulativeRankPoints
                         : team.dayRankPoints;
+                    const showMainTieBreak =
+                      effectiveSelectedDate !== 'ALL' && team.dayMainTieBreakerApplied;
+                    const showBuTieBreak =
+                      effectiveSelectedDate !== 'ALL' && team.dayBottomUpTieBreakerApplied;
+                    const showRawStepsLine =
+                      !isHidden &&
+                      displayRawSteps !== null &&
+                      displayRawSteps > 0 &&
+                      (canSeeThroughFog || showMainTieBreak);
                     const isWaitingForSteps =
                       displayTotalPts === 0 && (displaySteps === null || displaySteps === 0);
                     const isTodayWithinStage =
@@ -1201,11 +1215,21 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                             </div>
 
                             <div className="col-span-2 text-right font-mono tabular-nums text-xs font-semibold text-ink">
-                              {displayMainPts}đ
+                              <div>{displayMainPts}đ</div>
+                              {showMainTieBreak && (
+                                <div className="mt-0.5 text-[9px] font-sans font-semibold text-brand-amber leading-tight">
+                                  (Xét chỉ số phụ: Bước thô)
+                                </div>
+                              )}
                             </div>
 
                             <div className="col-span-2 text-right font-mono tabular-nums text-xs font-semibold text-brand-green">
-                              +{displayBuPts}đ
+                              <div>+{displayBuPts}đ</div>
+                              {showBuTieBreak && (
+                                <div className="mt-0.5 text-[9px] font-sans font-semibold text-brand-amber leading-tight">
+                                  (Xét chỉ số phụ: Bước thô)
+                                </div>
+                              )}
                             </div>
 
                             <div className="col-span-3 text-right font-mono tabular-nums">
@@ -1221,6 +1245,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                                   ? '— Chờ cập nhật'
                                   : `${(displaySteps ?? 0).toLocaleString('en-US')} b`}
                               </div>
+                              {showRawStepsLine && (
+                                <div className="text-[9px] text-ink-faint truncate">
+                                  Thô: {displayRawSteps.toLocaleString('en-US')}
+                                </div>
+                              )}
                             </div>
                           </div>
                         ) : (
@@ -1253,6 +1282,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                                 <span className={isWaitingForSteps ? 'text-ink-muted' : 'text-ink'}>
                                   {displayTotalPts} điểm
                                 </span>
+                                {showMainTieBreak && (
+                                  <span className="text-[10px] font-sans font-semibold text-brand-amber">
+                                    (Xét chỉ số phụ: Bước thô)
+                                  </span>
+                                )}
                                 {isWaitingForSteps && (
                                   <span className="text-[11px] font-sans font-normal text-ink-muted">
                                     — Chờ cập nhật
@@ -1264,6 +1298,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                                   ? '🔒 Bước quy đổi đang ẩn'
                                   : `${(displaySteps ?? 0).toLocaleString('en-US')} bước`}
                               </div>
+                              {showRawStepsLine && (
+                                <div className="text-[10px] text-ink-faint">
+                                  Bước thô: {displayRawSteps.toLocaleString('en-US')}
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1376,6 +1415,11 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
 
                     {maskedBottomUpTeams.map((team) => {
                       const isMyTeam = team.teamId === viewerTeam?.id;
+                      const showBuRaw =
+                        !team.isMasked &&
+                        team.totalRawSteps !== null &&
+                        team.totalRawSteps > 0 &&
+                        (canSeeThroughFog || team.tieBreakerApplied);
                       return (
                         <div
                           key={team.teamId}
@@ -1384,6 +1428,13 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`font-mono font-bold text-xs w-5 shrink-0 ${
+                                  team.rank > 0 ? 'text-ink-gold' : 'text-ink-faint'
+                                }`}
+                              >
+                                {team.rank > 0 ? `#${team.rank}` : '—'}
+                              </span>
                               <TeamAvatar
                                 teamId={team.teamId}
                                 teamName={team.teamName}
@@ -1399,7 +1450,7 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                               </span>
                             </div>
 
-                            <div className="text-right font-mono tabular-nums shrink-0">
+                            <div className="text-right font-mono tabular-nums shrink-0 flex flex-col items-end">
                               <span
                                 className={`text-xs font-extrabold px-2 py-0.5 rounded-lg border ${
                                   team.bonusPoints > 0
@@ -1409,15 +1460,29 @@ export const BattleTab: React.FC<BattleTabProps> = React.memo(
                               >
                                 {team.bonusPoints > 0 ? `+${team.bonusPoints}đ` : '+0đ'}
                               </span>
+                              {team.tieBreakerApplied && (
+                                <span className="mt-0.5 text-[10px] font-sans font-semibold text-brand-amber">
+                                  (Xét chỉ số phụ: Bước thô)
+                                </span>
+                              )}
                             </div>
                           </div>
 
-                          <div className="text-[11px] font-mono text-ink-muted flex items-center justify-between">
+                          <div className="text-[11px] font-mono text-ink-muted flex items-center justify-between gap-2">
                             <span>Tổng 4 đại diện hôm nay:</span>
-                            <span className="font-bold text-ink">
-                              {team.isMasked
-                                ? '🔒 Đang ẩn thành tích'
-                                : `${(team.totalEffectiveSteps ?? 0).toLocaleString('en-US')} bước QĐ`}
+                            <span className="font-bold text-ink text-right">
+                              {team.isMasked ? (
+                                '🔒 Đang ẩn thành tích'
+                              ) : (
+                                <>
+                                  {(team.totalEffectiveSteps ?? 0).toLocaleString('en-US')} bước QĐ
+                                  {showBuRaw && team.totalRawSteps !== null && (
+                                    <span className="ml-1.5 font-normal text-ink-muted">
+                                      · Thô: {team.totalRawSteps.toLocaleString('en-US')}
+                                    </span>
+                                  )}
+                                </>
+                              )}
                             </span>
                           </div>
 

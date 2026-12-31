@@ -203,6 +203,12 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   <span className="font-mono font-bold text-ink-gold">26 pts</span>; min active ={' '}
                   <span className="font-mono">12 pts</span>.
                 </li>
+                <li>
+                  <strong className="text-ink">Team Tie-Breaker (Main &amp; Bottom-Up):</strong> If
+                  2 teams tie on total effective steps (<span className="font-mono text-ink">effectiveSteps</span>)
+                  at the 09:00 AM cutoff, the team with higher total uncapped raw steps (
+                  <span className="font-mono text-ink">Σ rawSteps</span>) ranks higher.
+                </li>
               </>
             ) : (
               <>
@@ -225,6 +231,12 @@ export const BattleRulesSection: React.FC<BattleRulesSectionProps> = React.memo(
                   <strong className="text-ink">Tổng điểm ngày:</strong> Thắng kép tối đa{' '}
                   <span className="font-mono font-bold text-ink-gold">26đ</span>; thua kép tối thiểu{' '}
                   <span className="font-mono">12đ</span> (khi đã có bước chân).
+                </li>
+                <li>
+                  <strong className="text-ink">Phân xử đồng hạng đội:</strong> Nếu 2 đội bằng nhau về
+                  tổng bước quy đổi (<span className="font-mono text-ink">effectiveSteps</span>) khi
+                  chốt sổ 09:00 AM, đội có tổng bước thô thực tế (
+                  <span className="font-mono text-ink">Σ rawSteps</span>) cao hơn sẽ xếp trên.
                 </li>
               </>
             )}

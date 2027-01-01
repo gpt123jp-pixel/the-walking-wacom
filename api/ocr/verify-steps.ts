@@ -21,7 +21,8 @@ interface VercelLikeResponse {
   setHeader?: (name: string, value: string) => void;
 }
 
-type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'UNKNOWN';
+type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'RANGE' | 'UNKNOWN';
+type OcrDateMismatchReason = 'OLD_DATE' | 'FUTURE_DATE' | 'RANGE' | 'OTHER';
 
 interface OcrVerifyResponse {
   deviceType: 'watch_photo' | 'app_screenshot';
@@ -30,6 +31,8 @@ interface OcrVerifyResponse {
   dateStatus: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
   dateLabel?: OcrDateLabel;
   specificDate?: string | null;
+  dateDiffDays?: number | null;
+  mismatchReason?: OcrDateMismatchReason;
   screenshotTime?: string | null;
   inferredYesterdayFromClock?: boolean;
   targetLogDate?: string;
@@ -50,6 +53,206 @@ interface RawGeminiOcrPayload {
   dateStatus?: 'MATCH' | 'MISMATCH' | 'UNREADABLE';
   matchedDay?: 'today' | 'yesterday' | 'other' | 'unknown';
   confidence?: number;
+}
+
+const EN_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function stripDiacriticsBasic(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+function formatIsoYmd(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function computeCalendarDiffDays(todayIso: string, targetIso: string): number | null {
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso);
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(targetIso);
+  if (!m1 || !m2) return null;
+  const t1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const t2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  return Math.round((t1 - t2) / 86400000);
+}
+
+function inferClosestYearIso(todayIso: string, month: number, day: number): string | null {
+  const todayYear = Number(todayIso.slice(0, 4)) || new Date().getUTCFullYear();
+  let bestIso: string | null = null;
+  let bestAbs = Infinity;
+  for (const candidateYear of [todayYear - 1, todayYear, todayYear + 1]) {
+    const iso = formatIsoYmd(candidateYear, month, day);
+    if (!iso) continue;
+    const diff = computeCalendarDiffDays(todayIso, iso);
+    if (diff === null) continue;
+    const absDiff = Math.abs(diff);
+    if (absDiff < bestAbs) {
+      bestAbs = absDiff;
+      bestIso = iso;
+    }
+  }
+  return bestIso;
+}
+
+function isDateRangeText(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const norm = stripDiacriticsBasic(trimmed).toLowerCase();
+  if (
+    /\b\d{1,2}\s*(?:thg|thang)\.?\s*\d{1,2}(?:\s*,?\s*\d{4})?\s*(?:-|–|—|~|den|to)\s*\d{1,2}\s*(?:thg|thang)\.?\s*\d{1,2}/.test(
+      norm
+    )
+  ) {
+    return true;
+  }
+  if (/\b\d{1,2}\s*(?:-|–|—|~|den|to)\s*\d{1,2}\s*(?:thg|thang)\.?\s*\d{1,2}/.test(norm)) {
+    return true;
+  }
+  if (
+    /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\s*(?:-|–|—|~|den|to)\s*\d{1,2}\/\d{1,2}/.test(norm)
+  ) {
+    return true;
+  }
+  const enMon = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
+  if (
+    new RegExp(
+      `\\b${enMon}\\.?\\s+\\d{1,2}(?:,?\\s*\\d{4})?\\s*(?:-|–|—|~|to)\\s*(?:${enMon}\\.?\\s+)?\\d{1,2}\\b`
+    ).test(norm)
+  ) {
+    return true;
+  }
+  if (
+    new RegExp(
+      `\\b\\d{1,2}(?:\\s+${enMon}\\.?)?\\s*(?:-|–|—|~|to)\\s*\\d{1,2}\\s+${enMon}\\.?\\b`
+    ).test(norm)
+  ) {
+    return true;
+  }
+  if (/\d{4}-\d{2}-\d{2}\s*(?:-|–|—|~|den|to)\s*\d{4}-\d{2}-\d{2}/.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function parseFlexibleDateToIso(raw: string | null | undefined, todayIso: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || isDateRangeText(trimmed)) return null;
+
+  const isoMatch = /\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/.exec(trimmed);
+  if (isoMatch) {
+    return formatIsoYmd(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  const cjkFull = /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(trimmed);
+  if (cjkFull) {
+    return formatIsoYmd(Number(cjkFull[1]), Number(cjkFull[2]), Number(cjkFull[3]));
+  }
+  const cjkShort = /(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(trimmed);
+  if (cjkShort) {
+    return inferClosestYearIso(todayIso, Number(cjkShort[1]), Number(cjkShort[2]));
+  }
+
+  const norm = stripDiacriticsBasic(trimmed).toLowerCase();
+
+  const viMatch =
+    /(?:ngay\s+)?(\d{1,2})\s*(?:thg|thang)\.?\s*(\d{1,2})(?:(?:\s*,?\s*|\s+nam\s+)(20\d{2}))?\b/.exec(
+      norm
+    );
+  if (viMatch) {
+    const day = Number(viMatch[1]);
+    const month = Number(viMatch[2]);
+    if (viMatch[3]) {
+      return formatIsoYmd(Number(viMatch[3]), month, day);
+    }
+    return inferClosestYearIso(todayIso, month, day);
+  }
+
+  const enMonPattern =
+    '(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)';
+  const enMdy = new RegExp(`\\b${enMonPattern}\\.?\\s+(\\d{1,2})(?:,?\\s*(20\\d{2}))?\\b`).exec(
+    norm
+  );
+  if (enMdy) {
+    const month = EN_MONTH_MAP[enMdy[1]];
+    const day = Number(enMdy[2]);
+    if (month) {
+      return enMdy[3]
+        ? formatIsoYmd(Number(enMdy[3]), month, day)
+        : inferClosestYearIso(todayIso, month, day);
+    }
+  }
+
+  const enDmy = new RegExp(`\\b(\\d{1,2})\\s+${enMonPattern}\\.?(?:,?\\s*(20\\d{2}))?\\b`).exec(
+    norm
+  );
+  if (enDmy) {
+    const day = Number(enDmy[1]);
+    const month = EN_MONTH_MAP[enDmy[2]];
+    if (month) {
+      return enDmy[3]
+        ? formatIsoYmd(Number(enDmy[3]), month, day)
+        : inferClosestYearIso(todayIso, month, day);
+    }
+  }
+
+  const dmyFull = /\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2}|\d{2})\b/.exec(norm);
+  if (dmyFull) {
+    const a = Number(dmyFull[1]);
+    const b = Number(dmyFull[2]);
+    const yr = dmyFull[3].length === 2 ? 2000 + Number(dmyFull[3]) : Number(dmyFull[3]);
+    if (a > 12 && b <= 12) return formatIsoYmd(yr, b, a);
+    if (b > 12 && a <= 12) return formatIsoYmd(yr, a, b);
+    return formatIsoYmd(yr, b, a);
+  }
+  const dmyShort = /\b(\d{1,2})\/(\d{1,2})\b/.exec(norm);
+  if (dmyShort) {
+    const a = Number(dmyShort[1]);
+    const b = Number(dmyShort[2]);
+    if (a > 12 && b <= 12) return inferClosestYearIso(todayIso, b, a);
+    if (b > 12 && a <= 12) return inferClosestYearIso(todayIso, a, b);
+    return inferClosestYearIso(todayIso, b, a);
+  }
+
+  return null;
 }
 
 function parseClockTimeHHMM(raw: unknown): { formatted: string; minutes: number } | null {
@@ -353,13 +556,17 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       '- Apple Health: number under "TỔNG"/"TOTAL" -> steps; ignore "Điểm nổi bật"/"Highlights" averages & sub-sessions.',
       '- Ignore km, m, kcal/Calo, phút, %, bpm, chart Y-axis ticks (6k, 3k) and chart X-axis ticks (00, 06, 12, 18).',
       '',
-      'DATE & dateLabel:',
+      'DATE & dateLabel (STRICT — NEVER DEFAULT TO TODAY WHEN A SPECIFIC DATE IS SHOWN):',
       '- Never read "3.16 km" as date.',
-      '- If image literally displays "Hôm nay"/"Today"/"今日"/"今天": dateLabel="TODAY", specificDate=null.',
-      '- If image literally displays "Hôm qua"/"Yesterday"/"昨日"/"昨天": dateLabel="YESTERDAY", specificDate=null.',
-      '- If image displays an explicit calendar date (e.g. "28/12", "Dec 28", "2026-12-28"): dateLabel="SPECIFIC_DATE", specificDate="<date string>".',
-      '- Otherwise: dateLabel="UNKNOWN", specificDate=null.',
-      '- TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old or future -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
+      '- APPLE HEALTH / iOS (Month/Week/Day tabs): ALWAYS read the date line right beneath TỔNG / TOTAL / Steps!',
+      '  * Vietnamese: "ngày DD thg MM, YYYY" or "DD thg MM, YYYY" (e.g. "ngày 31 thg 12, 2026" -> dateLabel="SPECIFIC_DATE", specificDate="2026-12-31", detectedDateText="ngày 31 thg 12, 2026").',
+      '  * English: "MMM DD, YYYY" or "DD MMM YYYY" (e.g. "Dec 31, 2026" or "31 Dec 2026" -> dateLabel="SPECIFIC_DATE", specificDate="2026-12-31").',
+      '- Whenever ANY explicit calendar date accompanies the step total, you MUST set dateLabel="SPECIFIC_DATE" and normalize specificDate to "YYYY-MM-DD".',
+      '- MULTI-DAY RANGE (Week/Month summary, e.g. "28 thg 12 – 03 thg 1", "Dec 28 - Jan 3", "28/12 - 03/01"): MUST set dateLabel="RANGE", specificDate="<nearest YYYY-MM-DD visible or null>", dateStatus="MISMATCH", matchedDay="other".',
+      '- ONLY set dateLabel="TODAY" (specificDate=null) when the screenshot literally says "Hôm nay"/"Today"/"今日"/"今天" AND has NO explicit calendar date for the step total.',
+      '- Set dateLabel="YESTERDAY" (specificDate=null) when the screenshot literally says "Hôm qua"/"Yesterday"/"昨日"/"昨天".',
+      '- If NO date text is visible anywhere on the image: MUST set dateLabel="UNKNOWN", specificDate=null, dateStatus="UNREADABLE", matchedDay="unknown" (NEVER guess TODAY!).',
+      '- Date evaluation: TODAY -> MATCH/"today"; YESTERDAY -> MATCH/"yesterday"; 2+ days old, future, or RANGE -> MISMATCH/"other"; none visible -> UNREADABLE/"unknown".',
     ].join('\n');
 
     const responseSchema = {
@@ -381,14 +588,15 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         },
         dateLabel: {
           type: Type.STRING,
-          enum: ['TODAY', 'YESTERDAY', 'SPECIFIC_DATE', 'UNKNOWN'],
+          enum: ['TODAY', 'YESTERDAY', 'SPECIFIC_DATE', 'RANGE', 'UNKNOWN'],
           description:
-            'TODAY if image literally displays "Hôm nay"/"Today"/"今日"/"今天"; YESTERDAY if "Hôm qua"/"Yesterday"; SPECIFIC_DATE if an explicit calendar date is shown; otherwise UNKNOWN.',
+            'SPECIFIC_DATE if ANY explicit date (e.g. "ngày 31 thg 12, 2026", "Dec 31, 2026", "31/12/2026") is shown with the step count; RANGE if a multi-day span (e.g. "28 thg 12 – 03 thg 1") is shown; TODAY ONLY if screen literally says "Hôm nay"/"Today" with no explicit date; YESTERDAY if "Hôm qua"/"Yesterday"; UNKNOWN if no date is visible.',
         },
         specificDate: {
           type: Type.STRING,
           nullable: true,
-          description: 'Explicit calendar date string if dateLabel is SPECIFIC_DATE, otherwise null.',
+          description:
+            'Calendar date normalized strictly to "YYYY-MM-DD" (e.g. "2026-12-31") when dateLabel is SPECIFIC_DATE (or nearest date when RANGE); null otherwise.',
         },
         appGoalSteps: { type: Type.INTEGER, nullable: true },
         goalPercent: { type: Type.NUMBER, nullable: true },
@@ -397,7 +605,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
           nullable: true,
           description: 'Exact total daily step count integer (e.g. 19142).',
         },
-        detectedDateText: { type: Type.STRING },
+        detectedDateText: {
+          type: Type.STRING,
+          description: 'Verbatim date string visible near the step count (e.g. "ngày 31 thg 12, 2026", "Hôm nay", "28 thg 12 – 03 thg 1"), or empty string if absent.',
+        },
         dateStatus: {
           type: Type.STRING,
           enum: ['MATCH', 'MISMATCH', 'UNREADABLE'],
@@ -560,20 +771,6 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       }
     }
 
-    let validStatus: OcrVerifyResponse['dateStatus'] =
-      parsed.dateStatus === 'MATCH' ||
-      parsed.dateStatus === 'MISMATCH' ||
-      parsed.dateStatus === 'UNREADABLE'
-        ? parsed.dateStatus
-        : 'UNREADABLE';
-
-    let matchedDay: 'today' | 'yesterday' | undefined =
-      parsed.matchedDay === 'today' || parsed.matchedDay === 'yesterday'
-        ? parsed.matchedDay
-        : validStatus === 'MATCH'
-        ? 'today'
-        : undefined;
-
     const detectedDateText =
       typeof parsed.detectedDateText === 'string' ? parsed.detectedDateText.trim().slice(0, 80) : '';
 
@@ -584,92 +781,121 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       parsed.dateLabel === 'TODAY' ||
       parsed.dateLabel === 'YESTERDAY' ||
       parsed.dateLabel === 'SPECIFIC_DATE' ||
+      parsed.dateLabel === 'RANGE' ||
       parsed.dateLabel === 'UNKNOWN'
         ? parsed.dateLabel
         : 'UNKNOWN';
 
-    const specificDate =
+    const rawSpecificDate =
       typeof parsed.specificDate === 'string' && parsed.specificDate.trim().length > 0
         ? parsed.specificDate.trim().slice(0, 40)
         : null;
 
-    let isRelativeTodayKeyword = false;
-    if (detectedDateText) {
-      const norm = detectedDateText.toLowerCase();
-      isRelativeTodayKeyword =
-        norm.includes('hôm nay') ||
-        norm.includes('hom nay') ||
-        norm.includes('today') ||
-        norm.includes('今日') ||
-        norm.includes('今天');
+    const isRangeDetected =
+      dateLabel === 'RANGE' ||
+      isDateRangeText(detectedDateText) ||
+      isDateRangeText(rawSpecificDate);
 
-      const isRelativeYesterdayKeyword =
-        norm.includes('hôm qua') ||
-        norm.includes('hom qua') ||
-        norm.includes('yesterday') ||
-        norm.includes('昨日') ||
-        norm.includes('昨天');
+    let specificDateIso =
+      !isRangeDetected
+        ? parseFlexibleDateToIso(rawSpecificDate, todayDate) ||
+          parseFlexibleDateToIso(detectedDateText, todayDate)
+        : null;
 
-      const matchesToday =
-        isRelativeTodayKeyword ||
-        norm.includes(todayDate) ||
-        norm.includes(`${todayDay}/${todayMonth}`) ||
-        norm.includes(`${todayMonth}/${todayDay}`) ||
-        norm.includes(dm) ||
-        norm.includes(md) ||
-        norm.includes(`${todayDay} thg ${todayMonth}`) ||
-        norm.includes(`${todayMonth}月${todayDay}日`) ||
-        (norm.includes(`${todayDay}日`) && norm.includes(jaWeekday)) ||
-        (norm.includes(enWeekday.toLowerCase()) && norm.includes(String(todayDay))) ||
-        (norm.includes(viWeekdayFull.toLowerCase()) &&
-          (norm.includes(String(todayDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
-        (norm.includes(viWeekdayShort.toLowerCase()) && norm.includes(String(todayDay)));
+    const normDetected = stripDiacriticsBasic(detectedDateText).toLowerCase();
+    const isRelativeTodayKeyword =
+      normDetected.includes('hom nay') ||
+      normDetected.includes('today') ||
+      detectedDateText.includes('今日') ||
+      detectedDateText.includes('今天');
+    const isRelativeYesterdayKeyword =
+      normDetected.includes('hom qua') ||
+      normDetected.includes('yesterday') ||
+      detectedDateText.includes('昨日') ||
+      detectedDateText.includes('昨天');
 
-      const matchesYesterday =
-        isRelativeYesterdayKeyword ||
-        norm.includes(yesterdayDate) ||
-        norm.includes(`${yDay}/${yMonth}`) ||
-        norm.includes(`${yMonth}/${yDay}`) ||
-        norm.includes(ydm) ||
-        norm.includes(ymd) ||
-        norm.includes(`${yDay} thg ${yMonth}`) ||
-        norm.includes(`${yMonth}月${yDay}日`) ||
-        (norm.includes(`${yDay}日`) && norm.includes(yJaWeekday)) ||
-        (norm.includes(yEnWeekday.toLowerCase()) && norm.includes(String(yDay))) ||
-        (norm.includes(yViWeekdayFull.toLowerCase()) &&
-          (norm.includes(String(yDay)) || !/\d/.test(norm.replace(/thứ\s*\d/i, '')))) ||
-        (norm.includes(yViWeekdayShort.toLowerCase()) && norm.includes(String(yDay)));
-
-      if (isRelativeTodayKeyword && dateLabel === 'UNKNOWN') {
-        dateLabel = 'TODAY';
-      } else if (isRelativeYesterdayKeyword && dateLabel === 'UNKNOWN') {
-        dateLabel = 'YESTERDAY';
-      }
-
-      if (matchesToday) {
-        validStatus = 'MATCH';
-        matchedDay = 'today';
-      } else if (matchesYesterday) {
-        validStatus = 'MATCH';
-        matchedDay = 'yesterday';
+    if (!isRangeDetected && !specificDateIso && detectedDateText) {
+      const lowerText = detectedDateText.toLowerCase();
+      const matchesTodayWatch =
+        (lowerText.includes(`${todayDay}日`) && lowerText.includes(jaWeekday)) ||
+        (lowerText.includes(enWeekday.toLowerCase()) && lowerText.includes(String(todayDay))) ||
+        (lowerText.includes(viWeekdayFull.toLowerCase()) &&
+          (lowerText.includes(String(todayDay)) ||
+            !/\d/.test(lowerText.replace(/thứ\s*\d/i, '')))) ||
+        (lowerText.includes(viWeekdayShort.toLowerCase()) && lowerText.includes(String(todayDay)));
+      const matchesYesterdayWatch =
+        (lowerText.includes(`${yDay}日`) && lowerText.includes(yJaWeekday)) ||
+        (lowerText.includes(yEnWeekday.toLowerCase()) && lowerText.includes(String(yDay))) ||
+        (lowerText.includes(yViWeekdayFull.toLowerCase()) &&
+          (lowerText.includes(String(yDay)) ||
+            !/\d/.test(lowerText.replace(/thứ\s*\d/i, '')))) ||
+        (lowerText.includes(yViWeekdayShort.toLowerCase()) && lowerText.includes(String(yDay)));
+      if (matchesTodayWatch) {
+        specificDateIso = todayDate;
+      } else if (matchesYesterdayWatch) {
+        specificDateIso = yesterdayDate;
       }
     }
 
-    // Status Bar Clock Inference (Asia/Ho_Chi_Minh) — active ALL day (even after 09:00 AM):
-    // If screenshot displays "Hôm nay"/"Today" (dateLabel === 'TODAY') AND Status Bar clock
-    // is > uploadTime + 5 mins (e.g. 23:14 uploaded at 13:16), screenshot was taken yesterday!
+    let validStatus: OcrVerifyResponse['dateStatus'] = 'UNREADABLE';
+    let matchedDay: 'today' | 'yesterday' | undefined = undefined;
+    let dateDiffDays: number | null = null;
+    let mismatchReason: OcrDateMismatchReason | undefined = undefined;
     let inferredYesterdayFromClock = false;
-    const isTodayRelativeScreenshot =
-      dateLabel === 'TODAY' || (isRelativeTodayKeyword && dateLabel !== 'SPECIFIC_DATE');
-    if (isTodayRelativeScreenshot && parsedStatusBarClock) {
-      if (parsedStatusBarClock.minutes > uploadNowMinutes + 5) {
+
+    if (isRangeDetected) {
+      dateLabel = 'RANGE';
+      validStatus = 'MISMATCH';
+      matchedDay = undefined;
+      mismatchReason = 'RANGE';
+    } else if (specificDateIso) {
+      dateLabel = 'SPECIFIC_DATE';
+      const diffDays = computeCalendarDiffDays(todayDate, specificDateIso);
+      dateDiffDays = diffDays;
+      if (diffDays === 0) {
+        validStatus = 'MATCH';
+        matchedDay = 'today';
+      } else if (diffDays === 1) {
         validStatus = 'MATCH';
         matchedDay = 'yesterday';
+      } else if (diffDays !== null && diffDays >= 2) {
+        validStatus = 'MISMATCH';
+        matchedDay = undefined;
+        mismatchReason = 'OLD_DATE';
+      } else if (diffDays !== null && diffDays < 0) {
+        validStatus = 'MISMATCH';
+        matchedDay = undefined;
+        mismatchReason = 'FUTURE_DATE';
+      } else {
+        validStatus = 'MISMATCH';
+        matchedDay = undefined;
+        mismatchReason = 'OTHER';
+      }
+    } else if (dateLabel === 'YESTERDAY' || isRelativeYesterdayKeyword) {
+      dateLabel = 'YESTERDAY';
+      validStatus = 'MATCH';
+      matchedDay = 'yesterday';
+      dateDiffDays = 1;
+    } else if (dateLabel === 'TODAY' || isRelativeTodayKeyword) {
+      dateLabel = 'TODAY';
+      if (parsedStatusBarClock && parsedStatusBarClock.minutes > uploadNowMinutes + 5) {
+        validStatus = 'MATCH';
+        matchedDay = 'yesterday';
+        dateDiffDays = 1;
         inferredYesterdayFromClock = true;
       } else {
         validStatus = 'MATCH';
         matchedDay = 'today';
+        dateDiffDays = 0;
       }
+    } else if (parsed.dateStatus === 'MISMATCH') {
+      validStatus = 'MISMATCH';
+      matchedDay = undefined;
+      mismatchReason = 'OTHER';
+    } else {
+      dateLabel = 'UNKNOWN';
+      validStatus = 'UNREADABLE';
+      matchedDay = undefined;
     }
 
     const targetLogDate =
@@ -690,7 +916,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       detectedDateText,
       dateStatus: validStatus,
       dateLabel,
-      specificDate,
+      specificDate: specificDateIso ?? (isRangeDetected ? rawSpecificDate : null),
+      dateDiffDays,
+      ...(mismatchReason ? { mismatchReason } : {}),
       screenshotTime,
       inferredYesterdayFromClock,
       ...(targetLogDate ? { targetLogDate } : {}),

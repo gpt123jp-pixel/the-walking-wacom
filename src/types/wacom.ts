@@ -10,7 +10,9 @@ export type OcrDateStatus = 'MATCH' | 'MISMATCH' | 'UNREADABLE';
 
 export type OcrDeviceType = 'watch_photo' | 'app_screenshot';
 
-export type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'UNKNOWN';
+export type OcrDateLabel = 'TODAY' | 'YESTERDAY' | 'SPECIFIC_DATE' | 'RANGE' | 'UNKNOWN';
+
+export type OcrDateMismatchReason = 'OLD_DATE' | 'FUTURE_DATE' | 'RANGE' | 'OTHER';
 
 export interface OcrVerificationResult {
   deviceType?: OcrDeviceType;
@@ -18,7 +20,9 @@ export interface OcrVerificationResult {
   detectedDateText: string;
   dateStatus: OcrDateStatus;
   dateLabel?: OcrDateLabel;
-  specificDate?: string | null;
+  specificDate?: string | null; // Normalized YYYY-MM-DD when SPECIFIC_DATE
+  dateDiffDays?: number | null; // day(todayDate) - day(specificDate)
+  mismatchReason?: OcrDateMismatchReason;
   screenshotTime?: string | null; // 24h "HH:mm" from phone Status Bar, or null
   inferredYesterdayFromClock?: boolean;
   targetLogDate?: string; // YYYY-MM-DD (todayDate or yesterdayDate when MATCH)

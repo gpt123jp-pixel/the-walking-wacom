@@ -97,6 +97,13 @@ interface TodayTabProps {
   onDismissPendingStepLog?: () => void;
 }
 
+function formatIsoToDDMMYYYY(iso?: string | null): string {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return iso.trim();
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 export const TodayTab: React.FC<TodayTabProps> = React.memo(({
   t,
   member,
@@ -339,11 +346,14 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
       (ocrDetectedSteps > ANOMALY_STEPS_THRESHOLD || detectedPctOfTarget > ANOMALY_PCT_THRESHOLD)
   );
 
+  const isDateMismatchLocked = ocrResult?.dateStatus === 'MISMATCH';
+
   const canSubmitEvidence = Boolean(
     proofPreview &&
       ocrDetectedSteps !== null &&
       ocrDetectedSteps > 0 &&
       !ocrResult?.aiUnavailable &&
+      !isDateMismatchLocked &&
       (!isAnomalousStepCount || anomalyConfirmed) &&
       !isCompressing &&
       !isScanningOcr
@@ -367,13 +377,12 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
         onStatusChange: (msg) => setOcrStatusText(msg),
       });
 
-      // Client-side Asia/Ho_Chi_Minh safety comparison (active all day, including after 09:00 AM)
+      // Client-side Asia/Ho_Chi_Minh safety comparison — ONLY for relative "TODAY" screenshots
+      // (NEVER override SPECIFIC_DATE, RANGE, MISMATCH, or UNKNOWN)
       const isYesterdayByTime = (() => {
         if (!rawVerification.screenshotTime) return false;
-        const isTodayLabel =
-          rawVerification.dateLabel === 'TODAY' ||
-          Boolean(rawVerification.inferredYesterdayFromClock);
-        if (!isTodayLabel) return false;
+        if (rawVerification.dateStatus === 'MISMATCH') return false;
+        if (rawVerification.dateLabel !== 'TODAY') return false;
         const [imgH, imgM] = rawVerification.screenshotTime.split(':').map(Number);
         if (Number.isNaN(imgH) || Number.isNaN(imgM)) return false;
         const imgMinutes = imgH * 60 + imgM;
@@ -387,16 +396,17 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
             dateStatus: 'MATCH',
             matchedDay: 'yesterday',
             targetLogDate: yesterdayDateKey,
+            specificDate: yesterdayDateKey,
+            dateDiffDays: 1,
             inferredYesterdayFromClock: true,
           }
         : rawVerification;
 
       setOcrResult(verification);
-      // Auto-switch target day toggle when AI detects Today vs Yesterday (including post-09:00 AM clock inference)
+      // Auto-switch target day toggle ONLY when date verification is a valid MATCH (never on MISMATCH/UNREADABLE)
       if (
-        (isYesterdayByTime ||
-          verification.inferredYesterdayFromClock ||
-          (verification.dateStatus === 'MATCH' && verification.matchedDay === 'yesterday')) &&
+        verification.dateStatus === 'MATCH' &&
+        verification.matchedDay === 'yesterday' &&
         !backfillRule.isFinalEventDay
       ) {
         setSelectedLogDay('yesterday');
@@ -414,7 +424,7 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
       } else {
         setOcrDetectedSteps(null);
         setStepsInput('');
-        setOcrFailedUnreadable(true);
+        setOcrFailedUnreadable(verification.dateStatus !== 'MISMATCH');
       }
     } catch {
       setOcrDetectedSteps(null);
@@ -1124,7 +1134,10 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                           </p>
                         )}
                       </div>
-                    ) : ocrFailedUnreadable || (ocrResult && (!ocrResult.steps || ocrResult.steps <= 0)) ? (
+                    ) : (ocrFailedUnreadable ||
+                        (ocrResult &&
+                          ocrResult.dateStatus !== 'MISMATCH' &&
+                          (!ocrResult.steps || ocrResult.steps <= 0))) ? (
                       <div className="p-3 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink-body flex items-start gap-2">
                         <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
                         <div className="space-y-1">
@@ -1151,7 +1164,10 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                                 </>
                               ) : ocrResult.matchedDay === 'yesterday' ? (
                                 <>
-                                  ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Thành tích hôm qua ({yesterdayDisplayDM}) • Hợp lệ nộp bù
+                                  ✅ {ocrResult.source === 'tesseract' ? 'Bộ đọc App cục bộ' : 'AI Xác Thực'}: Thành tích hôm qua ({yesterdayDisplayDM}) •{' '}
+                                  {isTeamBattleLive && !backfillRule.allowYesterdayForEvent && !backfillRule.isFinalEventDay
+                                    ? 'Đã qua 09:00 AM — chỉ lưu lịch sử cá nhân, không tính điểm đội'
+                                    : 'Hợp lệ nộp bù'}
                                 </>
                               ) : (
                                 <>
@@ -1172,22 +1188,58 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                             </span>
                           </div>
                         ) : ocrResult.dateStatus === 'MISMATCH' ? (
-                          <div className="p-2.5 rounded-xl bg-brand-magenta/12 border border-brand-magenta/45 text-xs text-ink-body flex items-start gap-2">
-                            <AlertTriangle className="w-4 h-4 text-brand-magenta shrink-0 mt-0.5" />
-                            <span>
-                              ⚠️ Ảnh ghi ngày{' '}
-                              <strong className="text-brand-magenta">
-                                {ocrResult.detectedDateText || 'khác'}
-                              </strong>{' '}
-                              (Chỉ hỗ trợ hôm nay {localTime.displayDateDM} hoặc 1 ngày trước đó{' '}
-                              {yesterdayDisplayDM})
-                            </span>
+                          <div
+                            role="alert"
+                            className="p-3 rounded-xl bg-red-500/12 border border-red-500/50 text-xs text-red-600 dark:text-red-300 flex items-start gap-2"
+                          >
+                            <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                            <div className="space-y-1">
+                              <div className="font-semibold leading-relaxed">
+                                {(() => {
+                                  const displayDate =
+                                    formatIsoToDDMMYYYY(ocrResult.specificDate) ||
+                                    ocrResult.detectedDateText ||
+                                    'không hợp lệ';
+                                  if (
+                                    ocrResult.mismatchReason === 'RANGE' ||
+                                    ocrResult.dateLabel === 'RANGE'
+                                  ) {
+                                    return '⛔ Ảnh hiển thị khoảng nhiều ngày (Tuần/Tháng). Vui lòng chụp đúng số bước của 1 ngày cụ thể!';
+                                  }
+                                  if (
+                                    ocrResult.mismatchReason === 'FUTURE_DATE' ||
+                                    (typeof ocrResult.dateDiffDays === 'number' &&
+                                      ocrResult.dateDiffDays < 0)
+                                  ) {
+                                    return `⛔ Ảnh sai ngày: Ghi nhận ngày tương lai ${displayDate}. Vui lòng kiểm tra lại giờ điện thoại hoặc ảnh bằng chứng!`;
+                                  }
+                                  if (
+                                    ocrResult.mismatchReason === 'OLD_DATE' ||
+                                    (typeof ocrResult.dateDiffDays === 'number' &&
+                                      ocrResult.dateDiffDays >= 2)
+                                  ) {
+                                    const diffText =
+                                      typeof ocrResult.dateDiffDays === 'number' &&
+                                      ocrResult.dateDiffDays >= 2
+                                        ? ` (đã cũ ${ocrResult.dateDiffDays} ngày)`
+                                        : '';
+                                    return `⛔ Ảnh sai ngày: Ghi nhận ngày ${displayDate}${diffText}. Chỉ chấp nhận hôm nay hoặc hôm qua!`;
+                                  }
+                                  return `⛔ Ảnh sai ngày: Ghi nhận ngày ${displayDate}. Chỉ chấp nhận hôm nay (${localTime.displayDateDM}) hoặc hôm qua (${yesterdayDisplayDM})!`;
+                                })()}
+                              </div>
+                              {ocrResult.steps && ocrResult.steps > 0 ? (
+                                <div className="text-[11px] opacity-85">
+                                  Đã đọc {ocrResult.steps.toLocaleString()} bước nhưng hệ thống khóa nộp bài vì ảnh không thuộc ngày hợp lệ.
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
                         ) : (
-                          <div className="p-2.5 rounded-xl bg-surface-sub border border-line text-xs text-ink-muted flex items-start gap-2">
+                          <div className="p-3 rounded-xl bg-brand-amber/12 border border-brand-amber/45 text-xs text-ink-gold flex items-start gap-2">
                             <Info className="w-4 h-4 text-brand-amber shrink-0 mt-0.5" />
-                            <span>
-                              ℹ️ Không rõ ngày trên ảnh (Vui lòng chụp rõ ngày trên màn hình bước chân)
+                            <span className="leading-relaxed">
+                              ⚠️ Không tìm thấy ngày tháng trên ảnh — Vui lòng chụp rõ phần ngày tháng hoặc tự chọn ngày Hôm nay / Hôm qua để tránh nhận nhầm bất kỳ ảnh sai ngày nào.
                               {ocrResult.steps
                                 ? ` · Đọc được ${ocrResult.steps.toLocaleString()} bước`
                                 : ''}
@@ -1311,7 +1363,9 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                 </div>
 
                 <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
-                  {canSubmitEvidence
+                  {isDateMismatchLocked
+                    ? '⛔ Nút nộp bài đã bị khóa do ảnh không thuộc ngày hợp lệ (hôm nay hoặc hôm qua). Bấm "Đổi ảnh khác" ở góc trên để tải ảnh đúng ngày.'
+                    : canSubmitEvidence
                     ? isYesterdayMode
                       ? `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước cho hôm qua (${yesterdayDisplayDM}) — sẵn sàng nộp bù lên Cloud.`
                       : `AI OCR đã trích xuất ${ocrDetectedSteps?.toLocaleString()} bước từ ảnh bằng chứng — sẵn sàng nộp lên Cloud.`
@@ -1360,6 +1414,8 @@ export const TodayTab: React.FC<TodayTabProps> = React.memo(({
                     ? 'Gemini AI đang đọc số bước...'
                     : justSubmitted
                     ? t.today.passedStatus
+                    : isDateMismatchLocked
+                    ? '⛔ Đã khóa nộp bài — Ảnh sai ngày'
                     : isAnomalousStepCount && !anomalyConfirmed
                     ? 'Cần xác nhận số bước bất thường phía trên'
                     : !canSubmitEvidence

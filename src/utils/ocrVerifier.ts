@@ -1,5 +1,6 @@
 import {
   OcrDateLabel,
+  OcrDateMismatchReason,
   OcrDateStatus,
   OcrDeviceType,
   OcrVerificationResult,
@@ -90,6 +91,176 @@ function stripDiacritics(input: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D');
+}
+
+const EN_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function formatIsoYmd(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function computeCalendarDiffDays(todayIso: string, targetIso: string): number | null {
+  const tm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso.trim());
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(targetIso.trim());
+  if (!tm || !dm) return null;
+  const todayUtc = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  const targetUtc = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]));
+  if (!Number.isFinite(todayUtc) || !Number.isFinite(targetUtc)) return null;
+  return Math.round((todayUtc - targetUtc) / 86_400_000);
+}
+
+function inferClosestYearIso(todayIso: string, month: number, day: number): string | null {
+  const tm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso.trim());
+  const todayYear = tm ? Number(tm[1]) : new Date().getFullYear();
+  let bestIso: string | null = null;
+  let bestAbsDiff = Infinity;
+  let bestDiff = Infinity;
+  for (const candidateYear of [todayYear - 1, todayYear, todayYear + 1]) {
+    const iso = formatIsoYmd(candidateYear, month, day);
+    if (!iso) continue;
+    const diff = computeCalendarDiffDays(todayIso, iso);
+    if (diff === null) continue;
+    const absDiff = Math.abs(diff);
+    if (absDiff < bestAbsDiff || (absDiff === bestAbsDiff && diff >= 0 && bestDiff < 0)) {
+      bestAbsDiff = absDiff;
+      bestDiff = diff;
+      bestIso = iso;
+    }
+  }
+  return bestIso;
+}
+
+function isDateRangeText(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const norm = stripDiacritics(raw).toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+  if (/\d{1,2}\s*(?:th[gq9]|thang)\s*\d{1,2}\s*(?:[-–—~]|den|to)\s*\d{1,2}\s*(?:th[gq9]|thang)?\s*\d{0,2}/i.test(norm)) {
+    return true;
+  }
+  if (/(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*\s+\d{1,2}\s*[-–—~]\s*(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*\s+)?\d{1,2}/i.test(norm)) {
+    return true;
+  }
+  if (/\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*\s*[-–—~]\s*\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z.]*/i.test(norm)) {
+    return true;
+  }
+  if (/\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\s*(?:[-–—~]|den|to)\s*\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?/i.test(norm)) {
+    return true;
+  }
+  if (/\b(tuan nay|tuan truoc|thang nay|thang truoc|7 ngay qua|30 ngay qua|this week|last week|this month|last month|last 7 days|past 7 days|weekly total|monthly total|trung binh ngay|daily average)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+function parseFlexibleDateToIso(raw: string | null | undefined, todayIso: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /^(null|none|n\/a|unknown)$/i.test(trimmed)) return null;
+  if (isDateRangeText(trimmed)) return null;
+
+  const isoDirect = /\b(20\d{2})[/-](\d{1,2})[/-](\d{1,2})\b/.exec(trimmed);
+  if (isoDirect) {
+    return formatIsoYmd(Number(isoDirect[1]), Number(isoDirect[2]), Number(isoDirect[3]));
+  }
+
+  const norm = stripDiacritics(trimmed)
+    .toLowerCase()
+    .replace(/\d+[.,]\d+\s*(km|m|kcal|calo|cal|%)/g, ' ')
+    .replace(/\d{1,3}[.,]\d{3}\s*\/\s*\d{1,3}[.,]\d{3}/g, ' ')
+    .replace(/\b\d{3,6}\s*\/\s*\d{3,6}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Vietnamese: "ngay 31 thg 12, 2026", "31 thg 12 2026", "31 thang 12 nam 2026", "31 thg 12"
+  const viMatch = /(?:ngay\s*)?(\d{1,2})\s*(?:th[gq9]\.?|thang)\s*(\d{1,2})(?:[\s,./-]*(?:nam\s*)?(\d{4}))?/.exec(norm);
+  if (viMatch) {
+    const d = Number(viMatch[1]);
+    const m = Number(viMatch[2]);
+    const y = viMatch[3] ? Number(viMatch[3]) : null;
+    if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
+      return y ? formatIsoYmd(y, m, d) : inferClosestYearIso(todayIso, m, d);
+    }
+  }
+
+  // English: "Dec 31, 2026", "December 31 2026", "Dec 31"
+  const enMonthFirst = /\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,]+(\d{4}))?\b/.exec(norm);
+  if (enMonthFirst) {
+    const m = EN_MONTH_MAP[enMonthFirst[1]];
+    const d = Number(enMonthFirst[2]);
+    const y = enMonthFirst[3] ? Number(enMonthFirst[3]) : null;
+    if (m && d >= 1 && d <= 31) {
+      return y ? formatIsoYmd(y, m, d) : inferClosestYearIso(todayIso, m, d);
+    }
+  }
+
+  // English: "31 Dec 2026", "31 December, 2026", "31 Dec"
+  const enDayFirst = /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\.?(?:[\s,]+(\d{4}))?\b/.exec(norm);
+  if (enDayFirst) {
+    const d = Number(enDayFirst[1]);
+    const m = EN_MONTH_MAP[enDayFirst[2]];
+    const y = enDayFirst[3] ? Number(enDayFirst[3]) : null;
+    if (m && d >= 1 && d <= 31) {
+      return y ? formatIsoYmd(y, m, d) : inferClosestYearIso(todayIso, m, d);
+    }
+  }
+
+  // Numeric DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, or DD/MM
+  const numeric = /(?:^|[^0-9.])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?=$|[^0-9.])/.exec(norm);
+  if (numeric) {
+    const a = Number(numeric[1]);
+    const b = Number(numeric[2]);
+    const rawYear = numeric[3] ? Number(numeric[3]) : null;
+    const normYear = rawYear !== null ? (rawYear < 100 ? 2000 + rawYear : rawYear) : null;
+    if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && (a <= 12 || b <= 12)) {
+      const asDM = normYear ? formatIsoYmd(normYear, b, a) : inferClosestYearIso(todayIso, b, a);
+      const asMD = normYear ? formatIsoYmd(normYear, a, b) : inferClosestYearIso(todayIso, a, b);
+      if (asDM && asMD) {
+        const diffDM = computeCalendarDiffDays(todayIso, asDM);
+        const diffMD = computeCalendarDiffDays(todayIso, asMD);
+        if (diffDM === 0 || diffDM === 1) return asDM;
+        if (diffMD === 0 || diffMD === 1) return asMD;
+        return asDM;
+      }
+      return asDM || asMD;
+    }
+  }
+
+  return null;
 }
 
 function computePayloadFingerprint(imageDataUrl: string, todayDate: string): string {
@@ -399,8 +570,10 @@ function classifyLocalScreenshotType(
 }
 
 /**
- * Local Rule 3: Match visible date / "Hôm nay" / "Today" / "Hôm qua" / "Yesterday" /
- * YYYY-MM-DD / DD/MM / MM/DD / "DD thg MM" / "Mon DD" against BOTH todayDate and yesterdayDate (GMT+7).
+ * Local Rule 3: Match multi-day ranges, explicit calendar dates (Vietnamese/English/ISO/numeric),
+ * or relative "Hôm nay"/"Today"/"Hôm qua"/"Yesterday" against todayDate (Asia/Ho_Chi_Minh).
+ * Explicit calendar dates always take precedence over generic "Hôm nay" so Month-tab screenshots
+ * like "ngày 31 thg 12, 2026" are never misclassified as today.
  */
 function detectDateFromAppText(
   normalizedLower: string,
@@ -408,153 +581,113 @@ function detectDateFromAppText(
 ): {
   detectedDateText: string;
   dateStatus: OcrDateStatus;
+  dateLabel: OcrDateLabel;
+  specificDate: string | null;
+  dateDiffDays: number | null;
+  mismatchReason?: OcrDateMismatchReason;
   targetLogDate?: string;
   matchedDay?: 'today' | 'yesterday';
 } {
   const yesterdayDate = getPreviousDateKey(todayDate);
-  const [tYearStr, tMonthStr, tDayStr] = todayDate.split('-');
-  const todayYear = Number(tYearStr);
-  const todayMonth = Number(tMonthStr);
-  const todayDay = Number(tDayStr);
 
-  const [yYearStr, yMonthStr, yDayStr] = yesterdayDate.split('-');
-  const yYear = Number(yYearStr);
-  const yMonth = Number(yMonthStr);
-  const yDay = Number(yDayStr);
-
-  const matchDayMonth = (
-    d: number,
-    m: number,
-    y?: number
-  ): { status: OcrDateStatus; matchedDay?: 'today' | 'yesterday'; targetLogDate?: string } => {
-    if (d === todayDay && m === todayMonth && (!y || y === todayYear)) {
-      return { status: 'MATCH', matchedDay: 'today', targetLogDate: todayDate };
-    }
-    if (d === yDay && m === yMonth && (!y || y === yYear)) {
-      return { status: 'MATCH', matchedDay: 'yesterday', targetLogDate: yesterdayDate };
-    }
-    return { status: 'MISMATCH' };
-  };
-
-  // Match "Hôm nay" (including Tesseract 'eng' OCR diacritic variants like Hém/H6m nay) & "Today"
-  if (/\b(h[o0e6au]m\s+nay|today)\b/.test(normalizedLower)) {
-    const isTodayEn = /\btoday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+nay\b/.test(normalizedLower);
+  // 1. Multi-day range detection (Week / Month summary screens)
+  if (isDateRangeText(normalizedLower)) {
     return {
-      detectedDateText: isTodayEn ? 'Today' : 'Hôm nay',
-      dateStatus: 'MATCH',
-      matchedDay: 'today',
-      targetLogDate: todayDate,
+      detectedDateText: 'Khoảng nhiều ngày',
+      dateStatus: 'MISMATCH',
+      dateLabel: 'RANGE',
+      specificDate: null,
+      dateDiffDays: null,
+      mismatchReason: 'RANGE',
     };
   }
-  // Match "Hôm qua" & "Yesterday" -> VALID 1-day backfill!
+
+  // 2. Explicit calendar date detection (takes precedence over relative text)
+  const parsedExplicitIso = parseFlexibleDateToIso(normalizedLower, todayDate);
+  if (parsedExplicitIso) {
+    const diffDays = computeCalendarDiffDays(todayDate, parsedExplicitIso);
+    const [y, m, d] = parsedExplicitIso.split('-');
+    const displayDMY = `${d}/${m}/${y}`;
+    if (diffDays === 0) {
+      return {
+        detectedDateText: displayDMY,
+        dateStatus: 'MATCH',
+        dateLabel: 'SPECIFIC_DATE',
+        specificDate: parsedExplicitIso,
+        dateDiffDays: 0,
+        matchedDay: 'today',
+        targetLogDate: todayDate,
+      };
+    }
+    if (diffDays === 1) {
+      return {
+        detectedDateText: displayDMY,
+        dateStatus: 'MATCH',
+        dateLabel: 'SPECIFIC_DATE',
+        specificDate: parsedExplicitIso,
+        dateDiffDays: 1,
+        matchedDay: 'yesterday',
+        targetLogDate: yesterdayDate,
+      };
+    }
+    if (diffDays !== null && diffDays >= 2) {
+      return {
+        detectedDateText: displayDMY,
+        dateStatus: 'MISMATCH',
+        dateLabel: 'SPECIFIC_DATE',
+        specificDate: parsedExplicitIso,
+        dateDiffDays: diffDays,
+        mismatchReason: 'OLD_DATE',
+      };
+    }
+    if (diffDays !== null && diffDays < 0) {
+      return {
+        detectedDateText: displayDMY,
+        dateStatus: 'MISMATCH',
+        dateLabel: 'SPECIFIC_DATE',
+        specificDate: parsedExplicitIso,
+        dateDiffDays: diffDays,
+        mismatchReason: 'FUTURE_DATE',
+      };
+    }
+  }
+
+  // 3. Relative "Hôm qua" / "Yesterday" -> VALID 1-day backfill
   if (/\b(h[o0e6au]m\s+qua|yesterday)\b/.test(normalizedLower)) {
     const isYesterdayEn =
       /\byesterday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+qua\b/.test(normalizedLower);
     return {
       detectedDateText: isYesterdayEn ? 'Yesterday' : 'Hôm qua',
       dateStatus: 'MATCH',
+      dateLabel: 'YESTERDAY',
+      specificDate: yesterdayDate,
+      dateDiffDays: 1,
       matchedDay: 'yesterday',
       targetLogDate: yesterdayDate,
     };
   }
 
-  // Strip distance/metric decimals ("3.16 km", "4,0 km") and step fractions ("4.060/10.000") before date parsing
-  const withoutMetrics = normalizedLower
-    .replace(/\d+[.,]\d+\s*(km|m|kcal|calo|cal|%)/g, ' ')
-    .replace(/\d{1,3}[.,]\d{3}\s*\/\s*\d{1,3}[.,]\d{3}/g, ' ')
-    .replace(/\b\d{3,6}\s*\/\s*\d{3,6}\b/g, ' ');
-
-  // ISO format: YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = /\b(20\d{2})[/-](\d{1,2})[/-](\d{1,2})\b/.exec(withoutMetrics);
-  if (isoMatch) {
-    const y = Number(isoMatch[1]);
-    const m = Number(isoMatch[2]);
-    const d = Number(isoMatch[3]);
-    if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
-      const res = matchDayMonth(d, m, y);
-      return {
-        detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
-        dateStatus: res.status,
-        matchedDay: res.matchedDay,
-        targetLogDate: res.targetLogDate,
-      };
-    }
+  // 4. Relative "Hôm nay" / "Today" (only when no explicit calendar date was found)
+  if (/\b(h[o0e6au]m\s+nay|today)\b/.test(normalizedLower)) {
+    const isTodayEn = /\btoday\b/.test(normalizedLower) && !/\bh[o0e6au]m\s+nay\b/.test(normalizedLower);
+    return {
+      detectedDateText: isTodayEn ? 'Today' : 'Hôm nay',
+      dateStatus: 'MATCH',
+      dateLabel: 'TODAY',
+      specificDate: todayDate,
+      dateDiffDays: 0,
+      matchedDay: 'today',
+      targetLogDate: todayDate,
+    };
   }
 
-  // Vietnamese: "10 thg 12", "10 thang 12" (plus OCR typo "th9" / "thq")
-  const viDateMatch = /(\d{1,2})\s*(?:th[gq9]|thang)\s*(\d{1,2})/.exec(withoutMetrics);
-  if (viDateMatch) {
-    const d = Number(viDateMatch[1]);
-    const m = Number(viDateMatch[2]);
-    if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
-      const res = matchDayMonth(d, m);
-      return {
-        detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
-        dateStatus: res.status,
-        matchedDay: res.matchedDay,
-        targetLogDate: res.targetLogDate,
-      };
-    }
-  }
-
-  // English month names: "Dec 10", "10 Dec", "December 10"
-  const monthNames = [
-    ['jan', 'january'],
-    ['feb', 'february'],
-    ['mar', 'march'],
-    ['apr', 'april'],
-    ['may'],
-    ['jun', 'june'],
-    ['jul', 'july'],
-    ['aug', 'august'],
-    ['sep', 'sept', 'september'],
-    ['oct', 'october'],
-    ['nov', 'november'],
-    ['dec', 'december'],
-  ];
-  for (let mIdx = 0; mIdx < monthNames.length; mIdx += 1) {
-    const mPattern = monthNames[mIdx].join('|');
-    const enMatchA = new RegExp(`\\b(?:${mPattern})\\.?\\s+(\\d{1,2})\\b`).exec(withoutMetrics);
-    const enMatchB = new RegExp(`\\b(\\d{1,2})\\s+(?:${mPattern})\\.?\\b`).exec(withoutMetrics);
-    const enMatch = enMatchA || enMatchB;
-    if (enMatch) {
-      const d = Number(enMatch[1]);
-      const m = mIdx + 1;
-      if (d >= 1 && d <= 31) {
-        const res = matchDayMonth(d, m);
-        return {
-          detectedDateText: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`,
-          dateStatus: res.status,
-          matchedDay: res.matchedDay,
-          targetLogDate: res.targetLogDate,
-        };
-      }
-    }
-  }
-
-  // Explicit DD/MM, MM/DD, DD-MM, MM-DD (2-digit day/month only)
-  const sepMatch = /(?:^|[^0-9.])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?=$|[^0-9.])/.exec(
-    withoutMetrics
-  );
-  if (sepMatch) {
-    const a = Number(sepMatch[1]);
-    const b = Number(sepMatch[2]);
-    const rawYear = sepMatch[3] ? Number(sepMatch[3]) : undefined;
-    const normYear = rawYear && rawYear < 100 ? 2000 + rawYear : rawYear;
-    if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && (a <= 12 || b <= 12)) {
-      const asDM = matchDayMonth(a, b, normYear);
-      const asMD = matchDayMonth(b, a, normYear);
-      const best = asDM.status === 'MATCH' ? asDM : asMD.status === 'MATCH' ? asMD : asDM;
-      return {
-        detectedDateText: `${sepMatch[1]}/${sepMatch[2]}`,
-        dateStatus: best.status,
-        matchedDay: best.matchedDay,
-        targetLogDate: best.targetLogDate,
-      };
-    }
-  }
-
-  return { detectedDateText: '', dateStatus: 'UNREADABLE' };
+  return {
+    detectedDateText: '',
+    dateStatus: 'UNREADABLE',
+    dateLabel: 'UNKNOWN',
+    specificDate: null,
+    dateDiffDays: null,
+  };
 }
 
 /**
@@ -838,10 +971,16 @@ async function runLocalAppScreenshotOcr(params: {
       return { result: null, classifiedAs: 'app_screenshot' };
     }
 
-    const { detectedDateText, dateStatus, targetLogDate, matchedDay } = detectDateFromAppText(
-      normalizedLower,
-      params.todayDate
-    );
+    const {
+      detectedDateText,
+      dateStatus,
+      dateLabel,
+      specificDate,
+      dateDiffDays,
+      mismatchReason,
+      targetLogDate,
+      matchedDay,
+    } = detectDateFromAppText(normalizedLower, params.todayDate);
 
     return {
       classifiedAs: 'app_screenshot',
@@ -850,6 +989,10 @@ async function runLocalAppScreenshotOcr(params: {
         steps,
         detectedDateText,
         dateStatus,
+        dateLabel,
+        specificDate,
+        dateDiffDays,
+        ...(mismatchReason ? { mismatchReason } : {}),
         ...(targetLogDate ? { targetLogDate } : {}),
         ...(matchedDay ? { matchedDay } : {}),
         confidence: 0.8,
@@ -879,25 +1022,19 @@ function parseGeminiOcrData(
       ? Math.round(data.steps)
       : null;
 
-  let dateStatus: OcrDateStatus =
-    data.dateStatus === 'MATCH' ||
-    data.dateStatus === 'MISMATCH' ||
-    data.dateStatus === 'UNREADABLE'
-      ? data.dateStatus
-      : 'UNREADABLE';
-
   const detectedDateText =
     typeof data.detectedDateText === 'string' ? data.detectedDateText.trim() : '';
 
-  const dateLabel: OcrDateLabel =
+  const rawDateLabel: OcrDateLabel =
     data.dateLabel === 'TODAY' ||
     data.dateLabel === 'YESTERDAY' ||
     data.dateLabel === 'SPECIFIC_DATE' ||
+    data.dateLabel === 'RANGE' ||
     data.dateLabel === 'UNKNOWN'
       ? data.dateLabel
       : 'UNKNOWN';
 
-  const specificDate =
+  const rawSpecificDate =
     typeof data.specificDate === 'string' && data.specificDate.trim()
       ? data.specificDate.trim()
       : null;
@@ -905,68 +1042,112 @@ function parseGeminiOcrData(
   const parsedStatusBarClock = parseClockTimeHHMM(data.screenshotTime);
   const screenshotTime = parsedStatusBarClock ? parsedStatusBarClock.formatted : null;
 
-  let inferredYesterdayFromClock = Boolean(data.inferredYesterdayFromClock);
-
-  let matchedDay: 'today' | 'yesterday' | undefined =
-    data.matchedDay === 'today' || data.matchedDay === 'yesterday'
-      ? data.matchedDay
-      : data.targetLogDate === yesterdayDate
-      ? 'yesterday'
-      : data.targetLogDate === todayDate
-      ? 'today'
-      : dateStatus === 'MATCH'
-      ? 'today'
-      : undefined;
-
-  // Client safety re-check on detectedDateText so yesterday labels are always recognized
-  if (detectedDateText && dateStatus !== 'MATCH') {
-    const localCheck = detectDateFromAppText(
-      stripDiacritics(detectedDateText).toLowerCase(),
-      todayDate
-    );
-    if (localCheck.dateStatus === 'MATCH' && localCheck.matchedDay) {
-      dateStatus = 'MATCH';
-      matchedDay = localCheck.matchedDay;
-    }
-  }
-
-  // Client safety cross-check (Asia/Ho_Chi_Minh, active ALL day including after 09:00 AM):
-  // If screenshot says "TODAY" ("Hôm nay"/"Today") and Status Bar time > uploadTime + 5 mins,
-  // screenshot cannot come from the future -> strictly belongs to yesterdayDate!
-  const normDate = stripDiacritics(detectedDateText).toLowerCase();
-  const isRelativeToday =
-    dateLabel === 'TODAY' ||
-    ((normDate.includes('hom nay') ||
-      normDate.includes('today') ||
-      normDate.includes('今日') ||
-      normDate.includes('今天')) &&
-      dateLabel !== 'SPECIFIC_DATE');
-
-  const isYesterdayByTime = (() => {
-    if (!isRelativeToday || !parsedStatusBarClock) return false;
-    return parsedStatusBarClock.minutes > uploadMinutes + 5;
-  })();
-
-  if (isYesterdayByTime) {
-    dateStatus = 'MATCH';
-    matchedDay = 'yesterday';
-    inferredYesterdayFromClock = true;
-  } else if (isRelativeToday && parsedStatusBarClock && !inferredYesterdayFromClock) {
-    dateStatus = 'MATCH';
-    matchedDay = 'today';
-  }
-
-  const targetLogDate =
-    dateStatus === 'MATCH'
-      ? matchedDay === 'yesterday'
-        ? yesterdayDate
-        : todayDate
-      : undefined;
-
   const confidence =
     typeof data.confidence === 'number' && Number.isFinite(data.confidence)
       ? Math.max(0, Math.min(1, data.confidence))
       : 0.9;
+
+  let dateLabel: OcrDateLabel = rawDateLabel;
+  let dateStatus: OcrDateStatus = 'UNREADABLE';
+  let specificDate: string | null = null;
+  let dateDiffDays: number | null = null;
+  let mismatchReason: OcrDateMismatchReason | undefined;
+  let matchedDay: 'today' | 'yesterday' | undefined;
+  let targetLogDate: string | undefined;
+  let inferredYesterdayFromClock = false;
+
+  const normDate = stripDiacritics(detectedDateText).toLowerCase();
+
+  // Priority 1: Multi-day RANGE (Week / Month / multi-day span) -> STRICT MISMATCH (lock submit)
+  if (
+    rawDateLabel === 'RANGE' ||
+    data.mismatchReason === 'RANGE' ||
+    isDateRangeText(detectedDateText) ||
+    isDateRangeText(rawSpecificDate)
+  ) {
+    dateLabel = 'RANGE';
+    dateStatus = 'MISMATCH';
+    mismatchReason = 'RANGE';
+  } else {
+    // Priority 2: Explicit calendar date (specificDate OR detectedDateText) evaluated by exact diffDays
+    const parsedSpecificIso =
+      parseFlexibleDateToIso(rawSpecificDate, todayDate) ||
+      parseFlexibleDateToIso(detectedDateText, todayDate);
+
+    if (parsedSpecificIso) {
+      dateLabel = 'SPECIFIC_DATE';
+      specificDate = parsedSpecificIso;
+      dateDiffDays = computeCalendarDiffDays(todayDate, parsedSpecificIso);
+      if (dateDiffDays === 0) {
+        dateStatus = 'MATCH';
+        matchedDay = 'today';
+        targetLogDate = todayDate;
+      } else if (dateDiffDays === 1) {
+        dateStatus = 'MATCH';
+        matchedDay = 'yesterday';
+        targetLogDate = yesterdayDate;
+      } else if (dateDiffDays !== null && dateDiffDays >= 2) {
+        dateStatus = 'MISMATCH';
+        mismatchReason = 'OLD_DATE';
+      } else if (dateDiffDays !== null && dateDiffDays < 0) {
+        dateStatus = 'MISMATCH';
+        mismatchReason = 'FUTURE_DATE';
+      } else {
+        dateStatus = 'UNREADABLE';
+      }
+    } else if (
+      // Priority 3: Relative "Hôm qua" / "Yesterday"
+      rawDateLabel === 'YESTERDAY' ||
+      /\b(hom qua|yesterday)\b/.test(normDate) ||
+      detectedDateText.includes('昨日') ||
+      detectedDateText.includes('昨天')
+    ) {
+      dateLabel = 'YESTERDAY';
+      dateStatus = 'MATCH';
+      matchedDay = 'yesterday';
+      targetLogDate = yesterdayDate;
+      specificDate = yesterdayDate;
+      dateDiffDays = 1;
+    } else if (
+      // Priority 4: Relative "Hôm nay" / "Today" (ONLY when no explicit calendar date exists)
+      rawDateLabel === 'TODAY' ||
+      /\b(hom nay|today)\b/.test(normDate) ||
+      detectedDateText.includes('今日') ||
+      detectedDateText.includes('今天')
+    ) {
+      dateLabel = 'TODAY';
+      const isYesterdayByClock =
+        Boolean(data.inferredYesterdayFromClock) ||
+        Boolean(parsedStatusBarClock && parsedStatusBarClock.minutes > uploadMinutes + 5);
+      if (isYesterdayByClock) {
+        dateStatus = 'MATCH';
+        matchedDay = 'yesterday';
+        targetLogDate = yesterdayDate;
+        specificDate = yesterdayDate;
+        dateDiffDays = 1;
+        inferredYesterdayFromClock = true;
+      } else {
+        dateStatus = 'MATCH';
+        matchedDay = 'today';
+        targetLogDate = todayDate;
+        specificDate = todayDate;
+        dateDiffDays = 0;
+      }
+    } else if (data.dateStatus === 'MISMATCH') {
+      // Priority 5: Preserve explicit server MISMATCH even if date string couldn't be parsed locally
+      dateStatus = 'MISMATCH';
+      mismatchReason = data.mismatchReason ?? 'OTHER';
+      if (typeof data.dateDiffDays === 'number' && Number.isFinite(data.dateDiffDays)) {
+        dateDiffDays = data.dateDiffDays;
+      }
+    } else {
+      // Priority 6: Safe fallback for UNKNOWN — NEVER silently default to TODAY / MATCH!
+      dateLabel = 'UNKNOWN';
+      dateStatus = 'UNREADABLE';
+      specificDate = null;
+      dateDiffDays = null;
+    }
+  }
 
   return {
     deviceType,
@@ -975,6 +1156,8 @@ function parseGeminiOcrData(
     dateStatus,
     dateLabel,
     specificDate,
+    dateDiffDays,
+    ...(mismatchReason ? { mismatchReason } : {}),
     screenshotTime,
     inferredYesterdayFromClock,
     ...(targetLogDate ? { targetLogDate } : {}),
